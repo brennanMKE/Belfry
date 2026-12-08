@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.swift text diff=swift
+*.md text diff=markdown
+*.json text
+*.png binary
+*.jpg binary
+*.p12 binary
+*.der binary

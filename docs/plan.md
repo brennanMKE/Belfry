@@ -1,0 +1,123 @@
+# Belfry plan
+
+Status: package scaffolded 2026-12-08 (protocol, identity helpers, server and client skeletons,
+unit tests). This file is the plan of record; `docs/background/` holds the Batty design docs it
+grew from, which predate the decisions below and are superseded where they disagree.
+
+## What Belfry is
+
+A Swift package that serves PTYs over a secure HTTP API and gives apps a client for it. A belfry
+is the tower where bats live: Batty's terminals live in it.
+
+- **Server** (`BelfryServer`): REST for listing, creating and ending terminals, a WebSocket
+  stream per attached client, later `/mcp` and a web dashboard. Built on
+  [PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP).
+- **Client** (`BelfryClient`): the async API Batty uses to discover, pair with, list, create,
+  attach to (as controller or observer), detach from and end terminals on another Mac.
+- **Belfry never spawns processes.** PTYs come from a `PTYProvider`. In Batty that is a gateway
+  executable that talks to BattyHost (Batty's per-user PTY LaunchAgent) over its local socket.
+  Belfry has no dependency on Batty; Batty depends on Belfry.
+
+## Decisions so far (user, 2026-12-08)
+
+1. **Transport: HTTPS + WebSocket on PhotonHTTP**, not SSH. Reverses Batty's 2026-12-02 "SSH is
+   the transport" decision (`docs/background/remote-pty-hosts.md`).
+2. **Certificates: self-signed, trusted by key pinning.** Each Mac has one P-256 identity used
+   as both server and client certificate. Trust is the SHA-256 of the peer's public key
+   (`KeyPin`), recorded at pairing; hostname, issuer and expiry are ignored, so `.local`, tailnet
+   names and bare IPs all work. Mutual TLS is required: unpaired peers fail the TLS handshake
+   before any HTTP is parsed.
+3. **Pairing** is explicit and confirmed on both screens with a 6-digit code derived from both
+   key pins and both nonces (`PairingCode`), so a machine in the middle produces mismatched
+   codes. Pairing is possible only while the user has opened it on the server (about 2 minutes,
+   rate-limited).
+4. **Separate package and repo** (this one), named Belfry. Batty pins a pushed revision.
+5. **Web UI** for managing PTYs and seeing their status, served by Belfry.
+6. **Observers.** One controller per terminal plus any number of read-only observers. The
+   controller's grid is the PTY's grid; observers render at that size.
+7. **Close = detach.** Closing a client's view only disconnects; the terminal keeps running
+   until someone ends it explicitly.
+
+## Open decisions (recommendations from the Batty session)
+
+- Separate remote protocol version (`BelfryProtocolVersion`), translated by the gateway to
+  BattyHost's local protocol. *Recommended; the scaffold assumes it.*
+- Web UI exposure: `tailscale serve` in front (real `*.ts.net` certificate, `Tailscale-User-Login`
+  header checked against the owner's tailnet login) plus localhost with a one-time token. No LAN
+  web UI, because browsers can't pin a self-signed key. *Recommended.*
+- Web UI scope for the prototype: status list plus terminate/detach only; a browser observer
+  view later; browser control only with its own permission and a security review. *Recommended.*
+- Tailnet discovery probes only peers owned by the same tailnet user by default. *Recommended.*
+- Remote MCP (`/mcp`) behind a per-device permission, after terminals work. *Recommended.*
+- When a second controller attaches: the first becomes an observer (`StreamFrame.role`).
+  *Recommended.*
+
+## Package layout
+
+| Product | Contents | State |
+|---|---|---|
+| `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths | done, tested |
+| `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol | pin, code and in-memory store done; identity generation and Keychain storage to do |
+| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check) | skeleton builds; not yet run end to end |
+| `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream` | skeleton builds; not yet run end to end |
+| `BelfryWebUI` (to add) | static dashboard assets served by the server | not started |
+
+API, as scaffolded:
+
+- `GET /v1/info` → `ServerInfo` (name, version, protocol range, key hash)
+- `GET /v1/terminals` → `[TerminalInfo]` (id, title, cwd, command, pid, created, last output,
+  grid, controller, observer count, running/exited)
+- `POST /v1/terminals` `CreateTerminalRequest` → `201 TerminalInfo`
+- `DELETE /v1/terminals/{id}` → `204` (ends the process)
+- `GET /v1/stream?terminal=<id>&role=controller|observer` → WebSocket of binary `StreamFrame`s:
+  server sends `output` (replay first), `geometry`, `exited`, `role`, `error`; client sends
+  `input`, `resize` (controller only; `StreamGate` refuses them from observers even if a provider
+  forgets).
+
+## PhotonHTTP requirements found while scaffolding
+
+1. **Peer identity in handlers.** `TLSConfiguration.ClientAuthentication.verify` can accept or
+   reject a client chain, but `ConnectionInfo` doesn't expose the client certificate (or its key)
+   to handlers. Belfry needs it to know *which* paired device is calling (ownership, permissions,
+   audit). Proposed: `ConnectionInfo.peerCertificateChain: [[UInt8]]?` (or a verified-peer value
+   the verify block returns). Until then the server uses a placeholder `ClientIdentity`.
+2. **WebSocket path parameters.** `WebSocketUpgrade(path:)` matches an exact path, so terminal id
+   and role travel in the query. Fine; noting it in case path patterns are added later.
+3. Pin the first PhotonHTTP release once published (`Package.swift` uses `from: "0.0.1"`).
+
+## Phases
+
+0. **Spikes**
+   - S1 identity: generate a P-256 key and a self-signed X.509 certificate (no Security.framework
+     API builds certificates; write a minimal DER builder or use `swift-certificates` if a
+     dependency is acceptable), wrap as `SecIdentity`, use it as a PhotonHTTP `TLSIdentity` and as
+     a URLSession client credential. Try a Secure Enclave key; fall back to a non-exportable
+     Keychain key. Keys are app-data Keychain items, never a code-signing identity.
+   - S2 mutual TLS end to end on loopback: server rejects an unknown client key during the
+     handshake; client rejects a server whose key doesn't match its pin; hostname ignored.
+   - S3 PhotonHTTP peer identity (requirement 1), as a PhotonHTTP change.
+1. **Server and client end to end** with an in-memory test provider (an echo terminal) in the
+   test target: REST, stream, replay ordering, role enforcement, second controller demotes the
+   first, detach keeps the terminal, terminate ends it, protocol mismatch error. No sleeps: await
+   `waitUntilRunning`, stream frames and explicit completion signals.
+2. **Pairing:** server-side pairing window, nonce exchange, code confirmation on both sides,
+   paired-device store persisted, revoke drops live connections, rate limits.
+3. **Discovery:** Bonjour `_belfry._tcp` (TXT: protocol version, key-hash prefix), tailnet peers
+   from `tailscale status --json` tried on the Belfry port, same-tailnet-user filter.
+4. **Web UI (status):** list of terminals per server with live status events, Terminate,
+   Detach controller. Served behind `tailscale serve` and on localhost with a one-time token.
+5. **Batty integration** (in the Batty repo, behind `FeatureFlags.remoteTerminals`): `BattyGateway`
+   LaunchAgent implementing `PTYProvider` over BattyHost; BattyHost v2 (roles, fan-out,
+   per-client backpressure, `geometry`, ownership so remote terminals survive local restore);
+   client UI, Terminals view, `batty remote …` CLI and MCP tools. See
+   `docs/background/remote-terminals-prototype.md` for the Batty-side details.
+6. **Remote MCP** behind its permission.
+
+## Security notes
+
+- Accepting input from a paired device is remote code execution as the server's user. Every
+  device has explicit permissions (`DevicePermissions`), enforced server-side.
+- Nothing listens until the host app turns it on (Batty: Settings opt-in, progressive
+  disclosure). Bind to LAN and tailnet addresses, never all interfaces by default.
+- TLS 1.3 only. Unpaired peers never reach the HTTP parser.
+- A security review of pairing and the server is required before anything ships outside Beta.
