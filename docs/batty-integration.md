@@ -20,10 +20,20 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
 - `DeviceIdentity`: one P-256 key per Mac, presented in a self-signed certificate (built by
   `SelfSignedCertificate`) as both server and client certificate. Peers trust only its `KeyPin`.
   The certificate is rebuilt from the key on every load; only the key is stored.
-- `KeychainDeviceKey`: the key as a non-exportable app-data item in the data-protection Keychain,
-  in the Secure Enclave by default. Needs a keychain access group, so the gateway must be signed
-  with a keychain-access-groups (or application-identifier) entitlement. Never a code-signing
-  identity.
+- Key storage is a `DeviceKeyStore` (`loadOrCreate()`, `delete()`):
+  - `FileDeviceKeyStore(url:protection:)`: **the one for BattyGateway**, a bare helper executable
+    signed with hardened runtime and no entitlements. A 0600 file in a 0700 folder (for example
+    `~/Library/Application Support/Batty/Belfry/device.key`). With `.secureEnclave` (the default
+    `.preferSecureEnclave` picks it when the Mac has one) the file holds a CryptoKit Secure
+    Enclave key blob: the private key never leaves the Secure Enclave and the blob is useless on
+    another Mac. No keychain, no entitlement, no prompts, so app updates don't matter.
+    `.software` holds the raw key, protected only by file permissions. The blob becomes a
+    `SecKey` through `kSecAttrTokenOID` ("toid"), which the SDK doesn't export; tested unsigned
+    on Apple Silicon as both TLS server and client, still to be confirmed in Batty's Developer
+    ID-signed gateway.
+  - `KeychainDeviceKey`: data-protection Keychain, Secure Enclave by default. Needs a keychain
+    access group, so only a bundled app with a provisioning profile can use it. Untested.
+- `swift test` uses in-memory keys and temporary files only; nothing needs an entitlement.
 - Server: `TLSIdentity(secIdentity: identity.secIdentity)` in `BelfryServer.Configuration`.
   Client: `BelfryClient(baseURL:serverPin:identity: identity.secIdentity)`.
 
@@ -84,3 +94,5 @@ revision of https://github.com/brennanMKE/Belfry.
 - 2026-12-08: `replay` / `replayEnd` frames; replay ordering moved from the provider to the
   server (`TerminalAttachment.replay`, `columns`, `rows`); `TerminalInfo.owner`;
   `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey`.
+- 2026-12-08: `DeviceKeyStore` protocol; `FileDeviceKeyStore` (Secure Enclave blob or software
+  key in a 0600 file, no entitlements) is the recommended store for BattyGateway.

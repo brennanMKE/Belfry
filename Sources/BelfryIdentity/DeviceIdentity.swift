@@ -19,6 +19,8 @@ public struct DeviceIdentity: @unchecked Sendable {
         case pin(KeyPin.Error)
         case identityCreationFailed
         case keychain(OSStatus)
+        case file(String)
+        case secureEnclaveUnavailable
     }
 
     public init(privateKey: SecKey, name: String) throws(Error) {
@@ -51,11 +53,20 @@ public struct DeviceIdentity: @unchecked Sendable {
     }
 }
 
-/// Where the device key is kept: a non-exportable app-data item in the data-protection
-/// Keychain, in the Secure Enclave when available. The host app needs a keychain access group
-/// (a signed app with the keychain-access-groups or application-identifier entitlement).
-/// Never a code-signing identity.
-public struct KeychainDeviceKey: Sendable {
+/// Where a Mac keeps its device key. The key is the device's identity: replacing it means every
+/// peer must pair again.
+public protocol DeviceKeyStore: Sendable {
+    /// The stored key, creating it on first use.
+    func loadOrCreate() throws(DeviceIdentity.Error) -> SecKey
+    /// Deletes the key. Every peer paired with this device must pair again.
+    func delete() throws(DeviceIdentity.Error)
+}
+
+/// The device key as a non-exportable app-data item in the data-protection Keychain, in the
+/// Secure Enclave by default. The host needs a keychain access group (a signed app with the
+/// keychain-access-groups or application-identifier entitlement and a provisioning profile);
+/// for a bare helper executable use `FileDeviceKeyStore`. Never a code-signing identity.
+public struct KeychainDeviceKey: DeviceKeyStore {
     public var tag: String
     public var accessGroup: String?
     public var secureEnclave: Bool
@@ -66,7 +77,6 @@ public struct KeychainDeviceKey: Sendable {
         self.secureEnclave = secureEnclave
     }
 
-    /// The stored key, creating it on first use.
     public func loadOrCreate() throws(DeviceIdentity.Error) -> SecKey {
         if let key = try load() { return key }
         return try create()
@@ -84,7 +94,6 @@ public struct KeychainDeviceKey: Sendable {
         return (result as! SecKey)
     }
 
-    /// Deletes the key. Every peer paired with this device must pair again.
     public func delete() throws(DeviceIdentity.Error) {
         let status = SecItemDelete(baseQuery as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw .keychain(status) }

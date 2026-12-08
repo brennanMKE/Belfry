@@ -16,8 +16,8 @@ struct LoopbackServer {
     private let stop: AsyncStream<Void>.Continuation
     private let task: Task<Void, any Error>
 
-    static func start(pairedClients: [DeviceIdentity]) async throws -> LoopbackServer {
-        let serverIdentity = try DeviceIdentity.ephemeral(name: "server")
+    static func start(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil) async throws -> LoopbackServer {
+        let serverIdentity = try serverIdentity ?? DeviceIdentity.ephemeral(name: "server")
         let devices = InMemoryPairedDeviceStore(pairedClients.map {
             PairedDevice(pin: $0.pin, name: "client", pairedAt: Date())
         })
@@ -44,8 +44,9 @@ struct LoopbackServer {
     }
 
     /// Runs `body` against a fresh server and always shuts it down.
-    static func with(pairedClients: [DeviceIdentity], _ body: (LoopbackServer) async throws -> Void) async throws {
-        let server = try await start(pairedClients: pairedClients)
+    static func with(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
+                     _ body: (LoopbackServer) async throws -> Void) async throws {
+        let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity)
         do {
             try await body(server)
             try await server.shutdown()
