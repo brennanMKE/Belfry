@@ -1,5 +1,7 @@
 # Belfry
 
+![Belfry: a neon bell tower with bats and a terminal prompt, linked to a laptop](Artwork/readme-banner.png)
+
 Where the bats live: a Swift package that serves terminals (PTYs) over a secure HTTP API, and
 the client to reach them from another Mac. Its first consumer is
 Batty, a macOS terminal multiplexer.
@@ -17,8 +19,9 @@ trusted.
 
 ## Status
 
-Early prototype. The protocol and identity pieces are tested; the server and client are not
-yet run end to end. See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
+Early prototype. Server and client run end to end over mutual TLS with self-signed, key-pinned
+identities against an in-process test provider. Pairing, discovery and the web UI are not built
+yet. The contract Batty relies on is in [`docs/batty-integration.md`](docs/batty-integration.md). See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
 
 ## Requirements
 
