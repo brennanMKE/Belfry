@@ -34,6 +34,9 @@ let package = Package(
         .target(name: "BelfryClient", dependencies: ["BelfryProtocol", "BelfryIdentity"]),
         .testTarget(
             name: "BelfryTests",
-            dependencies: ["BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient"]),
+            dependencies: [
+                "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient",
+                .product(name: "NetworkTransport", package: "PhotonHTTP"),
+            ]),
     ]
 )

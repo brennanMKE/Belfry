@@ -5,7 +5,13 @@ import Foundation
 /// One binary WebSocket message on a terminal stream: a 1-byte type, then the payload.
 /// WebSocket already delimits messages, so there is no length prefix.
 public enum StreamFrame: Sendable, Equatable {
-    /// Server → client: bytes the PTY produced. The first frames after attach are the replay.
+    /// Server → client: scrollback captured before this client attached. Sent first, then
+    /// `.replayEnd`. Clients must not answer terminal queries (DA, DSR) found in replay.
+    case replay(Data)
+    /// Server → client: the replay is complete; every later output frame is live. Always sent,
+    /// even when there was nothing to replay.
+    case replayEnd
+    /// Server → client: live bytes the PTY produced.
     case output(Data)
     /// Client → server: keystrokes and pastes. Refused from observers.
     case input(Data)
@@ -21,7 +27,7 @@ public enum StreamFrame: Sendable, Equatable {
     case error(String)
 
     enum Kind: UInt8 {
-        case output = 1, input, resize, geometry, exited, role, error
+        case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd
     }
 
     public enum DecodeError: Error, Equatable {
@@ -33,6 +39,11 @@ public enum StreamFrame: Sendable, Equatable {
     public func encoded() -> Data {
         var data = Data()
         switch self {
+        case .replay(let bytes):
+            data.append(Kind.replay.rawValue)
+            data.append(bytes)
+        case .replayEnd:
+            data.append(Kind.replayEnd.rawValue)
         case .output(let bytes):
             data.append(Kind.output.rawValue)
             data.append(bytes)
@@ -65,6 +76,11 @@ public enum StreamFrame: Sendable, Equatable {
         guard let kind = Kind(rawValue: first) else { throw .unknownType(first) }
         let payload = Data(data.dropFirst())
         switch kind {
+        case .replay:
+            self = .replay(payload)
+        case .replayEnd:
+            guard payload.isEmpty else { throw .malformed(first) }
+            self = .replayEnd
         case .output:
             self = .output(payload)
         case .input:

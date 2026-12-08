@@ -1,0 +1,129 @@
+// DeviceIdentity.swift
+
+import Foundation
+import Security
+
+/// A Mac's Belfry identity: one P-256 key, presented in a self-signed certificate as both the
+/// server certificate and the client certificate. Peers trust only `pin`. The certificate is
+/// rebuilt from the key whenever the identity is loaded; nothing but the key needs storing.
+public struct DeviceIdentity: @unchecked Sendable {
+    // @unchecked: SecKey, SecCertificate and SecIdentity are immutable and safe to share.
+    public let privateKey: SecKey
+    public let certificate: SecCertificate
+    public let secIdentity: SecIdentity
+    public let pin: KeyPin
+
+    public enum Error: Swift.Error, Equatable {
+        case keyCreationFailed(String)
+        case certificate(SelfSignedCertificate.Error)
+        case pin(KeyPin.Error)
+        case identityCreationFailed
+        case keychain(OSStatus)
+    }
+
+    public init(privateKey: SecKey, name: String) throws(Error) {
+        let certificate: SecCertificate
+        do { certificate = try SelfSignedCertificate.make(privateKey: privateKey, commonName: name) }
+        catch { throw .certificate(error) }
+        guard let identity = SecIdentityCreate(nil, certificate, privateKey) else { throw .identityCreationFailed }
+        guard let publicKey = SecCertificateCopyKey(certificate) else { throw .pin(.noPublicKey) }
+        do { self.pin = try KeyPin(publicKey: publicKey) }
+        catch { throw .pin(error) }
+        self.privateKey = privateKey
+        self.certificate = certificate
+        self.secIdentity = identity
+    }
+
+    public var certificateDER: Data { SecCertificateCopyData(certificate) as Data }
+
+    /// A new identity whose key lives only in memory, for tests and short-lived tools.
+    public static func ephemeral(name: String) throws(Error) -> DeviceIdentity {
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecAttrIsPermanent as String: false,
+        ]
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            throw .keyCreationFailed(error.map { "\($0.takeRetainedValue())" } ?? "unknown")
+        }
+        return try DeviceIdentity(privateKey: key, name: name)
+    }
+}
+
+/// Where the device key is kept: a non-exportable app-data item in the data-protection
+/// Keychain, in the Secure Enclave when available. The host app needs a keychain access group
+/// (a signed app with the keychain-access-groups or application-identifier entitlement).
+/// Never a code-signing identity.
+public struct KeychainDeviceKey: Sendable {
+    public var tag: String
+    public var accessGroup: String?
+    public var secureEnclave: Bool
+
+    public init(tag: String = "dev.belfry.device-key", accessGroup: String? = nil, secureEnclave: Bool = true) {
+        self.tag = tag
+        self.accessGroup = accessGroup
+        self.secureEnclave = secureEnclave
+    }
+
+    /// The stored key, creating it on first use.
+    public func loadOrCreate() throws(DeviceIdentity.Error) -> SecKey {
+        if let key = try load() { return key }
+        return try create()
+    }
+
+    public func load() throws(DeviceIdentity.Error) -> SecKey? {
+        var query = baseQuery
+        query[kSecReturnRef as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let result, CFGetTypeID(result) == SecKeyGetTypeID() else {
+            throw .keychain(status)
+        }
+        return (result as! SecKey)
+    }
+
+    /// Deletes the key. Every peer paired with this device must pair again.
+    public func delete() throws(DeviceIdentity.Error) {
+        let status = SecItemDelete(baseQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw .keychain(status) }
+    }
+
+    private var baseQuery: [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrApplicationTag as String: Data(tag.utf8),
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        return query
+    }
+
+    private func create() throws(DeviceIdentity.Error) -> SecKey {
+        var accessError: Unmanaged<CFError>?
+        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                                                           secureEnclave ? .privateKeyUsage : [], &accessError) else {
+            throw .keyCreationFailed(accessError.map { "\($0.takeRetainedValue())" } ?? "access control")
+        }
+        var privateAttributes: [String: Any] = [
+            kSecAttrIsPermanent as String: true,
+            kSecAttrApplicationTag as String: Data(tag.utf8),
+            kSecAttrAccessControl as String: access,
+        ]
+        if let accessGroup { privateAttributes[kSecAttrAccessGroup as String] = accessGroup }
+        var attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecPrivateKeyAttrs as String: privateAttributes,
+        ]
+        if secureEnclave { attributes[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave }
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            throw .keyCreationFailed(error.map { "\($0.takeRetainedValue())" } ?? "unknown")
+        }
+        return key
+    }
+}

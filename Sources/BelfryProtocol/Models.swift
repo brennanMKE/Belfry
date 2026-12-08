@@ -56,6 +56,20 @@ public enum TerminalState: Codable, Sendable, Equatable {
     case exited(code: Int32)
 }
 
+/// The device that created a terminal through Belfry. Nil on `TerminalInfo` means the server's
+/// own user opened it locally; host apps use this to keep remote terminals out of local
+/// session restore.
+public struct TerminalOwner: Codable, Sendable, Hashable {
+    public var deviceName: String
+    /// The creating device's `KeyPin`, hex.
+    public var keyHash: String
+
+    public init(deviceName: String, keyHash: String) {
+        self.deviceName = deviceName
+        self.keyHash = keyHash
+    }
+}
+
 public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var title: String
@@ -70,10 +84,12 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var controller: String?
     public var observerCount: Int
     public var state: TerminalState
+    public var owner: TerminalOwner?
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
-                controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running) {
+                controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running,
+                owner: TerminalOwner? = nil) {
         self.id = id
         self.title = title
         self.workingDirectory = workingDirectory
@@ -86,6 +102,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.controller = controller
         self.observerCount = observerCount
         self.state = state
+        self.owner = owner
     }
 }
 

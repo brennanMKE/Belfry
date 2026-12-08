@@ -1,0 +1,86 @@
+# Batty integration contract
+
+What Batty relies on from Belfry. Kept current with every protocol or API change; Batty's
+`docs/design/remote-terminals-prototype.md` mirrors it. Belfry never depends on Batty.
+
+## Shape on the Batty side
+
+- **BattyGateway**, a per-user LaunchAgent embedded in Batty.app, holds the Mac's key and does all
+  network I/O in both directions:
+  - runs `BelfryServer` with a `PTYProvider` backed by BattyHost (Batty's PTY helper, over its
+    local socket);
+  - uses `BelfryClient` for outgoing connections to other Macs and relays streams to the Batty
+    app over a local channel.
+- So `BelfryClient` works from a non-UI process and assumes no main-actor isolation. It is
+  `Sendable` and runs its URLSession delegate on a private queue.
+- `PTYProvider` is the only seam. Belfry never spawns processes.
+
+## Identity
+
+- `DeviceIdentity`: one P-256 key per Mac, presented in a self-signed certificate (built by
+  `SelfSignedCertificate`) as both server and client certificate. Peers trust only its `KeyPin`.
+  The certificate is rebuilt from the key on every load; only the key is stored.
+- `KeychainDeviceKey`: the key as a non-exportable app-data item in the data-protection Keychain,
+  in the Secure Enclave by default. Needs a keychain access group, so the gateway must be signed
+  with a keychain-access-groups (or application-identifier) entitlement. Never a code-signing
+  identity.
+- Server: `TLSIdentity(secIdentity: identity.secIdentity)` in `BelfryServer.Configuration`.
+  Client: `BelfryClient(baseURL:serverPin:identity: identity.secIdentity)`.
+
+## REST
+
+| Request | Response |
+|---|---|
+| `GET /v1/info` | `ServerInfo`: name, version, protocol range, server key hash |
+| `GET /v1/terminals` | `[TerminalInfo]` |
+| `POST /v1/terminals` with `CreateTerminalRequest` | `201 TerminalInfo` |
+| `DELETE /v1/terminals/{id}` | `204`; ends the process |
+
+`TerminalInfo`: `id`, `title`, `workingDirectory`, `command`, `pid`, `createdAt`, `lastOutputAt`,
+`columns`, `rows`, `controller` (display name, nil when none), `observerCount`, `state`
+(`running` / `exited(code)`), `owner`.
+
+`owner` (`TerminalOwner`: `deviceName`, `keyHash`) is the device that created the terminal
+through Belfry; nil means the server's own user opened it locally. Batty keeps terminals with an
+owner out of its local-restore reaping. Providers fill it from `ClientIdentity.owner`. Until
+PhotonHTTP exposes the client certificate to handlers (in progress, see docs/plan.md), the server
+passes a placeholder `ClientIdentity` with no key hash, so `owner` is nil.
+
+## Stream
+
+`GET /v1/stream?terminal=<id>&role=controller|observer`, upgraded to a WebSocket of binary
+`StreamFrame`s (1-byte type, then payload).
+
+Server to client, always in this order:
+
+1. `replay(Data)`: scrollback captured at attach, in chunks of at most 64 KiB. Zero or more.
+2. `replayEnd`: exactly one, even when there was no replay. **Batty must feed `replay` bytes
+   through its replay path, which suppresses terminal query replies (DA, DSR), and switch to the
+   live path at `replayEnd`.**
+3. `geometry(columns, rows)`: the PTY grid at attach.
+4. Live frames: `output(Data)`, `geometry` (on every controller resize; observers render that
+   exact grid), `role(TerminalRole)` (this client's role changed), `exited(code)`, `error(String)`.
+
+The server builds 1 to 3 itself from the attachment's `replay`, `columns` and `rows`, and drops
+replay frames a provider puts in its live `frames`, so the ordering holds whatever the provider
+does. The provider must take the replay snapshot and the live subscription atomically.
+
+Client to server: `input(Data)` and `resize(columns, rows)`, from the controller only.
+`StreamGate` refuses them from observers with an `error` frame even if a provider forgets to.
+
+Roles: one controller per terminal. A second controller attaching demotes the first, which
+receives `role(.observer)`; its later input is refused.
+
+Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
+clients receive `exited(code)` and the stream finishes.
+
+## Builds
+
+Universal (arm64 + x86_64) Release at `-O`, Swift 6 language mode, macOS 15. Batty pins a pushed
+revision of https://github.com/brennanMKE/Belfry.
+
+## Changes
+
+- 2026-12-08: `replay` / `replayEnd` frames; replay ordering moved from the provider to the
+  server (`TerminalAttachment.replay`, `columns`, `rows`); `TerminalInfo.owner`;
+  `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey`.

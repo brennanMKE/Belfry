@@ -13,6 +13,11 @@ public struct ClientIdentity: Sendable, Hashable {
         self.deviceName = deviceName
         self.keyHash = keyHash
     }
+
+    /// What a provider records on terminals this client creates.
+    public var owner: TerminalOwner? {
+        keyHash.map { TerminalOwner(deviceName: deviceName, keyHash: $0) }
+    }
 }
 
 public enum PTYProviderError: Error, Sendable, Equatable {
@@ -27,14 +32,22 @@ public protocol PTYProvider: Sendable {
     func terminals() async -> [TerminalInfo]
     func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> TerminalInfo
     func terminate(_ id: String, by client: ClientIdentity) async throws
-    /// Opens a stream. The provider sends the replay as the first `.output` frames, then
-    /// `.geometry`, then live frames, and enforces one controller per terminal.
+    /// Opens a stream and enforces one controller per terminal (a second controller demotes
+    /// the first with `.role(.observer)`). The replay snapshot and the live subscription must be
+    /// taken atomically, so no output is lost or repeated between them.
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment
 }
 
 public protocol TerminalAttachment: Sendable {
     var role: TerminalRole { get async }
-    /// Frames for the client. Finishes when the terminal exits or the attachment ends.
+    /// Scrollback captured at attach. The server sends it as `.replay` frames, then
+    /// `.replayEnd`, then `.geometry`, then `frames`.
+    var replay: Data { get }
+    /// The PTY's grid at attach.
+    var columns: UInt16 { get }
+    var rows: UInt16 { get }
+    /// Live frames after attach: `.output`, `.geometry`, `.role`, `.exited`, `.error`. Finishes
+    /// when the terminal exits or the attachment ends. Replay frames here are dropped.
     var frames: AsyncStream<StreamFrame> { get }
     /// A frame from the client, already checked by `StreamGate`.
     func receive(_ frame: StreamFrame) async
@@ -44,6 +57,14 @@ public protocol TerminalAttachment: Sendable {
 /// Role enforcement on frames from the client, independent of the provider, so an observer is
 /// refused here even if a provider forgets to check.
 public enum StreamGate {
+    /// Whether a provider's live frame may go to the client.
+    public static func isLiveServerFrame(_ frame: StreamFrame) -> Bool {
+        switch frame {
+        case .output, .geometry, .exited, .role, .error: true
+        case .replay, .replayEnd, .input, .resize: false
+        }
+    }
+
     public enum Decision: Equatable, Sendable {
         case forward
         case refuse(StreamFrame)

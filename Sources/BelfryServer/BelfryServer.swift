@@ -136,7 +136,10 @@ public struct BelfryServer: Sendable {
             }
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    for await frame in attachment.frames {
+                    for frame in Self.openingFrames(for: attachment) {
+                        try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
+                    }
+                    for await frame in attachment.frames where StreamGate.isLiveServerFrame(frame) {
                         try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
                     }
                     try await socket.close()
@@ -163,6 +166,20 @@ public struct BelfryServer: Sendable {
     }
 
     // MARK: - Helpers
+
+    static let replayChunkSize = 64 * 1024
+
+    /// Replay in chunks, `.replayEnd`, then the grid: what every client gets before live frames.
+    static func openingFrames(for attachment: any TerminalAttachment) -> [StreamFrame] {
+        let replay = attachment.replay
+        var frames: [StreamFrame] = stride(from: 0, to: replay.count, by: replayChunkSize).map { offset in
+            let start = replay.startIndex + offset
+            return .replay(Data(replay[start..<min(start + replayChunkSize, replay.endIndex)]))
+        }
+        frames.append(.replayEnd)
+        frames.append(.geometry(columns: attachment.columns, rows: attachment.rows))
+        return frames
+    }
 
     static func json(_ value: some Encodable, status: HTTPStatus = .ok) throws -> HTTPResponse {
         var headers = HTTPFields()

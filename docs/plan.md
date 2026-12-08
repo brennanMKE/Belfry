@@ -1,7 +1,9 @@
 # Belfry plan
 
-Status: package scaffolded 2026-12-08 (protocol, identity helpers, server and client skeletons,
-unit tests). This file is the plan of record; `docs/background/` holds the Batty design docs it
+Status (2026-12-08): scaffolded; Phase 0 S1 (identity) and S2 (mutual TLS on loopback) done, and
+Phase 1 end-to-end tests pass with real self-signed identities and an in-process echo provider.
+S3 (PhotonHTTP peer identity) is in progress in PhotonHTTP. The Batty contract is in
+`docs/batty-integration.md`. This file is the plan of record; `docs/background/` holds the Batty design docs it
 grew from, which predate the decisions below and are superseded where they disagree.
 
 ## What Belfry is
@@ -57,9 +59,9 @@ is the tower where bats live: Batty's terminals live in it.
 | Product | Contents | State |
 |---|---|---|
 | `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths | done, tested |
-| `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol | pin, code and in-memory store done; identity generation and Keychain storage to do |
-| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check) | skeleton builds; not yet run end to end |
-| `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream` | skeleton builds; not yet run end to end |
+| `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
+| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering) | runs end to end over mTLS; caller identity is a placeholder until PhotonHTTP exposes the peer certificate |
+| `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream` | runs end to end over mTLS |
 | `BelfryWebUI` (to add) | static dashboard assets served by the server | not started |
 
 API, as scaffolded:
@@ -70,7 +72,8 @@ API, as scaffolded:
 - `POST /v1/terminals` `CreateTerminalRequest` → `201 TerminalInfo`
 - `DELETE /v1/terminals/{id}` → `204` (ends the process)
 - `GET /v1/stream?terminal=<id>&role=controller|observer` → WebSocket of binary `StreamFrame`s:
-  server sends `output` (replay first), `geometry`, `exited`, `role`, `error`; client sends
+  server sends `replay` chunks, `replayEnd`, `geometry`, then live `output`, `geometry`, `exited`,
+  `role`, `error`; client sends
   `input`, `resize` (controller only; `StreamGate` refuses them from observers even if a provider
   forgets).
 
@@ -88,7 +91,9 @@ API, as scaffolded:
 ## Phases
 
 0. **Spikes**
-   - S1 identity: generate a P-256 key and a self-signed X.509 certificate (no Security.framework
+   - S1 identity (done: `SelfSignedCertificate` is a minimal DER builder, no new dependency;
+     `SecIdentityCreate` pairs it with the key; the Secure Enclave path is written but untested
+     outside a signed host): generate a P-256 key and a self-signed X.509 certificate (no Security.framework
      API builds certificates; write a minimal DER builder or use `swift-certificates` if a
      dependency is acceptable), wrap as `SecIdentity`, use it as a PhotonHTTP `TLSIdentity` and as
      a URLSession client credential. Try a Secure Enclave key; fall back to a non-exportable

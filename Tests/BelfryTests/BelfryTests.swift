@@ -15,6 +15,8 @@ import Testing
         .exited(code: -9),
         .role(.observer),
         .error("nope"),
+        .replay(Data("scrollback".utf8)),
+        .replayEnd,
     ])
     func roundTrips(_ frame: StreamFrame) throws {
         #expect(try StreamFrame(decoding: frame.encoded()) == frame)
