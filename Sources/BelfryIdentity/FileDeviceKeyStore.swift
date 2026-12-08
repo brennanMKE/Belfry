@@ -2,6 +2,7 @@
 
 import CryptoKit
 import Foundation
+import os
 import Security
 
 /// The device key in a file only the user can read (0600 in a 0700 folder), for hosts without
@@ -10,7 +11,8 @@ import Security
 /// With `.secureEnclave` the file holds a Secure Enclave key blob: the private key never leaves
 /// the Secure Enclave, and the blob is useless on another Mac. With `.software` it holds the
 /// private key itself, protected only by file permissions. An existing file is loaded as
-/// whichever kind it holds.
+/// whichever kind it holds, and never replaced: if it can't be loaded, `loadOrCreate` throws.
+/// `DeviceKey.protection` says which kind was used.
 public struct FileDeviceKeyStore: DeviceKeyStore {
     public enum Protection: Sendable {
         case secureEnclave
@@ -32,13 +34,37 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         case secureEnclave = 2
     }
 
-    public func loadOrCreate() throws(DeviceIdentity.Error) -> SecKey {
+    public func loadOrCreate() throws(DeviceIdentity.Error) -> DeviceKey {
         if let data = FileManager.default.contents(atPath: url.path) {
             return try Self.key(from: data)
         }
-        let data = try makeKeyFile()
+        let wantsEnclave: Bool
+        switch protection {
+        case .secureEnclave:
+            guard SecureEnclave.isAvailable else { throw .secureEnclaveUnavailable }
+            wantsEnclave = true
+        case .software:
+            wantsEnclave = false
+        case .preferSecureEnclave:
+            wantsEnclave = true
+        }
+        var fallbackReason: String?
+        if wantsEnclave {
+            do throws(DeviceIdentity.Error) {
+                let data = try Self.makeEnclaveKeyFile()
+                let key = try Self.key(from: data)
+                try write(data)
+                return key
+            } catch {
+                guard protection == .preferSecureEnclave else { throw error }
+                fallbackReason = "\(error)"
+                Self.logger.error("Secure Enclave device key unavailable, using a software key: \(String(describing: error), privacy: .public)")
+            }
+        }
+        let data = Data([Kind.software.rawValue]) + P256.Signing.PrivateKey().x963Representation
+        let key = try Self.key(from: data)
         try write(data)
-        return try Self.key(from: data)
+        return DeviceKey(privateKey: key.privateKey, protection: .software, fallbackReason: fallbackReason)
     }
 
     public func delete() throws(DeviceIdentity.Error) {
@@ -51,26 +77,15 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         }
     }
 
-    private func makeKeyFile() throws(DeviceIdentity.Error) -> Data {
-        let useSecureEnclave: Bool
-        switch protection {
-        case .secureEnclave:
-            guard SecureEnclave.isAvailable else { throw .secureEnclaveUnavailable }
-            useSecureEnclave = true
-        case .software:
-            useSecureEnclave = false
-        case .preferSecureEnclave:
-            useSecureEnclave = SecureEnclave.isAvailable
+    private static let logger = Logger(subsystem: "Belfry", category: "DeviceKey")
+
+    private static func makeEnclaveKeyFile() throws(DeviceIdentity.Error) -> Data {
+        guard SecureEnclave.isAvailable else { throw .secureEnclaveUnavailable }
+        do {
+            return Data([Kind.secureEnclave.rawValue]) + (try SecureEnclave.P256.Signing.PrivateKey()).dataRepresentation
+        } catch {
+            throw .keyCreationFailed("\(error)")
         }
-        if useSecureEnclave {
-            do {
-                let key = try SecureEnclave.P256.Signing.PrivateKey()
-                return Data([Kind.secureEnclave.rawValue]) + key.dataRepresentation
-            } catch {
-                throw .keyCreationFailed("\(error)")
-            }
-        }
-        return Data([Kind.software.rawValue]) + P256.Signing.PrivateKey().x963Representation
     }
 
     private func write(_ data: Data) throws(DeviceIdentity.Error) {
@@ -87,7 +102,7 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         }
     }
 
-    static func key(from data: Data) throws(DeviceIdentity.Error) -> SecKey {
+    static func key(from data: Data) throws(DeviceIdentity.Error) -> DeviceKey {
         guard let first = data.first, let kind = Kind(rawValue: first) else { throw .file("unknown key file format") }
         let payload = Data(data.dropFirst())
         var attributes: [String: Any] = [
@@ -111,6 +126,6 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         guard let key = SecKeyCreateWithData(keyData as CFData, attributes as CFDictionary, &error) else {
             throw .keyCreationFailed(error.map { "\($0.takeRetainedValue())" } ?? "unknown")
         }
-        return key
+        return DeviceKey(privateKey: key, protection: kind == .secureEnclave ? .secureEnclave : .software)
     }
 }

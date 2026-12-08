@@ -23,7 +23,8 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
 - Key storage is a `DeviceKeyStore` (`loadOrCreate()`, `delete()`):
   - `FileDeviceKeyStore(url:protection:)`: **the one for BattyGateway**, a bare helper executable
     signed with hardened runtime and no entitlements. A 0600 file in a 0700 folder (for example
-    `~/Library/Application Support/Batty/Belfry/device.key`). With `.secureEnclave` (the default
+    `~/Library/Application Support/<bundle id>/Belfry/device.key`, one per Batty variant:
+    `co.sstools.Batty` and `co.sstools.Batty.beta` run side by side and never share a key). With `.secureEnclave` (the default
     `.preferSecureEnclave` picks it when the Mac has one) the file holds a CryptoKit Secure
     Enclave key blob: the private key never leaves the Secure Enclave and the blob is useless on
     another Mac. No keychain, no entitlement, no prompts, so app updates don't matter.
@@ -31,6 +32,11 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
     `SecKey` through `kSecAttrTokenOID` ("toid"), which the SDK doesn't export; tested unsigned
     on Apple Silicon as both TLS server and client, still to be confirmed in Batty's Developer
     ID-signed gateway.
+  - `loadOrCreate()` returns a `DeviceKey`: the `SecKey`, the `protection` it actually got
+    (`.secureEnclave` or `.software`, for Settings and logs) and a `fallbackReason`. With
+    `.preferSecureEnclave`, a new key falls back to `.software` (logged, reason returned) if the
+    Secure Enclave key can't be made or used; `.secureEnclave` throws instead. An existing file
+    is never replaced: if it can't be loaded, `loadOrCreate()` throws.
   - `KeychainDeviceKey`: data-protection Keychain, Secure Enclave by default. Needs a keychain
     access group, so only a bundled app with a provisioning profile can use it. Untested.
 - `swift test` uses in-memory keys and temporary files only; nothing needs an entitlement.
@@ -96,3 +102,14 @@ revision of https://github.com/brennanMKE/Belfry.
   `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey`.
 - 2026-12-08: `DeviceKeyStore` protocol; `FileDeviceKeyStore` (Secure Enclave blob or software
   key in a 0600 file, no entitlements) is the recommended store for BattyGateway.
+- 2026-12-08: `DeviceKeyStore.loadOrCreate()` returns `DeviceKey` (key, protection,
+  fallbackReason); key path is per Batty variant.
+
+## Later: multiplexed connection
+
+Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and
+server (`/v1/connect`) carrying channels for remote status views, with a `ViewProvider` seam
+next to `PTYProvider`. Not built. Terminals stay on `/v1/stream` for the first release. To keep
+that open: authentication is per connection (TLS device key now, a bearer token if user auth is
+added), never per stream frame, and `StreamFrame` stays a self-contained payload that a channel
+could carry unchanged.

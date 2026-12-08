@@ -57,9 +57,31 @@ public struct DeviceIdentity: @unchecked Sendable {
 /// peer must pair again.
 public protocol DeviceKeyStore: Sendable {
     /// The stored key, creating it on first use.
-    func loadOrCreate() throws(DeviceIdentity.Error) -> SecKey
+    func loadOrCreate() throws(DeviceIdentity.Error) -> DeviceKey
     /// Deletes the key. Every peer paired with this device must pair again.
     func delete() throws(DeviceIdentity.Error)
+}
+
+/// How a device key is actually protected, for the host's settings and logs.
+public enum DeviceKeyProtection: String, Sendable, Codable {
+    /// The private key never leaves this Mac's Secure Enclave.
+    case secureEnclave
+    /// The private key is ordinary memory, protected by where it is stored.
+    case software
+}
+
+public struct DeviceKey: @unchecked Sendable {
+    // @unchecked: SecKey is immutable and safe to share.
+    public let privateKey: SecKey
+    public let protection: DeviceKeyProtection
+    /// Why a Secure Enclave key was asked for and a software key made instead; nil otherwise.
+    public let fallbackReason: String?
+
+    public init(privateKey: SecKey, protection: DeviceKeyProtection, fallbackReason: String? = nil) {
+        self.privateKey = privateKey
+        self.protection = protection
+        self.fallbackReason = fallbackReason
+    }
 }
 
 /// The device key as a non-exportable app-data item in the data-protection Keychain, in the
@@ -77,9 +99,12 @@ public struct KeychainDeviceKey: DeviceKeyStore {
         self.secureEnclave = secureEnclave
     }
 
-    public func loadOrCreate() throws(DeviceIdentity.Error) -> SecKey {
-        if let key = try load() { return key }
-        return try create()
+    public func loadOrCreate() throws(DeviceIdentity.Error) -> DeviceKey {
+        let key: SecKey
+        if let stored = try load() { key = stored } else { key = try create() }
+        let attributes = SecKeyCopyAttributes(key) as? [String: Any]
+        let inEnclave = (attributes?[kSecAttrTokenID as String] as? String) == (kSecAttrTokenIDSecureEnclave as String)
+        return DeviceKey(privateKey: key, protection: inEnclave ? .secureEnclave : .software)
     }
 
     public func load() throws(DeviceIdentity.Error) -> SecKey? {

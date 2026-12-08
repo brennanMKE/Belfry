@@ -13,13 +13,18 @@ import Testing
             .appending(path: "device.key")
     }
 
-    func roundTrip(_ protection: FileDeviceKeyStore.Protection) throws {
+    func roundTrip(_ protection: FileDeviceKeyStore.Protection, expecting expected: DeviceKeyProtection) throws {
         let url = Self.temporaryKeyURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = FileDeviceKeyStore(url: url, protection: protection)
 
-        let first = try DeviceIdentity(privateKey: store.loadOrCreate(), name: "mac")
-        let second = try DeviceIdentity(privateKey: store.loadOrCreate(), name: "mac")
+        let firstKey = try store.loadOrCreate()
+        #expect(firstKey.protection == expected)
+        #expect(firstKey.fallbackReason == nil)
+        let first = try DeviceIdentity(privateKey: firstKey.privateKey, name: "mac")
+        let secondKey = try store.loadOrCreate()
+        #expect(secondKey.protection == expected)
+        let second = try DeviceIdentity(privateKey: secondKey.privateKey, name: "mac")
         #expect(first.pin == second.pin)
 
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -28,25 +33,35 @@ import Testing
         #expect((folder[.posixPermissions] as? Int) == 0o700)
 
         try store.delete()
-        let replaced = try DeviceIdentity(privateKey: store.loadOrCreate(), name: "mac")
+        let replaced = try DeviceIdentity(privateKey: store.loadOrCreate().privateKey, name: "mac")
         #expect(replaced.pin != first.pin)
     }
 
     @Test func softwareKeyPersists() throws {
-        try roundTrip(.software)
+        try roundTrip(.software, expecting: .software)
     }
 
     @Test(.enabled(if: SecureEnclave.isAvailable)) func secureEnclaveKeyPersists() throws {
-        try roundTrip(.secureEnclave)
+        try roundTrip(.secureEnclave, expecting: .secureEnclave)
+        try roundTrip(.preferSecureEnclave, expecting: .secureEnclave)
+    }
+
+    @Test func unreadableKeyFileIsNeverReplaced() throws {
+        let url = Self.temporaryKeyURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([0x7F, 1, 2, 3]).write(to: url)
+        #expect(throws: DeviceIdentity.Error.self) { try FileDeviceKeyStore(url: url).loadOrCreate() }
+        #expect(FileManager.default.contents(atPath: url.path) == Data([0x7F, 1, 2, 3]))
     }
 
     @Test(.enabled(if: SecureEnclave.isAvailable)) func secureEnclaveIdentityServesMutualTLS() async throws {
         let url = Self.temporaryKeyURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let clientKey = try FileDeviceKeyStore(url: url, protection: .secureEnclave).loadOrCreate()
+        let clientKey = try FileDeviceKeyStore(url: url, protection: .secureEnclave).loadOrCreate().privateKey
         let clientIdentity = try DeviceIdentity(privateKey: clientKey, name: "enclave client")
         let serverURL = url.deletingLastPathComponent().appending(path: "server.key")
-        let serverKey = try FileDeviceKeyStore(url: serverURL, protection: .secureEnclave).loadOrCreate()
+        let serverKey = try FileDeviceKeyStore(url: serverURL, protection: .secureEnclave).loadOrCreate().privateKey
         let serverIdentity = try DeviceIdentity(privateKey: serverKey, name: "enclave server")
         try await LoopbackServer.with(pairedClients: [clientIdentity], serverIdentity: serverIdentity) { server in
             let info = try await server.client(clientIdentity).info()
