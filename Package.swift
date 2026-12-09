@@ -18,8 +18,7 @@ let package = Package(
         .executable(name: "belfry", targets: ["belfry"]),
     ],
     dependencies: [
-        // Move to the first published release tag once it is out.
-        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", from: "0.0.2"),
+        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", from: "0.0.3"),
     ],
     targets: [
         .target(name: "BelfryProtocol"),
@@ -54,7 +53,15 @@ let package = Package(
             ],
             resources: [.copy("Resources/web")]),
         // The agent CLI: talks only to a server's local tier, never spawns.
-        .target(name: "BelfryCLIKit", dependencies: ["BelfryProtocol"]),
+        .target(
+            name: "BelfryCLIKit",
+            dependencies: [
+                "BelfryProtocol",
+                .product(name: "HTTPCore", package: "PhotonHTTP"),
+                .product(name: "HTTPClient", package: "PhotonHTTP"),
+                .product(name: "NetworkTransport", package: "PhotonHTTP"),
+                .product(name: "WebSockets", package: "PhotonHTTP"),
+            ]),
         .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit"]),
         .executableTarget(name: "belfry-host", dependencies: ["BelfryClient", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfryWeb"]),
         .testTarget(
@@ -62,6 +69,7 @@ let package = Package(
             dependencies: [
                 "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit",
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
+                .product(name: "HTTPClient", package: "PhotonHTTP"),
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),
             ]),
     ]

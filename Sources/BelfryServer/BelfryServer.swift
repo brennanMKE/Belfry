@@ -356,7 +356,7 @@ public struct BelfryServer: Sendable {
         await attachment.detach()
     }
 
-    private static func relay(socket: WebSocket, attachment: any TerminalAttachment) async throws {
+    static func relay(socket: WebSocket, attachment: any TerminalAttachment) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 for frame in openingFrames(for: attachment) {

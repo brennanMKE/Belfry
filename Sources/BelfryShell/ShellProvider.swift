@@ -9,7 +9,7 @@ import os
 /// A `PTYProvider` that runs real processes on PTYs, as the user running it: their login shell,
 /// or a command through that shell. The one provider in this package that spawns processes;
 /// `belfry-host` uses it. Output is kept as scrollback for replay, never logged.
-public actor ShellProvider: PTYProvider {
+public actor ShellProvider: LocalPTYProvider {
     public struct Configuration: Sendable {
         public var shell: String
         /// Start the shell as a login shell, so it reads the user's profile.
@@ -69,6 +69,7 @@ public actor ShellProvider: PTYProvider {
         var info: TerminalInfo
         let process: PTYProcess
         let secrets: ProcessSecrets
+        var clientMetadata: String?
         var scrollback = Data()
         var attachments: [UUID: ShellAttachment] = [:]
         var controller: UUID?
@@ -116,27 +117,101 @@ public actor ShellProvider: PTYProvider {
         guard Self.isDirectory(directory) else {
             throw PTYProviderError.invalidRequest("working directory not found")
         }
-        let process: PTYProcess
-        do {
-            process = try PTYProcess(path: configuration.shell, arguments: arguments,
-                                     environment: environment.map { "\($0.key)=\($0.value)" }.sorted(),
-                                     workingDirectory: directory, grid: grid)
-        } catch {
-            let code = switch error { case .failed(let code): code }
-            logger.error("spawn failed: \(String(cString: strerror(code)), privacy: .public)")
-            throw PTYProviderError.spawnFailed(String(cString: strerror(code)))
-        }
+        let process = try spawn(configuration.shell, arguments, environment, directory, grid)
         let info = TerminalInfo(id: id, title: request.command ?? shellName, workingDirectory: directory,
                                 command: request.command ?? shellName, pid: process.pid, createdAt: Date(),
                                 columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
                                 pixelHeight: Int(grid.pixelHeight), creator: client.creator, labels: request.labels,
                                 kind: request.kind, controllerPolicy: request.controllerPolicy)
-        sessions[id] = Session(info: info, process: process, secrets: secrets, grid: grid)
+        start(Session(info: info, process: process, secrets: secrets, grid: grid))
+        return CreatedTerminal(terminal: info, secrets: secrets)
+    }
+
+    private func spawn(_ path: String, _ arguments: [String], _ environment: [String: String], _ directory: String,
+                       _ grid: TerminalGrid) throws(PTYProviderError) -> PTYProcess {
+        do {
+            return try PTYProcess(path: path, arguments: arguments,
+                                  environment: environment.map { "\($0.key)=\($0.value)" }.sorted(),
+                                  workingDirectory: directory, grid: grid)
+        } catch {
+            let code = switch error { case .failed(let code): code }
+            logger.error("spawn failed: \(String(cString: strerror(code)), privacy: .public)")
+            throw .spawnFailed(String(cString: strerror(code)))
+        }
+    }
+
+    private func start(_ session: Session) {
+        let id = session.info.id
+        let process = session.process
+        sessions[id] = session
         changed()
         Task { [process] in
             for await event in process.events { self.handle(event, terminal: id) }
         }
+    }
+
+    /// Runs `request.arguments` as given, with exactly `request.environment` plus the
+    /// `BelfryEnvironment` names. `argv[0]` without a slash is looked up on that environment's
+    /// `PATH`. Never logs argv or env.
+    public func createLocal(_ request: LocalCreateRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
+        if let problem = request.problem { throw PTYProviderError.invalidRequest(problem) }
+        guard request.kind == .terminal else {
+            throw PTYProviderError.conflict("this server can't host \(request.kind.rawValue) processes")
+        }
+        guard sessions.values.count(where: { $0.info.state == .running }) < configuration.maxTerminals else {
+            throw PTYProviderError.conflict("too many terminals (\(configuration.maxTerminals)); end one first")
+        }
+        let id: String
+        if let wanted = request.id {
+            guard Self.isValidID(wanted) else {
+                throw PTYProviderError.invalidRequest("an id is 1-64 letters, digits, - or _")
+            }
+            guard sessions[wanted] == nil else { throw PTYProviderError.conflict("terminal \(wanted) exists") }
+            id = wanted
+        } else {
+            id = Self.makeID()
+        }
+        let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80), rows: Self.clamp(request.rows, default: 24),
+                                pixelWidth: Self.clamp(request.pixelWidth, default: 0),
+                                pixelHeight: Self.clamp(request.pixelHeight, default: 0))
+        let secrets = ProcessSecrets.generate()
+        var environment = request.environment
+        environment[BelfryEnvironment.terminalID] = id
+        for scope in Set(request.exportSecrets) {
+            environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
+        }
+        let directory = request.workingDirectory ?? configuration.homeDirectory
+        guard Self.isDirectory(directory) else {
+            throw PTYProviderError.invalidRequest("working directory not found")
+        }
+        guard let program = Self.resolve(request.arguments[0], path: request.environment["PATH"], in: directory) else {
+            throw PTYProviderError.invalidRequest("program not found")
+        }
+        let process = try spawn(program, request.arguments, environment, directory, grid)
+        let display = request.displayName ?? (request.arguments[0] as NSString).lastPathComponent
+        let info = TerminalInfo(id: id, title: display, workingDirectory: directory, command: display, pid: process.pid,
+                                createdAt: Date(), columns: Int(grid.columns), rows: Int(grid.rows),
+                                pixelWidth: Int(grid.pixelWidth), pixelHeight: Int(grid.pixelHeight),
+                                creator: client.creator, labels: request.labels, kind: request.kind,
+                                controllerPolicy: request.controllerPolicy)
+        start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
         return CreatedTerminal(terminal: info, secrets: secrets)
+    }
+
+    public func signal(_ id: String, _ signal: Int32, by client: ClientIdentity) async throws {
+        guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        session.process.signal(signal)
+    }
+
+    public func clientMetadata(for id: String) async throws -> String? {
+        guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        return session.clientMetadata
+    }
+
+    public func setClientMetadata(_ id: String, _ metadata: String?) async throws {
+        guard sessions[id] != nil else { throw PTYProviderError.notFound(id) }
+        sessions[id]?.clientMetadata = metadata
     }
 
     public func annotate(_ id: String, _ annotation: TerminalAnnotation) async throws {
@@ -303,6 +378,25 @@ public actor ShellProvider: PTYProvider {
 
     private static func makeID() -> String {
         String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(12))
+    }
+
+    private static func isValidID(_ id: String) -> Bool {
+        (1...64).contains(id.utf8.count)
+            && id.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }
+    }
+
+    /// `program` when it has a slash (relative to `directory`), else the first executable of
+    /// that name on `path`.
+    static func resolve(_ program: String, path: String?, in directory: String) -> String? {
+        if program.contains("/") {
+            let full = program.hasPrefix("/") ? program : "\(directory)/\(program)"
+            return FileManager.default.isExecutableFile(atPath: full) ? full : nil
+        }
+        for folder in (path ?? "/usr/bin:/bin").split(separator: ":") where !folder.isEmpty {
+            let candidate = "\(folder)/\(program)"
+            if FileManager.default.isExecutableFile(atPath: candidate), !isDirectory(candidate) { return candidate }
+        }
+        return nil
     }
 
     private static func clamp(_ value: Int, default fallback: UInt16) -> UInt16 {

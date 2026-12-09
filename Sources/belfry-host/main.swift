@@ -9,7 +9,7 @@ import Darwin
 import Foundation
 
 let usage = """
-    usage: belfry-host [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--local-only]
+    usage: belfry-host [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--socket PATH] [--local-only]
 
     Serves this Mac's shells to its owner's browser. Put Tailscale Serve in front:
       tailscale serve --bg --https=8446 http://127.0.0.1:7620
@@ -20,6 +20,8 @@ let usage = """
       --owner LOGIN     the tailnet login allowed in (default: the login this Mac's Tailscale is signed in as)
       --data DIR        where passkeys and status.json (the running terminals, for
                         scripts/install-agent.sh) are kept (default ~/Library/Application Support/Belfry)
+      --socket PATH     the local tier's Unix socket, for the `belfry` CLI; its folder must be
+                        yours with mode 0700 (default <data>/run/belfry.sock). Shells get it as BELFRY_SOCKET
       --local-only      no Tailscale: http://localhost:<port> only, for trying it on this Mac
     """
 
@@ -30,6 +32,7 @@ struct Options {
     var owner: String?
     var data = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Belfry")
+    var socket: String?
     var localOnly = false
 }
 
@@ -57,6 +60,7 @@ func parseOptions() -> Options {
         case "--origin": options.origin = value(argument)
         case "--owner": options.owner = value(argument)
         case "--data": options.data = URL(fileURLWithPath: value(argument))
+        case "--socket": options.socket = value(argument)
         case "--local-only": options.localOnly = true
         case "-h", "--help":
             print(usage)
@@ -135,8 +139,23 @@ let writeStatus: @Sendable ([TerminalInfo]) -> Void = { [statusFile] terminals i
         FileHandle.standardError.write(Data("belfry-host: can't write \(statusFile.url.path): \(error)\n".utf8))
     }
 }
+let socketPath = options.socket ?? options.data.appendingPathComponent("run/belfry.sock").path
+do {
+    try FileManager.default.createDirectory(at: options.data, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    try BelfryLocalServer.prepareFolder((socketPath as NSString).deletingLastPathComponent)
+} catch {
+    fail("\(error)")
+}
+
 var shellConfiguration = ShellProvider.Configuration.currentUser()
 shellConfiguration.onChange = writeStatus
+// Shells reach this server's local tier with the `belfry` CLI, which sits beside belfry-host.
+shellConfiguration.environment[BelfryEnvironment.socket] = socketPath
+if let folder = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent(),
+   FileManager.default.isExecutableFile(atPath: folder.appendingPathComponent("belfry").path) {
+    shellConfiguration.environment["PATH"] = folder.path + ":" + (shellConfiguration.environment["PATH"] ?? "/usr/bin:/bin")
+}
 let shells = ShellProvider(configuration: shellConfiguration)
 writeStatus([])
 
@@ -148,7 +167,12 @@ do {
     fail("\(error)")
 }
 
+let local = BelfryLocalServer(configuration: .init(socketPath: socketPath,
+                                                   info: ServerInfo(name: serverName, serverVersion: "belfry-host", keyHash: "")),
+                              provider: shells)
+
 let (stopSignals, stop) = AsyncStream.makeStream(of: Void.self)
+let (localStop, stopLocal) = AsyncStream.makeStream(of: Void.self)
 signal(SIGINT, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
 let signalSources = [SIGINT, SIGTERM].map { number in
@@ -161,24 +185,41 @@ let signalSources = [SIGINT, SIGTERM].map { number in
 let setupCode = await authenticator.currentSetupCode
 let passkeys = await authenticator.status(cookieHeader: nil).passkeyCount
 do {
-    try await web.run(onListening: { addresses in
-        print("""
-            Belfry on \(serverName)
-              listening  \(addresses.joined(separator: ", ")) (loopback only)
-              open       \(relyingParty.origin)
-              owner      \(owner ?? "anyone on this Mac (--local-only)")
-              passkeys   \(passkeys)
-              setup code \(setupCode ?? "none") (enter it in the browser to add a passkey)
-            """)
-        if !options.localOnly {
-            print("  tailnet    tailscale serve --bg --https=\(options.tailnetPort) http://127.0.0.1:\(options.port)")
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask {
+            do {
+                try await local.run(until: {
+                    for await _ in localStop { return }
+                })
+            } catch {
+                stop.yield()
+                throw error
+            }
         }
-    }, until: {
-        var iterator = stopSignals.makeAsyncIterator()
-        _ = await iterator.next()
-        let running = await shells.terminals().filter { $0.state == .running }.count
-        print("belfry-host: stopping, ending \(running) shell\(running == 1 ? "" : "s")")
-    })
+        group.addTask {
+            defer { stopLocal.finish() }
+            try await web.run(onListening: { addresses in
+                print("""
+                    Belfry on \(serverName)
+                      listening  \(addresses.joined(separator: ", ")) (loopback only)
+                      open       \(relyingParty.origin)
+                      owner      \(owner ?? "anyone on this Mac (--local-only)")
+                      passkeys   \(passkeys)
+                      setup code \(setupCode ?? "none") (enter it in the browser to add a passkey)
+                      local tier \(socketPath) (BELFRY_SOCKET in its shells, for the belfry CLI)
+                    """)
+                if !options.localOnly {
+                    print("  tailnet    tailscale serve --bg --https=\(options.tailnetPort) http://127.0.0.1:\(options.port)")
+                }
+            }, until: {
+                var iterator = stopSignals.makeAsyncIterator()
+                _ = await iterator.next()
+                let running = await shells.terminals().filter { $0.state == .running }.count
+                print("belfry-host: stopping, ending \(running) shell\(running == 1 ? "" : "s")")
+            })
+        }
+        try await group.waitForAll()
+    }
 } catch {
     statusFile.remove()
     fail("\(error)")

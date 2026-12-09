@@ -2,13 +2,13 @@
 
 import Foundation
 
-/// Routes served only on the local tier's Unix listener (issue 0011), never on TCP. Streams use
+/// Routes served only on the local tier's Unix listener (`BelfryLocalServer`), never on TCP. Streams use
 /// the public `BelfryPaths.stream`; a secret travels in `BelfryHeaders.secret` and the caller's
 /// self-declared name in `BelfryHeaders.client`.
 public enum BelfryLocalPaths {
     /// POST `LocalCreateRequest`, answered with `CreatedTerminal`. Body limit `LocalCreateRequest.maxBodyBytes`.
     public static let terminals = "/v1/local/terminals"
-    /// POST `LocalRestoreCompleteRequest`.
+    /// POST `LocalRestoreCompleteRequest`, answered with `LocalRestoreCompleteResponse`.
     public static let restoreComplete = "/v1/local/restore-complete"
 
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
@@ -20,7 +20,8 @@ public enum BelfryLocalPaths {
     public static func status(_ id: String) -> String { "\(terminal(id))/status" }
     /// PATCH `LocalLabelsRequest`, answered with `LocalLabelsResponse`; the control secret.
     public static func labels(_ id: String) -> String { "\(terminal(id))/labels" }
-    /// PUT `LocalMetadataRequest`: the creator's opaque blob.
+    /// PUT `LocalMetadataRequest`: the creator's opaque blob (at most
+    /// `LocalMetadataRequest.maxBytes`); GET answers with the same body. Creator only.
     public static func metadata(_ id: String) -> String { "\(terminal(id))/metadata" }
 }
 
@@ -121,6 +122,8 @@ public struct LocalLabelsResponse: Codable, Sendable, Equatable {
 }
 
 public struct LocalMetadataRequest: Codable, Sendable, Equatable {
+    public static let maxBytes = 64 * 1024
+
     public var metadata: String?
 
     public init(metadata: String?) {
@@ -135,5 +138,14 @@ public struct LocalRestoreCompleteRequest: Codable, Sendable, Equatable {
 
     public init(claimed: [String]) {
         self.claimed = claimed
+    }
+}
+
+/// The processes `restore-complete` ended.
+public struct LocalRestoreCompleteResponse: Codable, Sendable, Equatable {
+    public var reaped: [String]
+
+    public init(reaped: [String]) {
+        self.reaped = reaped
     }
 }

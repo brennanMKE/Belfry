@@ -19,24 +19,42 @@ import Testing
     throw CancellationError()
 }
 
-/// One in-process server and the CLI pointed at it.
+enum CLITransport: String, CaseIterable, Sendable {
+    case inProcess
+    case socket
+}
+
+/// One server and the CLI pointed at it: in-process, or a `BelfryLocalServer` on a Unix socket
+/// reached with `UnixSocketLocalTierClient`.
 final class CLIFixture: Sendable {
-    let provider = EchoProvider()
+    let provider: EchoProvider
+    let server: LocalSocketServer?
     var tier: LocalTier { LocalTier(provider: provider) }
     let written = Mutex<[String: Data]>([:])
     let attached: AsyncStream<String>
     let attachedSink: AsyncStream<String>.Continuation
 
-    init() {
+    init(provider: EchoProvider = EchoProvider(), server: LocalSocketServer? = nil) {
+        self.provider = provider
+        self.server = server
         (attached, attachedSink) = AsyncStream.makeStream()
+    }
+
+    static func make(_ transport: CLITransport) async throws -> CLIFixture {
+        let provider = EchoProvider()
+        switch transport {
+        case .inProcess: return CLIFixture(provider: provider)
+        case .socket: return CLIFixture(provider: provider, server: try await LocalSocketServer.start(provider: provider))
+        }
     }
 
     func run(_ arguments: [String], env: [String: String] = [:], socket: Bool = true, stdin: String = "",
              files: [String: String] = [:], sleep: @escaping @Sendable (Duration) async throws -> Void = never) async -> CLIOutput {
         var environment = env
-        if socket, environment["BELFRY_SOCKET"] == nil { environment["BELFRY_SOCKET"] = "/tmp/belfry-test.sock" }
+        if socket, environment["BELFRY_SOCKET"] == nil { environment["BELFRY_SOCKET"] = server?.path ?? "/tmp/belfry-test.sock" }
         let tier = tier
         let sink = attachedSink
+        let server = server
         let context = CLIContext(
             environment: environment,
             readStandardInput: { Data(stdin.utf8) },
@@ -46,7 +64,10 @@ final class CLIFixture: Sendable {
             },
             writePrivateFile: { [self] path, data in self.written.withLock { $0[path] = data } },
             sleep: sleep,
-            connect: { _, client in InProcessLocalTierClient(tier: tier, client: client, attached: sink) })
+            connect: { path, client in
+                guard server != nil else { return InProcessLocalTierClient(tier: tier, client: client, attached: sink) }
+                return AnnouncingLocalTierClient(base: UnixSocketLocalTierClient(socketPath: path, client: client), attached: sink)
+            })
         return await BelfryCLI.run(arguments, context: context)
     }
 
@@ -135,21 +156,21 @@ final class CLIFixture: Sendable {
         #expect(object?["text"]?.contains("Your own process is t7.") == true)
     }
 
-    @Test func needsASocketAndTheSocketTransportWaitsOn0011() async {
+    @Test func needsASocketInAFolderOfItsOwn() async {
         let none = await fixture.run(["list"], socket: false)
         #expect(none.exitCode == .usage)
         #expect(none.stderr == "belfry: no server: pass --socket <path> or set BELFRY_SOCKET\n")
-        let unbuilt = await BelfryCLI.run(["list", "--socket", "/tmp/nowhere.sock"], context: CLIContext(environment: [:]))
-        #expect(unbuilt.exitCode == .failed)
-        #expect(unbuilt.stderr.contains("issue 0011"))
+        let shared = await BelfryCLI.run(["list", "--socket", "/tmp/nowhere.sock"], context: CLIContext(environment: [:]))
+        #expect(shared.exitCode == .failed)
+        #expect(shared.stderr.contains("its folder must be yours"))
         #expect(await fixture.run(["list"], env: ["BELFRY_CLIENT": "Not Valid"]).exitCode == .usage)
     }
 }
 
+/// Every verb runs twice: in-process, and over a real local-tier Unix socket with the real client.
 @Suite(.timeLimit(.minutes(1))) struct CLIVerbTests {
-    let fixture = CLIFixture()
-
-    @Test func createSpawnsVerbatimAndNeverPrintsSecrets() async throws {
+    @Test(arguments: CLITransport.allCases) func createSpawnsVerbatimAndNeverPrintsSecrets(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let result = await fixture.run(
             ["create", "--label", "role=build", "--display", "make", "--controller", "creator-only", "--cwd", "/src",
              "--env", "A=1", "--env-inherit", "--export-secret", "control", "--secrets-file", "/s/t.json", "--", "make", "-j", "test"],
@@ -194,7 +215,8 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["create", "--controller", "me", "--", "sh"]).exitCode == .usage)
     }
 
-    @Test func listFiltersAndInfoDefaultsToOwnID() async throws {
+    @Test(arguments: CLITransport.allCases) func listFiltersAndInfoDefaultsToOwnID(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let build = try await fixture.create(client: "kolo", labels: ["role": "build", "task": "1"])
         let review = try await fixture.create(client: "batty", labels: ["role": "review"])
 
@@ -226,7 +248,8 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["info"]).exitCode == .usage)
     }
 
-    @Test func sendWaitsForTheAckAndOutputShowsPlainText() async throws {
+    @Test(arguments: CLITransport.allCases) func sendWaitsForTheAckAndOutputShowsPlainText(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         let sent = await fixture.run(["send", created.id, "\u{1B}[1mhello\u{1B}[0m", "--enter", "--json"])
         #expect(sent.exitCode == .ok)
@@ -246,7 +269,8 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["send"]).exitCode == .usage)
     }
 
-    @Test func creatorOnlyInputNeedsTheCreatorAndItsControlSecret() async throws {
+    @Test(arguments: CLITransport.allCases) func creatorOnlyInputNeedsTheCreatorAndItsControlSecret(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create(client: "kolo", policy: .creatorOnly)
         let control = created.secrets.control.value
         let status = created.secrets.status.value
@@ -272,7 +296,8 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["send", created.id, "x", "--secret-file", "/missing"]).exitCode == .failed)
     }
 
-    @Test func attentionAndStatusUseTheStatusSecret() async throws {
+    @Test(arguments: CLITransport.allCases) func attentionAndStatusUseTheStatusSecret(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         let env = ["BELFRY_TERMINAL_ID": created.id, "BELFRY_STATUS_SECRET": created.secrets.status.value]
 
@@ -303,7 +328,8 @@ final class CLIFixture: Sendable {
         #expect(control.exitCode == .ok)
     }
 
-    @Test func labelsNeedTheControlSecret() async throws {
+    @Test(arguments: CLITransport.allCases) func labelsNeedTheControlSecret(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create(labels: ["phase": "build"])
         let statusOnly = await fixture.run(["label", created.id, "phase=review"], env: ["BELFRY_STATUS_SECRET": created.secrets.status.value])
         #expect(statusOnly.exitCode == .failed)
@@ -318,7 +344,8 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["label", "Bad=1"], env: env).exitCode == .usage)
     }
 
-    @Test func signalCloseAndForget() async throws {
+    @Test(arguments: CLITransport.allCases) func signalCloseAndForget(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create(policy: .creatorOnly)
         #expect(await fixture.run(["signal", created.id, "BOGUS"]).exitCode == .usage)
         #expect(await fixture.run(["signal", created.id, "USR1"], env: ["BELFRY_CLIENT": "kolo"]).exitCode == .failed)
@@ -344,16 +371,16 @@ final class CLIFixture: Sendable {
 }
 
 @Suite(.timeLimit(.minutes(1))) struct CLIWaitTests {
-    let fixture = CLIFixture()
-
-    @Test func waitExitReturnsAtOnceForAnExitedProcess() async throws {
+    @Test(arguments: CLITransport.allCases) func waitExitReturnsAtOnceForAnExitedProcess(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         try await fixture.provider.terminate(created.id, by: .local("kolo"))
         let result = await fixture.run(["wait", created.id, "--exit", "--json"])
         #expect(result.stdout == #"{"code":0,"event":"exit","id":"\#(created.id)"}"# + "\n")
     }
 
-    @Test func waitExitBlocksUntilTheProcessEnds() async throws {
+    @Test(arguments: CLITransport.allCases) func waitExitBlocksUntilTheProcessEnds(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         async let waited = fixture.run(["wait", created.id, "--exit"])
         var attached = fixture.attached.makeAsyncIterator()
@@ -364,7 +391,8 @@ final class CLIFixture: Sendable {
         #expect(result.stdout == "exited 0\n")
     }
 
-    @Test func waitMatchSeesOnlyNewOutput() async throws {
+    @Test(arguments: CLITransport.allCases) func waitMatchSeesOnlyNewOutput(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         #expect(await fixture.run(["send", created.id, "old PASS"]).exitCode == .ok)
         var attached = fixture.attached.makeAsyncIterator()
@@ -379,7 +407,8 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["wait", created.id, "--match", "("]).exitCode == .usage)
     }
 
-    @Test func waitAttentionReturnsWhenAsked() async throws {
+    @Test(arguments: CLITransport.allCases) func waitAttentionReturnsWhenAsked(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         async let waited = fixture.run(["wait", created.id, "--attention", "--json"])
         var attached = fixture.attached.makeAsyncIterator()
@@ -391,7 +420,8 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["wait", created.id, "--attention"]).stdout == "attention review: done\n")
     }
 
-    @Test func waitTimesOutWithExitFour() async throws {
+    @Test(arguments: CLITransport.allCases) func waitTimesOutWithExitFour(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         let result = await fixture.run(["wait", created.id, "--exit", "--timeout", "2"], sleep: { duration in
             if duration != .seconds(2) { try await never(duration) }
@@ -400,7 +430,8 @@ final class CLIFixture: Sendable {
         #expect(result.stderr == "belfry: timed out after 2s\n")
     }
 
-    @Test func waitQuietReturnsAfterSilence() async throws {
+    @Test(arguments: CLITransport.allCases) func waitQuietReturnsAfterSilence(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         let result = await fixture.run(["wait", created.id, "--quiet", "1.5"], sleep: { duration in
             if duration != .milliseconds(1500) { try await never(duration) }
@@ -409,7 +440,8 @@ final class CLIFixture: Sendable {
         #expect(result.stdout == "quiet\n")
     }
 
-    @Test func waitNeedsExactlyOneCondition() async throws {
+    @Test(arguments: CLITransport.allCases) func waitNeedsExactlyOneCondition(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
         let created = try await fixture.create()
         #expect(await fixture.run(["wait", created.id]).exitCode == .usage)
         #expect(await fixture.run(["wait", created.id, "--exit", "--attention"]).exitCode == .usage)

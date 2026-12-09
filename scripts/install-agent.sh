@@ -1,7 +1,8 @@
 #!/bin/zsh
 # install-agent.sh
 #
-# Builds belfry-host in release mode, installs it under ~/Library/Application Support/Belfry,
+# Builds belfry-host and the belfry CLI in release mode, installs them under
+# ~/Library/Application Support/Belfry (belfry-host puts that folder on its shells' PATH),
 # runs it as a launchd agent (starts at login, restarts if it exits) and shares it on the tailnet
 # with tailscale serve. Run again to upgrade; pass --uninstall to remove the agent and the share.
 #
@@ -123,14 +124,15 @@ fi
 confirm_stop "restart" || { print "Left belfry-host running."; exit 1; }
 
 swift build --package-path "$root" -c release --product belfry-host
+swift build --package-path "$root" -c release --product belfry
 release="$root/.build/release"
 
 launchctl bootout "$domain/$label" 2>/dev/null || true
 
 umask 077
 mkdir -p "$bin" "$logs" "${plist:h}"
-rm -rf "$bin/belfry-host" "$bin/Belfry_BelfryWeb.bundle"
-cp "$release/belfry-host" "$bin/"
+rm -rf "$bin/belfry-host" "$bin/belfry" "$bin/Belfry_BelfryWeb.bundle"
+cp "$release/belfry-host" "$release/belfry" "$bin/"
 cp -R "$release/Belfry_BelfryWeb.bundle" "$bin/"
 
 cat > "$plist" <<EOF

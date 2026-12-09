@@ -6,7 +6,7 @@ import BelfryServer
 import Foundation
 
 /// A `LocalTierClient` that calls a `LocalTier` directly, as one local client: the CLI's
-/// transport in tests until the Unix socket one exists (0011). Streams carry the same frames, in
+/// transport in the in-process CLI tests (`LocalSocketTests` covers the Unix socket one). Streams carry the same frames, in
 /// the same order and with the same gate, as `/v1/stream`. Each completed attach is announced on
 /// `attached`, so tests can act once a waiter is listening.
 struct InProcessLocalTierClient: LocalTierClient {

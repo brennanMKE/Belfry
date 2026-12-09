@@ -1,0 +1,249 @@
+// UnixSocketLocalTierClient.swift
+
+import BelfryProtocol
+import Darwin
+import Foundation
+import HTTPClient
+import HTTPCore
+import NetworkTransport
+import Synchronization
+import WebSockets
+
+/// The transport over a server's local-tier Unix socket. Before anything is sent, the socket's
+/// folder must belong to this user and not be writable by others (so no other user can have
+/// put the socket there), and each connection's server must run as this user (its kernel peer
+/// credentials); otherwise the call fails as `unavailable` and no secret leaves the process.
+/// Every request names the caller in `Belfry-Client` and carries a secret only in
+/// `Belfry-Secret`.
+public struct UnixSocketLocalTierClient: LocalTierClient {
+    public let socketPath: String
+    public let client: String
+    /// The uid the server must run as: this process's. Settable only from tests.
+    let serverUID: uid_t
+
+    public init(socketPath: String, client: String) {
+        self.init(socketPath: socketPath, client: client, serverUID: getuid())
+    }
+
+    init(socketPath: String, client: String, serverUID: uid_t) {
+        self.socketPath = socketPath
+        self.client = client
+        self.serverUID = serverUID
+    }
+
+    static let httpConfiguration = HTTPClientConfiguration(connectTimeout: .seconds(10), responseTimeout: .seconds(60),
+                                                           readTimeout: .seconds(60))
+
+    public func terminals(labels: [String: String]) async throws -> [TerminalInfo] {
+        let query = labels.sorted { $0.key < $1.key }.map { "label=" + Self.escape("\($0.key)=\($0.value)") }
+        let path = BelfryPaths.terminals + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
+        return try Self.decode(try await send(.get, path))
+    }
+
+    public func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal {
+        try Self.decode(try await send(.post, BelfryLocalPaths.terminals, body: request))
+    }
+
+    public func terminate(_ id: String) async throws {
+        _ = try await send(.delete, BelfryPaths.terminal(Self.escape(id)), id: id)
+    }
+
+    public func forget(_ id: String) async throws {
+        _ = try await send(.post, BelfryPaths.forget(Self.escape(id)), id: id)
+    }
+
+    public func signal(_ id: String, _ signal: Int32, secret: String?) async throws {
+        _ = try await send(.post, BelfryLocalPaths.signal(Self.escape(id)), body: LocalSignalRequest(signal: signal),
+                           secret: secret, id: id)
+    }
+
+    public func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {
+        _ = try await send(.put, BelfryLocalPaths.attention(Self.escape(id)), body: attention, secret: secret, id: id)
+    }
+
+    public func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {
+        _ = try await send(.put, BelfryLocalPaths.status(Self.escape(id)), body: LocalStatusRequest(status: status),
+                           secret: secret, id: id)
+    }
+
+    public func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String] {
+        let response: LocalLabelsResponse = try Self.decode(
+            try await send(.patch, BelfryLocalPaths.labels(Self.escape(id)), body: request, secret: secret, id: id))
+        return response.labels
+    }
+
+    public func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
+        try checkFolder()
+        let path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(role.rawValue)"
+        return try await SocketStream.open(socketPath: socketPath, path: path, headers: headers(secret: secret),
+                                           serverUID: serverUID, id: id)
+    }
+
+    // MARK: - Requests
+
+    private func headers(secret: String?, json: Bool = false) -> HTTPFields {
+        var headers = HTTPFields()
+        headers.append(name: BelfryHeaders.client, value: client)
+        if let secret { headers.append(name: BelfryHeaders.secret, value: secret) }
+        if json { headers.append(.contentType, "application/json") }
+        return headers
+    }
+
+    private func send(_ method: HTTPMethod, _ path: String, secret: String? = nil, id: String? = nil) async throws -> Data {
+        try await exchange(HTTPClientRequest(method: method, path: path, headers: headers(secret: secret)), id: id)
+    }
+
+    private func send(_ method: HTTPMethod, _ path: String, body: some Encodable, secret: String? = nil,
+                      id: String? = nil) async throws -> Data {
+        let data = try BelfryJSON.encoder().encode(body)
+        return try await exchange(HTTPClientRequest(method: method, path: path, headers: headers(secret: secret, json: true),
+                                                    body: .bytes(ByteBuffer(bytes: data))), id: id)
+    }
+
+    private func exchange(_ request: HTTPClientRequest, id: String?) async throws -> Data {
+        try checkFolder()
+        let connection: HTTPClientConnection
+        do {
+            connection = try await HTTPClientConnection.connect(to: .unix(path: socketPath), configuration: Self.httpConfiguration)
+        } catch {
+            throw LocalTierError.unavailable("can't reach \(socketPath): \(Self.describe(error))")
+        }
+        guard connection.info.peerCredentials?.uid == serverUID else {
+            await connection.close()
+            throw LocalTierError.unavailable("\(socketPath) is not served by this user")
+        }
+        let response: HTTPClientResponse
+        do {
+            response = try await connection.send(request)
+        } catch {
+            await connection.close()
+            throw LocalTierError.unavailable("\(socketPath): \(Self.describe(error))")
+        }
+        await connection.close()
+        let data = response.body.withUnsafeReadableBytes { Data($0) }
+        let code = response.status.code
+        if (200..<300).contains(code) { return data }
+        let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? "HTTP \(code)"
+        switch code {
+        case 404: throw id.map { LocalTierError.notFound($0) } ?? LocalTierError.failed(message)
+        case 409: throw LocalTierError.refused(message)
+        case 400, 413: throw LocalTierError.invalid(message)
+        default: throw LocalTierError.failed(message)
+        }
+    }
+
+    /// The socket's folder must be this user's and writable by no one else.
+    func checkFolder() throws(LocalTierError) {
+        let folder = (socketPath as NSString).deletingLastPathComponent
+        var info = stat()
+        guard stat(folder.isEmpty ? "." : folder, &info) == 0 else {
+            throw .unavailable("can't reach \(socketPath): \(String(cString: strerror(errno)))")
+        }
+        guard info.st_uid == getuid(), info.st_mode & 0o022 == 0 else {
+            throw .unavailable("refusing \(socketPath): its folder must be yours and writable only by you")
+        }
+    }
+
+    static func decode<T: Decodable>(_ data: Data) throws -> T {
+        do {
+            return try BelfryJSON.decoder().decode(T.self, from: data)
+        } catch {
+            throw LocalTierError.failed("unexpected response from the server")
+        }
+    }
+
+    static func describe(_ error: any Error) -> String {
+        if let error = error as? TransportError, case .failed(let code) = error { return String(cString: strerror(code)) }
+        return "\(error)"
+    }
+
+    /// Percent-encodes everything but RFC 3986 unreserved characters.
+    static func escape(_ text: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
+    }
+}
+
+/// A `/v1/stream` WebSocket. Opening waits for the first frame: an `error` frame there (or a
+/// close with none) is the server refusing the attach.
+final class SocketStream: LocalTierStream, Sendable {
+    let frames: AsyncThrowingStream<StreamFrame, any Error>
+    private let socket: WebSocket
+    private let session: Task<Void, Never>
+
+    private enum Opening: Sendable {
+        case open(WebSocket)
+        case failed(LocalTierError)
+    }
+
+    private init(frames: AsyncThrowingStream<StreamFrame, any Error>, socket: WebSocket, session: Task<Void, Never>) {
+        self.frames = frames
+        self.socket = socket
+        self.session = session
+    }
+
+    static let configuration = WebSocketConfiguration(maxFrameSize: 16 * 1024 * 1024, maxMessageSize: 16 * 1024 * 1024)
+
+    static func open(socketPath: String, path: String, headers: HTTPFields, serverUID: uid_t, id: String) async throws
+        -> SocketStream {
+        let (frames, continuation) = AsyncThrowingStream<StreamFrame, any Error>.makeStream()
+        let (opening, report) = AsyncStream<Opening>.makeStream()
+        let session = Task {
+            do {
+                try await WebSocket.connect(to: .unix(path: socketPath), path: path, headers: headers,
+                                            configuration: configuration,
+                                            httpConfiguration: UnixSocketLocalTierClient.httpConfiguration) { socket in
+                    guard socket.connectionInfo.peerCredentials?.uid == serverUID else {
+                        report.yield(.failed(.unavailable("\(socketPath) is not served by this user")))
+                        return
+                    }
+                    var opened = false
+                    for await message in socket.messages {
+                        guard case .binary(let buffer) = message,
+                              let frame = try? StreamFrame(decoding: buffer.withUnsafeReadableBytes { Data($0) }) else { continue }
+                        if !opened {
+                            if case .error(let message) = frame {
+                                report.yield(.failed(message == "no terminal \(id)" ? .notFound(id) : .refused(message)))
+                                return
+                            }
+                            opened = true
+                            report.yield(.open(socket))
+                        }
+                        continuation.yield(frame)
+                    }
+                    if !opened {
+                        let reason = socket.closeReason
+                        report.yield(.failed(.refused(reason.isEmpty ? "the server closed the stream" : reason)))
+                    }
+                }
+                continuation.finish()
+            } catch HTTPClientError.upgradeRefused(let status) {
+                report.yield(.failed(status.code == 409 ? .refused("not permitted") : .failed("stream refused: HTTP \(status.code)")))
+                continuation.finish()
+            } catch {
+                report.yield(.failed(.unavailable("can't reach \(socketPath): \(UnixSocketLocalTierClient.describe(error))")))
+                continuation.finish(throwing: error)
+            }
+            report.finish()
+        }
+        for await outcome in opening {
+            switch outcome {
+            case .open(let socket): return SocketStream(frames: frames, socket: socket, session: session)
+            case .failed(let error):
+                await session.value
+                throw error
+            }
+        }
+        throw LocalTierError.failed("the stream ended before it opened")
+    }
+
+    func send(_ frame: StreamFrame) async throws {
+        try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
+    }
+
+    func close() async {
+        try? await socket.close()
+        await session.value
+    }
+}

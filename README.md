@@ -10,13 +10,13 @@ Batty, a macOS terminal multiplexer.
 |---|---|
 | `BelfryProtocol` | REST models, the binary `StreamFrame` format, protocol version negotiation |
 | `BelfryIdentity` | Key pins, pairing codes, paired devices and their permissions |
-| `BelfryServer` | REST + WebSocket terminal streams on [PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP), mutual TLS with self-signed, key-pinned certificates |
+| `BelfryServer` | REST + WebSocket terminal streams on [PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP), mutual TLS with self-signed, key-pinned certificates; the local tier on a Unix socket for same-user clients (`BelfryLocalServer`) |
 | `BelfryClient` | List, create, attach to (controller or read-only observer), detach from and end terminals on another Mac |
 | `BelfryShell` | A `PTYProvider` that runs the user's shell on real PTYs (the only target that spawns processes) |
 | `BelfryWeb` | The browser UI: terminals in xterm.js, behind Tailscale identity and passkey sign-in |
-| `BelfryCLIKit` | The `belfry` CLI's verbs, parsing, output and exit codes, over a `LocalTierClient` transport |
-| `belfry` | The agent CLI for a server's local tier ([`docs/agent-cli.md`](docs/agent-cli.md)); its Unix socket transport waits on issue 0011 |
-| `belfry-host` | Serves this Mac's shells to its owner's browser on the tailnet |
+| `BelfryCLIKit` | The `belfry` CLI's verbs, parsing, output and exit codes, and its Unix socket client |
+| `belfry` | The agent CLI for a server's local tier ([`docs/agent-cli.md`](docs/agent-cli.md)) |
+| `belfry-host` | Serves this Mac's shells to its owner's browser on the tailnet, and its local tier to `belfry` |
 
 The libraries never spawn processes: terminals come from a `PTYProvider` the host app supplies.
 `BelfryShell` is that provider for `belfry-host`.
@@ -26,7 +26,8 @@ trusted.
 ## Status
 
 Early prototype. Server and client run end to end over mutual TLS with self-signed, key-pinned
-identities. `belfry-host` serves real shells to a browser on the tailnet (milestone M0). Pairing
+identities. `belfry-host` serves real shells to a browser on the tailnet (milestone M0) and its local tier
+to the `belfry` CLI over a Unix socket (M3). Pairing
 and discovery are not built yet; work is tracked in [`issues/`](issues/Issues.md). The contract Batty relies on is in [`docs/batty-integration.md`](docs/batty-integration.md). See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
 
 ## Requirements
@@ -75,6 +76,25 @@ question; without a terminal to ask on, it refuses unless given. It learns the t
 commands, pids and start times, never terminal input or output) whenever a terminal starts,
 exits or changes its title, and removes on exit; nothing about it is served over HTTP. On
 SIGTERM belfry-host logs how many shells it is ending.
+
+## The `belfry` CLI in belfry-host's shells
+
+`belfry-host` also serves its local tier on a Unix socket,
+`~/Library/Application Support/Belfry/run/belfry.sock` (in a folder only you can open; `--socket`
+moves it), and every shell it starts has `BELFRY_SOCKET` set and `belfry` on its `PATH`
+(`scripts/install-agent.sh` installs both binaries side by side). So in a browser shell, with no
+setup:
+
+```bash
+belfry capabilities            # the verbs
+belfry list                    # this Mac's belfry-host terminals
+id=$(belfry create --display build --env-inherit -- make test)
+belfry wait "$id" --exit --timeout 600
+belfry output "$id" --lines 20
+```
+
+Only processes running as you can use the socket: the server checks each caller's uid, and
+`belfry` checks the server's. See [`docs/agent-cli.md`](docs/agent-cli.md).
 
 ## Contributing
 

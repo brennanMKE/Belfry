@@ -290,6 +290,9 @@ public enum BelfryEnvironment {
     public static let statusSecret = "BELFRY_STATUS_SECRET"
     /// The control secret, only when the creator exports it.
     public static let controlSecret = "BELFRY_CONTROL_SECRET"
+    /// The local tier's socket, for the `belfry` CLI. A host sets it in the shells it starts;
+    /// a local create's environment is used as given.
+    public static let socket = "BELFRY_SOCKET"
 
     public static func name(for scope: SecretScope) -> String {
         scope == .control ? controlSecret : statusSecret

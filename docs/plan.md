@@ -3,7 +3,9 @@
 Status (2026-12-08): scaffolded; Phase 0 S1 (identity) and S2 (mutual TLS on loopback) done, and
 Phase 1 end-to-end tests pass with real self-signed identities and an in-process echo provider.
 S3 (PhotonHTTP peer identity) is done: PhotonHTTP 0.0.2 exposes the client certificate and the
-server identifies each device by it (0007). The Batty contract is in
+server identifies each device by it (0007). The local tier (0011) runs on a Unix socket with
+PhotonHTTP 0.0.3's Unix listener (peer credentials) and HTTP/WebSocket client; `belfry-host` serves it
+and the `belfry` CLI uses it. The Batty contract is in
 `docs/batty-integration.md`. This file is the plan of record; `docs/background/` holds the Batty design docs it
 grew from, which predate the decisions below and are superseded where they disagree.
 
@@ -72,7 +74,7 @@ the owner's bearer token. Contract: docs/batty-integration.md, "Account binding"
 - Remote MCP (`/mcp`) behind a per-device permission, after terminals work. *Recommended.*
 - A `belfry` CLI for agents on the local tier, with per-process control and status secrets, and
   how to give agents context at start: docs/agent-cli.md. *Approved 2026-12-08 (implement all open issues); built in 0014, its Unix socket
-  transport waits on the local tier (0011).*
+  transport in 0011.*
 - When a second controller attaches: the first becomes an observer (`StreamFrame.role`).
   *Recommended.*
 
@@ -83,6 +85,9 @@ the owner's bearer token. Contract: docs/batty-integration.md, "Account binding"
 | `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths, `BelfryServiceTXT` / `DNSTXTRecord` (discovery TXT) | done, tested |
 | `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
 | `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012), `AccountBinding` / `JWKSCache` / `JWT` (OIDC account binding, 0013) | runs end to end over mTLS in tests, the caller identified by its client certificate (0007); new devices pair over TLS while the window is open |
+| `BelfryServer` (local tier) | `BelfryLocalServer` (Unix socket in a 0700 folder, peer uid check, `/v1/local` routes, 1 MiB create body), `LocalTier`, `LocalPTYProvider` (0011) | end to end over a real socket in tests; served by `belfry-host` |
+| `BelfryShell` | `ShellProvider` (real PTYs through `BelfryPTYShim`; `LocalPTYProvider` for verbatim argv/env and signals), `TerminalStatusFile` | used by `belfry-host`, tested on real PTYs |
+| `BelfryCLIKit` / `belfry` | the agent CLI and `UnixSocketLocalTierClient` (PhotonHTTP `HTTPClient` and WebSocket client, server uid checked) | every verb tested in-process and over a real socket |
 | `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream`, `BelfryBrowser`, `TailnetStatus`, `DiscoveredServer` (0012), `BelfryTokenProvider` (0013) | runs end to end over mTLS; Bonjour advertise/browse tested on the local-only interface |
 | `BelfryWebUI` (to add) | static dashboard assets served by the server | not started |
 
@@ -109,24 +114,23 @@ API, as scaffolded:
    first, macOS TCP+TLS only); `BelfryServer.connectionPin` pins the leaf (0007).
 2. **WebSocket path parameters.** `WebSocketUpgrade(path:)` matches an exact path, so terminal id
    and role travel in the query. Fine; noting it in case path patterns are added later.
-3. Pin PhotonHTTP releases by version (`Package.swift` uses `from: "0.0.2"`).
+3. Pin PhotonHTTP releases by version (`Package.swift` uses `from: "0.0.3"`).
 
 ## Local transport (for Batty 1.6, decided 2026-12-08 with the Batty session)
 
 BattyHost speaks Belfry's protocol over a Unix socket; BattyGateway runs `BelfryServer` on TLS/TCP
 with a `PTYProvider` that is a Belfry client of BattyHost. Local-only operations (full spawn spec,
 client-chosen ids, opaque client metadata, signals, restore reaping) live in a local tier served
-only on the Unix listener; see docs/batty-integration.md. Needs from PhotonHTTP (scoped by its
-session, awaiting the user's decision):
+only on the Unix listener; see docs/batty-integration.md, "Local tier". Built in 0011 on
+PhotonHTTP 0.0.3:
 
-1. Unix-domain server listener with peer credentials (uid, gid, pid) in `ConnectionInfo`:
-   about 300 to 500 lines, 2 to 4 days.
-2. A public HTTP/1.1 client over TCP, TLS or Unix, generalized from the proxy's upstream client:
-   about 600 to 900 lines, about a week.
-3. A WebSocket client (handshake and client-role `WebSocket`): about 300 to 500 lines.
-4. Client TLS trust: a verify closure or SPKI pin next to the client `identity`: about 100 lines.
+1. Unix-domain server listener with peer credentials (uid, gid, pid) in `ConnectionInfo`: done
+   (`UnixSocketListener`, `ConnectionInfo.peerCredentials`).
+2. A public HTTP/1.1 client over TCP, TLS or Unix: done (`HTTPClient`); `belfry` uses it.
+3. A WebSocket client: done (`WebSocket.connect(to:)`); `belfry` uses it.
+4. Client TLS trust (a verify closure or SPKI pin next to the client `identity`): still open.
 
-With 2 to 4, `BelfryClient` drops URLSession, which also removes the 403 quirk.
+With 4, `BelfryClient` can drop URLSession, which also removes the 403 quirk.
 
 Protocol v1 freezes only after the pairing endpoints and the owner/permission fields are in.
 Those (0008, 0009) and the agent-PTY items (0010: labels, `creator` replacing `owner`, `kind`,

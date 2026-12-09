@@ -340,7 +340,7 @@ reads output, screens or the status body.
   says which secret was wrong. On the local tier a secret travels in the `Belfry-Secret` header
   (`BelfryHeaders.secret`), never a query string. Same-user processes can read each other's
   environment, so secrets stop mistakes and confused agents, not malware running as the user.
-- **Server API for the local tier (0011):** `ProcessAccess(provider:)` checks and applies:
+- **Server API for the local tier:** `ProcessAccess(provider:)` checks and applies:
   `setAttention(_:_:secret:)`, `setStatus(_:_:secret:)`, `updateLabels(_:set:remove:secret:)`,
   `checkControl(_:by:secret:)` (for input and signals), `authorize(_:secret:needs:)`.
   `BelfryServer.serveStream(..., secret:)` runs `checkControl` on controller attach.
@@ -354,7 +354,7 @@ reads output, screens or the status body.
 - **Restore:** `restoreComplete` (local tier) reaps only unclaimed processes whose creator is the
   caller's own local client, so a Batty relaunch never kills kolo's processes.
 
-## Local tier (decided, not built)
+## Local tier (built, issue 0011)
 
 BattyHost will speak Belfry's protocol locally over a Unix socket in place of HostProtocol v1,
 and BattyGateway runs `BelfryServer` (TLS/TCP) with a `PTYProvider` that is a client of it. No
@@ -388,19 +388,63 @@ added. argv can be long (kolo passes a Seatbelt profile inline), so the local cr
 and never returns env. `TerminalInfo.command` is a display string the creator supplies (for
 example `claude`), never the argv, so observers don't see sandbox profiles or paths.
 
-Ready for the routes (0014): `BelfryLocalPaths` and the bodies (`LocalCreateRequest`,
-`LocalSignalRequest`, `LocalStatusRequest`, `LocalLabelsRequest`/`Response`,
-`LocalMetadataRequest`, `LocalRestoreCompleteRequest`) in BelfryProtocol;
-`BelfryHeaders.client` (`Belfry-Client`) for the caller's local client name; and `LocalTier`
-(BelfryServer), which checks and applies list, local create, signal, terminate, forget,
-attention, status, labels and controller attach. Verbatim spawn and signals need the provider to
-adopt `LocalPTYProvider` (`createLocal`, `signal`); `ShellProvider` and Batty's provider don't yet,
-and `LocalTier` answers those with `conflict` until they do.
+### As built
 
-Public v1 now has pixels, `metadata`, exit runtime and forget. The local tier needs a PhotonHTTP
-Unix listener with peer credentials, and a client transport that reaches a Unix socket
-(URLSession can't). Both are scoped in PhotonHTTP and await the user's decision (see
-docs/plan.md).
+`BelfryLocalServer(configuration:provider:)` (BelfryServer) serves it:
+`Configuration(socketPath:info:streamKeepalive:)`, `run(onListening:until:)` like `BelfryServer`.
+
+- **Socket and folder.** The socket's folder is created with mode 0700 when missing; an existing
+  one must be a real folder (not a link) owned by the server's user with mode exactly 0700, or
+  `run` throws `BelfryLocalServerError.unsafeFolder`. `BelfryLocalServer.prepareFolder(_:)` does
+  the same check up front. A stale socket left by a crashed server is replaced; anything else at
+  the path (a live server, a file, a link) throws `.socketInUse`. Stopping removes the socket.
+- **Who may call.** Every request and stream upgrade is refused (409, `not permitted`) unless the
+  connection's kernel peer credentials (`ConnectionInfo.peerCredentials`) have the server's uid.
+  There is no way to admit another uid.
+- **Headers.** `Belfry-Client` (required, 1-64 of `A-Z a-z 0-9 - _ .`, else 400) names the caller:
+  it is `ClientIdentity.local(name)`, the creator recorded on processes it starts, and what
+  `creatorOnly` and restore check. `Belfry-Secret` carries a per-process secret. Never a query.
+- **Routes** (errors as `ErrorBody`: 404 unknown process, 409 refused, 400 invalid, 413 too large):
+
+| Route | Body → answer | Rule |
+|---|---|---|
+| `GET /v1/info` | → `ServerInfo` | |
+| `GET /v1/terminals[?label=k=v...]` | → `[TerminalInfo]` (every process; never secrets) | |
+| `POST /v1/terminals` | `CreateTerminalRequest` → `201 CreatedTerminal` | the provider's shell, as the caller |
+| `DELETE /v1/terminals/{id}` | → 204 | anyone (ending is never gated) |
+| `POST /v1/terminals/{id}/forget` | → 204, 409 while running | |
+| `POST /v1/local/terminals` | `LocalCreateRequest` (≤ 1 MiB) → `201 CreatedTerminal` | verbatim argv/env/cwd, client-chosen `id`, `clientMetadata` |
+| `POST /v1/local/terminals/{id}/signal` | `LocalSignalRequest` → 204 | control secret on `creatorOnly` |
+| `PUT /v1/local/terminals/{id}/attention` | `TerminalAttention` → 204 | status or control secret |
+| `PUT /v1/local/terminals/{id}/status` | `LocalStatusRequest` → 204 | status or control secret |
+| `PATCH /v1/local/terminals/{id}/labels` | `LocalLabelsRequest` → `LocalLabelsResponse` | control secret |
+| `GET`/`PUT /v1/local/terminals/{id}/metadata` | `LocalMetadataRequest` (≤ 64 KiB) | the creator (by client name) |
+| `POST /v1/local/restore-complete` | `LocalRestoreCompleteRequest` → `LocalRestoreCompleteResponse` | ends only the caller's own unclaimed running processes |
+| `GET /v1/stream?terminal=&role=` | WebSocket, frames as on TCP | controller attach on `creatorOnly` needs the creator and control secret |
+
+  Bodies other than local create are limited to 64 KiB. A refused stream gets an `error` frame
+  (`no terminal <id>`, or the reason) and close 1008 before any replay.
+- **Logging.** The server logs only that it is listening; never argv, env, secrets or terminal
+  input/output. `LocalCreateRequest`'s descriptions are redacted.
+- **Provider.** Verbatim spawn, signals and metadata need `LocalPTYProvider`: `createLocal`,
+  `signal`, `clientMetadata(for:)`, `setClientMetadata(_:_:)`. `ShellProvider` adopts it: argv as
+  given (`argv[0]` without a slash is found on the request env's `PATH`, else 400 `program not
+  found`), exactly the request's env plus `BELFRY_TERMINAL_ID` and the exported secrets, cwd as
+  given (400 when missing), a client-chosen id (1-64 of `A-Z a-z 0-9 - _`; 409 when taken),
+  `displayName` as title and command. A provider without it answers those routes with 409.
+- **Client.** `UnixSocketLocalTierClient` (BelfryCLIKit) is the reference client: it refuses a
+  socket whose folder isn't the user's or is writable by others, and checks each connection's
+  server uid before sending a request, so a secret never reaches another user's server.
+- **`belfry-host`** serves the local tier on `<data>/run/belfry.sock` (`--socket` to move it) next
+  to the web UI, sets `BELFRY_SOCKET` in every shell it starts, and puts the folder holding
+  `belfry-host` on their `PATH` when `belfry` is there (the install script copies both).
+
+**What Batty changes** to adopt it: BattyHost (or whatever owns PTYs) runs `BelfryLocalServer`
+with its provider adopting `LocalPTYProvider` (the four methods above), on a socket in a 0700
+folder of its own; its clients send `Belfry-Client: batty`; restore calls
+`POST /v1/local/restore-complete` with the ids it reclaimed; kolo sets `BELFRY_CLIENT=kolo` and
+`BELFRY_SOCKET` and needs its Seatbelt profile to allow the socket path. Bump Belfry (it brings
+the PhotonHTTP 0.0.3 pin). The TLS `BelfryServer` and its wire are unchanged.
 
 ## Builds
 
@@ -469,6 +513,12 @@ revision of https://github.com/brennanMKE/Belfry.
   PhotonHTTP 0.0.2 pin).
 - 2026-12-08: `POST /v1/terminals` refuses a missing `workingDirectory` with `400 working directory
   not found` (was: silently started in home). Exited terminals are kept until forgotten (documented).
+- 2026-12-08: local tier (issue 0011), see "Local tier": PhotonHTTP pinned `from: "0.0.3"`;
+  `BelfryLocalServer`, `BelfryLocalServerError` (BelfryServer); `LocalPTYProvider` gains
+  `clientMetadata(for:)` and `setClientMetadata(_:_:)`; `LocalTier.metadata`, `setMetadata`,
+  `restoreComplete(claimed:by:)`; `LocalRestoreCompleteResponse`, `LocalMetadataRequest.maxBytes`,
+  `BelfryEnvironment.socket` (BelfryProtocol); `ShellProvider` adopts `LocalPTYProvider`;
+  `UnixSocketLocalTierClient` is real. TLS wire unchanged.
 
 ## Later: multiplexed connection
 

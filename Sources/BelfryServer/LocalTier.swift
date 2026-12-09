@@ -10,10 +10,14 @@ public protocol LocalPTYProvider: PTYProvider {
     /// `BelfryEnvironment` names) in `request.workingDirectory`. Never logs argv or env.
     func createLocal(_ request: LocalCreateRequest, for client: ClientIdentity) async throws -> CreatedTerminal
     func signal(_ id: String, _ signal: Int32, by client: ClientIdentity) async throws
+    /// The creator's opaque blob, from `LocalCreateRequest.clientMetadata` or a later set.
+    /// Throws `notFound` for an unknown id.
+    func clientMetadata(for id: String) async throws -> String?
+    func setClientMetadata(_ id: String, _ metadata: String?) async throws
 }
 
-/// The local tier's operations, checked and applied, for the Unix listener's routes (issue
-/// 0011) and in-process callers. Every caller is a same-user client identified by its
+/// The local tier's operations, checked and applied, for `BelfryLocalServer`'s routes and
+/// in-process callers. Every caller is a same-user client identified by its
 /// self-declared name; secrets arrive per call and are never logged.
 public struct LocalTier: Sendable {
     public let provider: any PTYProvider
@@ -67,6 +71,42 @@ public struct LocalTier: Sendable {
 
     public func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String] {
         try await access.updateLabels(id, set: request.set, remove: request.remove, secret: secret)
+    }
+
+    /// The creator's metadata blob; only the creator (by local client name) may read or set it.
+    public func metadata(_ id: String, by client: ClientIdentity) async throws -> String? {
+        try await checkCreator(id, client)
+        return try await localProvider("this server can't keep client metadata").clientMetadata(for: id)
+    }
+
+    public func setMetadata(_ id: String, _ metadata: String?, by client: ClientIdentity) async throws {
+        if let metadata, metadata.utf8.count > LocalMetadataRequest.maxBytes {
+            throw PTYProviderError.invalidRequest("metadata is over \(LocalMetadataRequest.maxBytes) bytes")
+        }
+        try await checkCreator(id, client)
+        try await localProvider("this server can't keep client metadata").setClientMetadata(id, metadata)
+    }
+
+    /// After a restart: ends the running processes this local client created that it didn't
+    /// claim, and returns their ids. Other clients' processes are never touched.
+    public func restoreComplete(claimed: [String], by client: ClientIdentity) async throws -> [String] {
+        guard let name = client.localClient else { throw PTYProviderError.notPermitted("restore needs a local client") }
+        let claimed = Set(claimed)
+        let reaped = await provider.terminals().filter {
+            $0.state == .running && $0.creator == .local(client: name) && !claimed.contains($0.id)
+        }.map(\.id)
+        for id in reaped { try await provider.terminate(id, by: client) }
+        return reaped
+    }
+
+    private func checkCreator(_ id: String, _ client: ClientIdentity) async throws {
+        let terminal = try await BelfryServer.terminal(id, in: provider)
+        guard client.isCreator(of: terminal) else { throw PTYProviderError.notPermitted("only the creator may do this") }
+    }
+
+    private func localProvider(_ refusal: String) throws -> any LocalPTYProvider {
+        guard let local = provider as? any LocalPTYProvider else { throw PTYProviderError.conflict(refusal) }
+        return local
     }
 
     /// Attaches after the `creatorOnly` check for a controller. The caller sends

@@ -1,15 +1,14 @@
 # The `belfry` CLI for agents, and giving agents context at start
 
-Status: approved and built 2026-12-08 (issue 0014), except its transport. Proposed from the Agora
-session's request on the owner's behalf; the owner's "implement all open issues" approved it. The
-verbs, parsing, output, exit codes, secrets handling, help and `belfry context` are built in
-`BelfryCLIKit` against a `LocalTierClient` protocol and tested in-process; the `belfry` executable
-reports every server verb as unavailable until the Unix socket transport
-(`UnixSocketLocalTierClient`) is filled in by the local tier (docs/batty-integration.md, issue
-0011), which needs PhotonHTTP 0.0.2. It uses the agent-PTY items, which are built (issue 0010; see
-"Agent processes" in docs/batty-integration.md); the local-tier models it sends
-(`BelfryLocalPaths`, `LocalCreateRequest` and friends) and the server operations behind them
-(`LocalTier`, `LocalPTYProvider`) are in place for 0011 to route.
+Status: approved and built 2026-12-08 (issue 0014), with its Unix socket transport (issue 0011).
+Proposed from the Agora session's request on the owner's behalf; the owner's "implement all open
+issues" approved it. The verbs, parsing, output, exit codes, secrets handling, help and `belfry
+context` are in `BelfryCLIKit`; `UnixSocketLocalTierClient` reaches a server's local tier
+(`BelfryLocalServer`, docs/batty-integration.md "Local tier") with PhotonHTTP's HTTP and
+WebSocket clients. Every verb is tested in-process and over a real socket. `belfry-host` serves
+the local tier and sets `BELFRY_SOCKET` (and puts `belfry` on `PATH`) in the shells it starts, so
+`belfry` works in a browser shell with no setup. It uses the agent-PTY items (issue 0010; see
+"Agent processes" in docs/batty-integration.md).
 
 ## Why a CLI
 
@@ -25,6 +24,9 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
   server, Batty's helper today. It never opens TCP and never pairs.
 - Socket: `--socket <path>`, else `BELFRY_SOCKET`. No default search: the parent that starts the
   agent says which server it means. If neither is set, exit 2 with one line saying so.
+- Before sending anything the CLI checks that the socket's folder is the user's and writable by
+  no one else, and on every connection that the server runs as the same user (its kernel peer
+  credentials); otherwise it fails (exit 1) without sending a secret.
 - Its own process: `BELFRY_TERMINAL_ID`, set by the creator in the spawn env if it wants the agent
   to know it. Verbs that take an id default to it.
 - Output is terse text; `--json` on every verb gives one JSON value on stdout. Errors go to stderr
@@ -210,5 +212,6 @@ $BELFRY_TERMINAL_ID. Use `belfry attention --level question --reason "..."` to a
    *(Built in issue 0010.)*
 3. **Socket only from `--socket` or `BELFRY_SOCKET`, no default search.** *(Recommended: an agent
    never reaches a server its parent didn't choose.)*
-4. **Build after the local tier exists** (PhotonHTTP Unix listener and client). *(Required.)*
+4. **Build after the local tier exists** (PhotonHTTP Unix listener and client). *(Required; done
+   in 0011.)*
    For kolo runs it also needs kolo's Seatbelt profile to allow the Belfry socket path.

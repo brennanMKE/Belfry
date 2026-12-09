@@ -1,0 +1,318 @@
+// BelfryLocalServer.swift
+
+import BelfryProtocol
+import Darwin
+import Foundation
+import HTTP1
+import HTTPCore
+import HTTPServer
+import NetworkTransport
+import os
+import Router
+import WebSockets
+
+/// The local tier: Belfry's API for same-user clients on this Mac (Batty, kolo, the `belfry`
+/// CLI), on a Unix socket. The socket's folder must be owned by the server's user with mode
+/// 0700, and every request and stream upgrade is refused unless the peer's uid (from the kernel)
+/// is the server's. Callers name themselves in `Belfry-Client` and pass a per-process secret in
+/// `Belfry-Secret`; `LocalTier` applies the rules. Serves the `BelfryLocalPaths` routes, the
+/// terminal list, create, end and forget routes, `GET /v1/info` and `/v1/stream`. Never logs
+/// argv, env, secrets or terminal input and output.
+public struct BelfryLocalServer: Sendable {
+    public struct Configuration: Sendable {
+        /// The socket's path; its folder is created (0700) when missing and checked otherwise.
+        public var socketPath: String
+        public var info: ServerInfo
+        public var streamKeepalive: WebSocketConfiguration.Keepalive?
+
+        public init(socketPath: String, info: ServerInfo,
+                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive) {
+            self.socketPath = socketPath
+            self.info = info
+            self.streamKeepalive = streamKeepalive
+        }
+    }
+
+    public let configuration: Configuration
+    public let tier: LocalTier
+    /// The only uid let in: the server's own. Settable only from tests.
+    let allowedUID: uid_t
+
+    public init(configuration: Configuration, provider: any PTYProvider) {
+        self.init(configuration: configuration, provider: provider, allowedUID: getuid())
+    }
+
+    init(configuration: Configuration, provider: any PTYProvider, allowedUID: uid_t) {
+        self.configuration = configuration
+        self.tier = LocalTier(provider: provider)
+        self.allowedUID = allowedUID
+    }
+
+    /// Bodies other than a local create.
+    static let maxBodyBytes = 64 * 1024
+    private static let logger = Logger(subsystem: "Belfry", category: "LocalServer")
+
+    /// Runs until `shutdown` resolves, then drains and removes the socket. `onListening` gets the
+    /// socket's path. Throws `BelfryLocalServerError` when the folder is unsafe or the path holds
+    /// anything but a stale socket.
+    public func run(onListening: @escaping @Sendable (String) -> Void = { _ in },
+                    until shutdown: @escaping @Sendable () async -> Void) async throws {
+        let path = configuration.socketPath
+        try Self.prepareFolder((path as NSString).deletingLastPathComponent)
+        let router = try makeRouter()
+        let stream = makeStreamUpgrade()
+        let gate = LocalPeerGate(allowedUID: allowedUID)
+        let listener = try UnixSocketListener(path: path)
+        do {
+            try await listener.listen()
+        } catch TransportError.failed(code: EADDRINUSE) {
+            throw BelfryLocalServerError.socketInUse(path)
+        }
+        let server = Server(listeners: [listener],
+                            protocols: [HTTP1(configuration: HTTP1Configuration(maxBodySize: LocalCreateRequest.maxBodyBytes))]) {
+            gate
+            stream
+            router
+        }
+        do {
+            try await withThrowingDiscardingTaskGroup { group in
+                group.addTask { try await server.run() }
+                group.addTask {
+                    _ = try await server.waitUntilRunning()
+                    Self.logger.notice("local tier listening")
+                    onListening(path)
+                }
+                group.addTask {
+                    await shutdown()
+                    server.requestShutdown()
+                }
+            }
+        } catch {
+            await listener.close()
+            throw error
+        }
+        await listener.close()
+    }
+
+    /// Creates `folder` with mode 0700 when it is missing, then checks it is a real folder (not a
+    /// link) owned by this user with mode 0700, so no other user can reach or replace the socket.
+    public static func prepareFolder(_ folder: String) throws(BelfryLocalServerError) {
+        if mkdir(folder, 0o700) != 0 && errno != EEXIST {
+            throw .unsafeFolder(folder, "can't create it: \(String(cString: strerror(errno)))")
+        }
+        var info = stat()
+        guard lstat(folder, &info) == 0 else { throw .unsafeFolder(folder, String(cString: strerror(errno))) }
+        guard info.st_mode & S_IFMT == S_IFDIR else { throw .unsafeFolder(folder, "not a folder") }
+        guard info.st_uid == getuid() else { throw .unsafeFolder(folder, "owned by another user") }
+        guard info.st_mode & 0o777 == 0o700 else {
+            throw .unsafeFolder(folder, "mode is \(String(info.st_mode & 0o777, radix: 8)), not 700")
+        }
+    }
+
+    /// Whether a connection's peer may use the local tier: the kernel's credentials, with the
+    /// server's uid. Nil credentials (not a Unix socket) are refused.
+    static func admits(_ credentials: PeerCredentials?, allowedUID: uid_t) -> Bool {
+        credentials?.uid == allowedUID
+    }
+
+    // MARK: - Routes
+
+    func makeRouter() throws -> Router {
+        let tier = self.tier
+        let provider = tier.provider
+        let info = configuration.info
+        return try Router {
+            GET(BelfryPaths.info) { _, _ in try BelfryServer.json(info) }
+            GET(BelfryPaths.terminals) { request, _ in
+                guard let filter = BelfryServer.labelFilter(request.string(of: request.query)) else {
+                    return try BelfryServer.json(ErrorBody(error: "label filters are key=value"), status: .badRequest)
+                }
+                return try BelfryServer.json(await tier.terminals(labels: filter))
+            }
+            POST(BelfryPaths.terminals) { request, _ in
+                try await Self.respond {
+                    let client = try Self.client(request)
+                    let create: CreateTerminalRequest = try await Self.body(request)
+                    try BelfryServer.validate(create)
+                    return try BelfryServer.json(try await provider.create(create, for: client), status: .created)
+                }
+            }
+            DELETE("\(BelfryPaths.terminals)/:id") { request, context in
+                try await Self.respond {
+                    try await tier.terminate(try Self.id(context), by: try Self.client(request))
+                    return HTTPResponse(status: .noContent)
+                }
+            }
+            POST("\(BelfryPaths.terminals)/:id/forget") { request, context in
+                try await Self.respond {
+                    try await tier.forget(try Self.id(context), by: try Self.client(request))
+                    return HTTPResponse(status: .noContent)
+                }
+            }
+            POST(BelfryLocalPaths.terminals) { request, _ in
+                try await Self.respond {
+                    let client = try Self.client(request)
+                    let create: LocalCreateRequest = try await Self.body(request, limit: LocalCreateRequest.maxBodyBytes)
+                    return try BelfryServer.json(try await tier.create(create, for: client), status: .created)
+                }
+            }
+            POST("\(BelfryLocalPaths.terminals)/:id/signal") { request, context in
+                try await Self.respond {
+                    let body: LocalSignalRequest = try await Self.body(request)
+                    try await tier.signal(try Self.id(context), body.signal, by: try Self.client(request),
+                                          secret: Self.secret(request))
+                    return HTTPResponse(status: .noContent)
+                }
+            }
+            PUT("\(BelfryLocalPaths.terminals)/:id/attention") { request, context in
+                try await Self.respond {
+                    let body: TerminalAttention = try await Self.body(request)
+                    try await tier.setAttention(try Self.id(context), body, secret: Self.secret(request))
+                    return HTTPResponse(status: .noContent)
+                }
+            }
+            PUT("\(BelfryLocalPaths.terminals)/:id/status") { request, context in
+                try await Self.respond {
+                    let body: LocalStatusRequest = try await Self.body(request)
+                    try await tier.setStatus(try Self.id(context), body.status, secret: Self.secret(request))
+                    return HTTPResponse(status: .noContent)
+                }
+            }
+            PATCH("\(BelfryLocalPaths.terminals)/:id/labels") { request, context in
+                try await Self.respond {
+                    let body: LocalLabelsRequest = try await Self.body(request)
+                    let labels = try await tier.updateLabels(try Self.id(context), body, secret: Self.secret(request))
+                    return try BelfryServer.json(LocalLabelsResponse(labels: labels))
+                }
+            }
+            GET("\(BelfryLocalPaths.terminals)/:id/metadata") { request, context in
+                try await Self.respond {
+                    let metadata = try await tier.metadata(try Self.id(context), by: try Self.client(request))
+                    return try BelfryServer.json(LocalMetadataRequest(metadata: metadata))
+                }
+            }
+            PUT("\(BelfryLocalPaths.terminals)/:id/metadata") { request, context in
+                try await Self.respond {
+                    let body: LocalMetadataRequest = try await Self.body(request)
+                    try await tier.setMetadata(try Self.id(context), body.metadata, by: try Self.client(request))
+                    return HTTPResponse(status: .noContent)
+                }
+            }
+            POST(BelfryLocalPaths.restoreComplete) { request, _ in
+                try await Self.respond {
+                    let body: LocalRestoreCompleteRequest = try await Self.body(request)
+                    let reaped = try await tier.restoreComplete(claimed: body.claimed, by: try Self.client(request))
+                    return try BelfryServer.json(LocalRestoreCompleteResponse(reaped: reaped))
+                }
+            }
+        }
+    }
+
+    // MARK: - Streams
+
+    func makeStreamUpgrade() -> WebSocketUpgrade {
+        let tier = self.tier
+        let allowedUID = self.allowedUID
+        return WebSocketUpgrade(path: BelfryPaths.stream,
+                                configuration: BelfryServer.streamConfiguration(keepalive: configuration.streamKeepalive)) { socket, request in
+            guard Self.admits(request.connection.peerCredentials, allowedUID: allowedUID) else {
+                try await socket.close(code: .policyViolation, reason: "not permitted")
+                return
+            }
+            let query = BelfryServer.queryItems(request.query)
+            let attachment: any TerminalAttachment
+            do {
+                guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
+                    throw PTYProviderError.invalidRequest("terminal and role required")
+                }
+                let client = try Self.client(name: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) })
+                let secret = request.headers.firstValue(named: "Belfry-Secret").map { request.headers.string(of: $0) }
+                attachment = try await tier.attach(id, role: role, for: client, secret: secret)
+            } catch let error as PTYProviderError {
+                try await BelfryServer.refuse(socket, error)
+                return
+            }
+            do {
+                try await BelfryServer.relay(socket: socket, attachment: attachment)
+            } catch {
+                await attachment.detach()
+                throw error
+            }
+            await attachment.detach()
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Runs a route, answering provider errors with their status and an oversized body with 413.
+    static func respond(_ body: () async throws -> HTTPResponse) async throws -> HTTPResponse {
+        do {
+            return try await body()
+        } catch HTTPRequestBodyError.tooLarge {
+            return try BelfryServer.json(ErrorBody(error: "request body too large"), status: HTTPStatus(code: 413))
+        } catch {
+            return try BelfryServer.failure(error)
+        }
+    }
+
+    static func body<T: Decodable>(_ request: HTTPRequest, limit: Int = maxBodyBytes) async throws -> T {
+        let body = try await request.body.collect(upTo: limit)
+        let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
+        do {
+            return try BelfryJSON.decoder().decode(T.self, from: Data(bytes))
+        } catch {
+            throw PTYProviderError.invalidRequest("invalid request body")
+        }
+    }
+
+    static func id(_ context: RouteContext) throws(PTYProviderError) -> String {
+        guard let id = context.params["id"] else { throw .invalidRequest("missing id") }
+        return id
+    }
+
+    static func secret(_ request: HTTPRequest) -> String? {
+        request.headers.firstValue(named: "Belfry-Secret").map { request.headers.string(of: $0) }
+    }
+
+    static func client(_ request: HTTPRequest) throws(PTYProviderError) -> ClientIdentity {
+        try client(name: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) })
+    }
+
+    /// The caller's self-declared local client: 1-64 letters, digits, `-`, `_` or `.`.
+    static func client(name: String?) throws(PTYProviderError) -> ClientIdentity {
+        guard let name, (1...64).contains(name.utf8.count),
+              name.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0)) })
+        else {
+            throw .invalidRequest("a \(BelfryHeaders.client) header naming the client is required")
+        }
+        return .local(name)
+    }
+}
+
+public enum BelfryLocalServerError: Error, Sendable, Equatable, CustomStringConvertible {
+    /// The socket's folder isn't a 0700 folder owned by this user.
+    case unsafeFolder(String, String)
+    /// Something other than a stale socket is at the path: a live server, a file, a link.
+    case socketInUse(String)
+
+    public var description: String {
+        switch self {
+        case .unsafeFolder(let folder, let why): "unsafe socket folder \(folder): \(why)"
+        case .socketInUse(let path): "\(path) is in use (a running server, or not a socket)"
+        }
+    }
+}
+
+/// Refuses every request and upgrade from a peer that isn't the server's user, before any route
+/// or stream sees it.
+struct LocalPeerGate: HTTPMiddleware {
+    let allowedUID: uid_t
+
+    func handle<Next: HTTPHandler>(_ request: HTTPRequest, context: RequestContext, next: Next) async throws -> HTTPResponse {
+        guard BelfryLocalServer.admits(context.connection.peerCredentials, allowedUID: allowedUID) else {
+            return try BelfryServer.json(ErrorBody(error: "not permitted: only this Mac's user may use the local tier"),
+                                         status: HTTPStatus(code: 409))
+        }
+        return try await next.handle(request, context: context)
+    }
+}

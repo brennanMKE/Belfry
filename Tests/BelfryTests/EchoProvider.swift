@@ -20,13 +20,26 @@ actor EchoProvider: LocalPTYProvider {
     private var nextID = 1
     private(set) var localRequests: [LocalCreateRequest] = []
     private(set) var signals: [(id: String, signal: Int32)] = []
+    private var metadata: [String: String] = [:]
 
     func createLocal(_ request: LocalCreateRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
         localRequests.append(request)
-        return try await create(CreateTerminalRequest(workingDirectory: request.workingDirectory, command: request.displayName,
+        let created = try await create(CreateTerminalRequest(workingDirectory: request.workingDirectory, command: request.displayName,
                                                       columns: request.columns, rows: request.rows, labels: request.labels,
                                                       kind: request.kind, controllerPolicy: request.controllerPolicy,
                                                       exportSecrets: request.exportSecrets), for: client)
+        metadata[created.id] = request.clientMetadata
+        return created
+    }
+
+    func clientMetadata(for id: String) async throws -> String? {
+        guard terminals[id] != nil else { throw PTYProviderError.notFound(id) }
+        return metadata[id]
+    }
+
+    func setClientMetadata(_ id: String, _ metadata: String?) async throws {
+        guard terminals[id] != nil else { throw PTYProviderError.notFound(id) }
+        self.metadata[id] = metadata
     }
 
     func signal(_ id: String, _ signal: Int32, by client: ClientIdentity) async throws {
