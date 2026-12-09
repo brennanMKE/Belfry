@@ -131,6 +131,17 @@ public enum Verbs {
                          timeout],
                  examples: ["belfry handoff", "belfry handoff --executable ~/bin/belfry-host --json"],
                  changes: true, needsServer: true),
+        VerbSpec(name: "server", summary: "start, stop or restart this Mac's server (stop ends every shell; a person, in a terminal)",
+                 usage: "belfry server start | belfry server stop [--yes] | belfry server restart [--timeout s]",
+                 flags: [FlagSpec("yes", "stop without asking (needed when stdin and stdout aren't a terminal)"), timeout],
+                 examples: ["belfry server start", "belfry server stop", "belfry server restart"],
+                 changes: true, needsServer: true),
+        VerbSpec(name: "app", summary: "open Belfry.app's Status window, or its Pairing or Devices window",
+                 usage: "belfry app open [--pairing | --devices]",
+                 flags: [FlagSpec("pairing", "show Pair a Device (opens pairing; a person, in a terminal)"),
+                         FlagSpec("devices", "show Devices")],
+                 examples: ["belfry app open", "belfry app open --pairing"],
+                 changes: false, needsServer: false),
         VerbSpec(name: "close", summary: "end a process", usage: "belfry close [id]", flags: [],
                  examples: ["belfry close t3"], changes: true, needsServer: true),
         VerbSpec(name: "forget", summary: "remove an exited process's record", usage: "belfry forget [id]", flags: [],
@@ -168,7 +179,7 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices", "handoff"].contains(verb.name) {
+        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices", "handoff", "server"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
         }
         if verb.name == "pair" || verb.name == "devices" {
@@ -178,6 +189,14 @@ public enum Verbs {
         if verb.name == "handoff" {
             lines.append("The server checks the binary first and keeps running as it was if it can't take over; streams end")
             lines.append("with \"server restarting\" and clients reconnect. Refused from agent processes.")
+        }
+        if verb.name == "server" {
+            lines.append("start starts the login item Belfry.app registers (Settings → Run belfry-host at login); it can't")
+            lines.append("register one. stop sends the server SIGTERM, which ends every shell; it asks first when shells run,")
+            lines.append("and is refused from agent processes. restart is handoff: same pid, every shell kept.")
+        }
+        if verb.name == "app" {
+            lines.append("Opens this build's app through its URL scheme, \(cli)://open/<window>; fails when it isn't installed.")
         }
         if verb.name == "status" {
             lines.append("With no id, no $BELFRY_TERMINAL_ID and no --set/--clear it reports the server, as diagnostics.")

@@ -4,14 +4,16 @@ import AppKit
 import BelfryAppKit
 import BelfryCLIKit
 import BelfryProtocol
+import BelfryShell
 import Foundation
 import Observation
 import os
 
 /// The app's state: the host's status over the variant's socket, who started it, the agent's
-/// registration, the pairing window and the paired devices. Nothing registers, removes, stops
-/// or migrates except from a user action in a window. `readOnly` (the debug `--ui-check`) also
-/// keeps it from opening or closing the server's pairing window and from handing off.
+/// registration, the pairing window and the paired devices. Nothing registers, removes, starts,
+/// stops or migrates except from a user action. `readOnly` (the debug `--ui-check` and
+/// `--read-only`) also keeps it from opening or closing the server's pairing window, handing
+/// off, and asking for or posting notifications.
 @MainActor
 @Observable
 final class AppModel {
@@ -29,11 +31,20 @@ final class AppModel {
     private(set) var devices: [LocalDevice] = []
     private(set) var legacyTerminals: Int?
     var lastError: String?
+    /// The last Start, Stop or Restart Server's outcome, for the Status window.
+    var serverMessage: String?
+    private(set) var serverBusy = false
     /// Windows on screen; status is polled faster while any is.
     var visibleWindows: Set<AppWindowKind> = []
 
     private let client: UnixSocketLocalTierClient
-    private let launchd = LaunchctlQuery()
+    private let launchd: any LaunchdControl = Launchctl()
+    let notifier: PairingNotifier
+    /// Whether the Pairing window is key in the active app (set by `AppWindows`).
+    @ObservationIgnored var pairingWindowFrontmost: () -> Bool = { false }
+    /// Opens a window the way the menu does (set by `AppWindows`).
+    @ObservationIgnored var showWindow: (AppWindowKind) -> Void = { _ in }
+    @ObservationIgnored private var notificationWatch: Task<Void, Never>?
     @ObservationIgnored private var originPID: Int32?
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var pairingWatch: Task<Void, Never>?
@@ -51,6 +62,12 @@ final class AppModel {
                              legacy: LaunchctlLegacyAgent(layout: layout), migration: DataMigration(layout: layout),
                              stopper: readOnly ? nil : SignalStopper(), probe: SocketProbe(client: client))
         updater = Updater()
+        let center: any PairingNotificationCenter = readOnly ? NoNotifications() : UserNotificationCenter()
+        notifier = PairingNotifier(center: center, permission: DefaultsNotificationPermissionStore(), variant: variant)
+        (center as? UserNotificationCenter)?.onResponse = { [weak self] response in
+            guard let self else { return }
+            if response == .show { showWindow(.pairing) } else { Task { await self.handle(response) } }
+        }
         if BelfryVariant(bundleIdentifier: Bundle.main.bundleIdentifier) != variant {
             Self.logger.fault("bundle id \(Bundle.main.bundleIdentifier ?? "-", privacy: .public) doesn't match the \(self.variant.rawValue, privacy: .public) build")
         }
@@ -83,6 +100,7 @@ final class AppModel {
         do { result = .success(try await client.serverStatus()) } catch { result = .failure(error) }
         status = HostStatus(result, variant: variant)
         await refreshOrigin()
+        watchForNotifications()
     }
 
     /// Asks launchd again only when the pid changes (a hand-off keeps it, and its origin).
@@ -118,7 +136,10 @@ final class AppModel {
         switch kind {
         case .status, .settings: Task { await refreshStatus() }
         case .devices: Task { await loadDevices() }
-        case .pairing: startPairing()
+        case .pairing:
+            startPairing()
+            // The first time pairing is opened from the app, never at launch.
+            if !readOnly { Task { await notifier.requestPermissionOnce() } }
         }
     }
 
@@ -180,6 +201,7 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 pairing = state
                 lastError = nil
+                await notifier.update(requests: state.open ? state.requests : [], windowFrontmost: pairingWindowFrontmost())
                 if !awaiting.isEmpty { await checkAwaited(windowOpen: state.open) }
                 let next = PairingDisplay.next(after: state, mayOpen: mayOpen, awaitingApproval: !awaiting.isEmpty)
                 mayOpen = false
@@ -228,6 +250,7 @@ final class AppModel {
         guard !readOnly else { return }
         do {
             let response = try await client.confirmPairing(request.id)
+            notifier.answered(request.id)
             pairing?.requests.removeAll { $0.id == request.id }
             if let device = response.paired {
                 pairingNotice = PairingDisplay.approvedNotice(device.name, paired: true)
@@ -246,10 +269,121 @@ final class AppModel {
         guard !readOnly else { return }
         do {
             try await client.rejectPairing(request.id)
+            notifier.answered(request.id)
             pairing?.requests.removeAll { $0.id == request.id }
             pairingNotice = "Rejected \(request.deviceName)."
         } catch {
             lastError = Self.describe(error)
+        }
+    }
+
+    // MARK: - Pairing notifications
+
+    /// While the server's pairing window is open, follows its requests so each one that arrives
+    /// while the Pairing window isn't in front gets a notification; clears them once it closes.
+    private func watchForNotifications() {
+        guard !readOnly else { return }
+        let open = status.report?.pairing?.open == true
+        if open, notificationWatch == nil {
+            notificationWatch = Task { [weak self] in
+                await self?.followPairingForNotifications()
+                self?.notificationWatch = nil
+            }
+        } else if !open, notificationWatch == nil, !notifier.shown.isEmpty {
+            Task { await notifier.update(requests: [], windowFrontmost: pairingWindowFrontmost()) }
+        }
+    }
+
+    private func followPairingForNotifications() async {
+        var known: [String]?
+        while !Task.isCancelled {
+            guard let state = try? await client.pairingState(waitingUnlessChangedFrom: known) else { return }
+            await notifier.update(requests: state.open ? state.requests : [], windowFrontmost: pairingWindowFrontmost())
+            guard state.open else { return }
+            known = state.requests.map(\.id)
+        }
+    }
+
+    /// Approve or Reject from a notification: the same routes as the Pairing window.
+    func handle(_ response: PairingNotification.Response) async {
+        switch response {
+        case .approve(let request): await confirm(request)
+        case .reject(let request): await reject(request)
+        case .show: break
+        }
+    }
+
+    // MARK: - Server
+
+    /// Start Server: kickstarts the login item's job; it never registers it.
+    func startServer() async {
+        guard !readOnly else { return }
+        serverBusy = true
+        defer { serverBusy = false }
+        await refreshStatus()
+        agent.refresh()
+        let plan = ServerControl.startPlan(answeringPID: status.report?.pid, job: await launchd.job(label: layout.agentLabel))
+        if let message = StartServerMessage.text(for: plan, registration: agent.registration) {
+            serverMessage = message
+            return
+        }
+        guard plan == .kickstart else { return }
+        do {
+            try await launchd.kickstart(label: layout.agentLabel)
+            for _ in 0..<ServerControl.attempts {
+                if await ServerControl.answeringPID(client) != nil { break }
+                try await Task.sleep(for: ServerControl.interval)
+            }
+            await refreshStatus()
+            serverMessage = status.report.map { "Started (pid \($0.pid))." } ?? "launchd started belfry-host, but it doesn't answer yet."
+        } catch {
+            serverMessage = "\(error)"
+        }
+    }
+
+    /// What Stop Server would do now, after reading the status again; nil when nothing runs.
+    func stopPlan() async -> StopServerPlan? {
+        await refreshStatus()
+        guard let report = status.report else { return nil }
+        return StopServerPlan.decide(pid: report.pid, runningShells: report.terminals.running, origin: origin,
+                                     loginItemRegistered: agent.registration == .enabled, variant: variant)
+    }
+
+    /// SIGTERM to the server the user confirmed stopping, if it still answers as `pid`.
+    func stopServer(pid: Int32) async {
+        guard !readOnly else { return }
+        serverBusy = true
+        defer { serverBusy = false }
+        let client = self.client
+        do {
+            switch try await ServerControl.stop(pid: pid, stopper: SignalStopper(),
+                                                answering: { await ServerControl.answeringPID(client) },
+                                                pause: { try await Task.sleep(for: $0) }) {
+            case .stopped: serverMessage = "Stopped (pid \(pid))."
+            case .changed: serverMessage = "The running server changed; check its status and try again."
+            case .stillAnswering: serverMessage = "pid \(pid) is still answering."
+            }
+        } catch {
+            serverMessage = "Couldn't stop pid \(pid): \(error.localizedDescription)"
+        }
+        await refreshStatus()
+    }
+
+    /// Restart Server: the hand-off, which keeps the pid and every shell.
+    func restartServer() async {
+        guard !readOnly, let before = status.report else { return }
+        serverBusy = true
+        defer { serverBusy = false }
+        do {
+            let accepted = try await client.handoff(LocalHandoffRequest())
+            for _ in 0..<ServerControl.attempts {
+                if let report = try? await client.serverStatus(), (report.handoffs ?? 0) > accepted.handoffs { break }
+                try await Task.sleep(for: ServerControl.interval)
+            }
+            await refreshStatus()
+            serverMessage = status.report?.pid == before.pid ? "Restarted in place (pid \(before.pid)), shells kept." : "Restarted."
+        } catch {
+            serverMessage = Self.describe(error)
         }
     }
 

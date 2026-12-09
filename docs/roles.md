@@ -1,6 +1,8 @@
 # Roles: belfry-host, Belfry.app and the belfry CLI
 
-Status: proposal for the owner's review (2026-12-09). Items marked **Decision** need the owner.
+Status: proposal for the owner's review (2026-12-09). The open decisions were **Decided 2026-12-09
+(owner away; revisit)** by the Batty session on the owner's behalf and built in issue 0034; see
+"Decisions" below.
 
 ## The model
 
@@ -27,10 +29,12 @@ a Belfry terminal and only acts on a click.
 | Open pairing, see the code, approve or reject | Pair a Device… | `pair`, `pair open/list/confirm/reject/close` | Yes | No |
 | List devices, change permissions, unpair | Devices… | `devices` | Yes (to change) | No |
 | Create, list, read, send to, wait on, close terminals | No (Batty and the web UI do this) | `create`, `list`, `output`, `send`, `wait`, `close`… | No (secrets and permissions apply) | No |
-| Restart in place, keeping shells | After an update | `handoff` | Yes | No |
+| Restart in place, keeping shells | Restart Server; after an update | `handoff`, `server restart` | Yes | No |
 | Open the web UI | Open Web UI | — | — | Yes |
+| Open the app or one of its windows | (it is the app) | `app open [--pairing\|--devices]` | `--pairing` only | No (it launches it) |
 | Run the server at login (register the LaunchAgent) | Settings → Run belfry-host at login | — | Yes | Yes |
-| Start or stop the server now | — (proposed) | — (proposed) | Yes | — |
+| Start the server now | Start Server | `server start` (kickstarts the login item) | No | No |
+| Stop the server now (ends every shell) | Stop Server… | `server stop [--yes]` | Yes | No |
 | Update Belfry | Check for Updates (Sparkle, then `handoff`) | — | Yes | Yes |
 | Move the old `install-agent.sh` agent and data (prod) | Settings, once | — | Yes | Yes |
 
@@ -38,37 +42,61 @@ Why registering the LaunchAgent is app-only: `SMAppService` registers an agent b
 for the app that calls it, and Login Items shows it under the app's name. A CLI can't do that
 for the app. Once registered, the server runs at login whether or not the app does.
 
-## Pairing notifications
+## Decisions
 
-**Recommendation:** when a pairing request arrives, Belfry.app (if running) posts a macOS
-notification on the server Mac: "Brennan's MacBook Air wants to pair — code 123 456", with
-**Approve** and **Reject** buttons. Approving there is the same as Confirm in the window: the
-person compares the code with the one on the other device. The notification is only a shortcut:
-without the app, pairing works from the CLI as today.
+**Decided 2026-12-09 (owner away; revisit).** Made on the owner's behalf by the Batty session;
+built in issue 0034.
 
-- belfry-host can't post it itself: it's a bare executable with no bundle, and macOS ties
-  notifications and their permission to an app.
-- The app learns of requests by watching the local socket's status (pending requests are already
-  in `pair list`); belfry-host needs no change.
-- Over Screen Sharing the notification shows on the shared screen like any other.
+1. **Pairing notifications.** When a pairing request waits and Belfry.app's Pairing window isn't
+   frontmost, the app posts a notification on the server Mac: title "Belfry: pairing request",
+   body "<device> wants to pair. Code 123 456. Approve only if the other device shows the same
+   code.", with **Approve** (needs the Mac unlocked) and **Reject**, which call the same admin
+   routes as the window. Time-sensitive when the system allows it, else the default level. One
+   per request id: never posted again once notified or seen in the window, and removed when the
+   request is approved, rejected or expires (or the Pairing window comes to the front). Clicking
+   the notification opens the Pairing window. Permission is asked only the first time pairing
+   is opened from the app, never at launch.
+   - belfry-host can't post it itself: it's a bare executable with no bundle, and macOS ties
+     notifications and their permission to an app. Without the app, pairing works from the CLI.
+   - The app learns of requests from the local socket: while the status report says pairing is
+     open it long-polls the pairing state (the admin route `pair list` uses); belfry-host needs
+     no change.
+2. **Start, Stop and Restart Server.**
+   - App: Start Server, Stop Server…, Restart Server in the menu and the Status window. Stop asks
+     first when shells run ("Stop the server? N running shells will end."); when a hand-started
+     server holds the ports while the login item is registered it asks "Stop the server started
+     by hand?" and the login item then takes over (0033's SIGTERM-then-wait). A server run by
+     install-agent.sh's agent isn't stopped (launchd would start it again); the app says so.
+   - CLI: `belfry server start|stop|restart` (`belfry-beta` for Beta). `stop` refuses inside an
+     agent terminal (the caller's parents, or `BELFRY_TERMINAL_ID`, against the server's running
+     agent terminals), asks on a terminal when shells run unless `--yes`, and refuses without a
+     terminal and without `--yes`. `restart` is `handoff`. `start` kickstarts the registered login
+     item (`launchctl kickstart gui/<uid>/<label>`, no `-k`); if it isn't registered it fails:
+     turn on Run belfry-host at login in Belfry.app, or run belfry-host by hand.
+   - The bundled agent has `KeepAlive = { SuccessfulExit = false }`: launchd restarts belfry-host
+     after a crash only. belfry-host exits 0 after SIGTERM (it ends its shells first), so a
+     stopped server stays stopped until Start Server, `server start` or the next login. Stop sends
+     SIGTERM to the pid that answers on the socket (the same for a launchd or hand-started one).
+   - launchctl runs only in BelfryShell's `Launchctl` (`print`, `kickstart`), behind
+     `LaunchdControl`, used by the CLI executables and the app. Nothing calls bootstrap, bootout,
+     enable or disable for the `SMAppService` agent.
+3. **`belfry app open [--pairing|--devices]`.** Opens the variant's Belfry.app (found by bundle id)
+   and shows Status, or that window, through the app's URL scheme: `belfry://open/<window>`
+   (prod) and `belfry-beta://open/<window>` (Beta), declared in its Info.plist and opened with
+   NSWorkspace (no process is spawned). It fails clearly when the app isn't installed.
+   `--pairing` opens the server's pairing window, so it needs a person in a terminal, like `pair`.
+4. **When the Status window shows.** At the first launch ever and whenever the user opens the
+   app (Finder, Spotlight, a Dock reopen, `belfry app open`); not when it is launched as a login
+   item (the launch event's `keyAELaunchedAsLogInItem`) or relaunched by Sparkle after an update
+   (a flag written in `updaterWillRelaunchApplication`, or a build change since the last
+   launch). When the launch can't be told apart, nothing shows. The app itself isn't a login
+   item today; only its agent is.
+5. **Run at login stays off** until the user turns it on in Settings: nothing registers the agent
+   on its own.
+6. **One server only** (built in 0033). If a hand-started belfry-host is running when the app
+   registers the LaunchAgent, the app compares the status report's pid with launchd's for its
+   label (`launchctl print`), shows "started by hand", and asks "Stop the running server (ends N
+   running shells) and start it at login?" before sending SIGTERM and registering.
 
-**Decision 1:** add the notification with Approve/Reject (recommended), notification only (Approve
-opens the pairing window), or none.
-
-## Gaps and decisions
-
-- **Decision 2: starting and stopping the server.** Today there is only "Run at login" in the app,
-  and no CLI verb. Proposal: the app's menu gets **Start Server / Stop Server**; the CLI gets
-  `belfry server start|stop|restart`, which kicks or stops the app-registered LaunchAgent with
-  `launchctl` (it can't register it). Stopping ends every shell, so both ask first and show the
-  running count, as `install-agent.sh` does. `handoff` stays the way to restart while keeping shells.
-- **Decision 3: `belfry app open`.** Proposed as the only verb that touches the app (it opens
-  Belfry.app, for example to show the pairing window). Worth having, or leave it out?
-- **Decision 4: one server only.** If a hand-started belfry-host is running when the app
-  registers the LaunchAgent, the agent's copy can't bind and launchd retries every 10 s until the
-  other one stops. Proposal: the app detects that case and offers "Stop the running server
-  (ends N shells) and start it at login", instead of failing quietly. Built in 0033: the app compares the
-  status report's pid with launchd's for its label (`launchctl print`), shows "started by hand",
-  and asks before sending SIGTERM and registering.
-- Belfry.app has been built (0026) but not yet run; the Beta copy in `~/Gibson/Batty/belfry-beta/`
-  is its first real test.
+Belfry.app has been built (0026) but not yet run; the Beta copy in `~/Gibson/Batty/belfry-beta/`
+is its first real test.

@@ -16,6 +16,14 @@ final class AppWindows: NSObject, NSWindowDelegate {
 
     init(model: AppModel) {
         self.model = model
+        super.init()
+        model.pairingWindowFrontmost = { [weak self] in self?.isFrontmost(.pairing) ?? false }
+        model.showWindow = { [weak self] kind in self?.show(kind) }
+    }
+
+    func isFrontmost(_ kind: AppWindowKind) -> Bool {
+        guard let window = windows[kind] else { return false }
+        return NSApp.isActive && window.isVisible && window.isKeyWindow
     }
 
     @discardableResult
@@ -33,6 +41,11 @@ final class AppWindows: NSObject, NSWindowDelegate {
             guard !NSApp.isActive, window.isVisible else { return }
             Self.logger.notice("activation declined; activating again for \(kind.rawValue, privacy: .public)")
             NSRunningApplication.current.activate(options: [.activateAllWindows])
+            window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !NSApp.isActive, window.isVisible else { return }
+            Self.logger.notice("activation declined twice; forcing it for \(kind.rawValue, privacy: .public)")
+            NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
         }
         return window
@@ -60,6 +73,13 @@ final class AppWindows: NSObject, NSWindowDelegate {
         case .devices: AnyView(DevicesView(model: model))
         case .settings: AnyView(SettingsView(model: model))
         }
+    }
+
+    /// The Pairing window in front takes its requests' notifications away.
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, windows[.pairing] === window,
+              let requests = model.pairing?.requests else { return }
+        Task { await model.notifier.update(requests: requests, windowFrontmost: isFrontmost(.pairing)) }
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -40,6 +40,18 @@ struct StatusView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
+                ServerButtons(model: model, windows: windows)
+                Spacer()
+                if model.serverBusy { ProgressView().controlSize(.small) }
+            }
+            if let message = model.serverMessage {
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            HStack {
                 Button("Pair a Device…") { windows.show(.pairing) }
                     .disabled(model.status.report == nil)
                 Button("Devices…") { windows.show(.devices) }

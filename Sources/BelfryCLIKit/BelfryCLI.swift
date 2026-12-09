@@ -34,6 +34,14 @@ public struct CLIContext: Sendable {
     public var write: @Sendable (String) -> Void
     /// One line typed on stdin, nil at its end.
     public var readLine: @Sendable () async -> String?
+    /// `server start`'s launchd: the executables pass BelfryShell's `Launchctl`.
+    public var launchd: any LaunchdControl
+    /// `server stop`'s signal: the executables pass `SignalStopper`.
+    public var stopper: any ServerStopper
+    /// `app open`'s Launch Services.
+    public var appOpener: any AppOpener
+    /// This process and its parents, to tell whether it runs inside an agent terminal.
+    public var lineage: @Sendable () -> [Int32]
 
     public init(environment: [String: String], variant: BelfryVariant = .prod, defaultSocket: String? = nil,
                 readStandardInput: @escaping @Sendable () -> Data = { Data() },
@@ -46,7 +54,11 @@ public struct CLIContext: Sendable {
                 now: @escaping @Sendable () -> Date = { Date() },
                 isInteractive: @escaping @Sendable () -> Bool = { false },
                 write: @escaping @Sendable (String) -> Void = { _ in },
-                readLine: @escaping @Sendable () async -> String? = { nil }) {
+                readLine: @escaping @Sendable () async -> String? = { nil },
+                launchd: any LaunchdControl = UnavailableLaunchd(),
+                stopper: any ServerStopper = RefusingStopper(),
+                appOpener: any AppOpener = UnavailableAppOpener(),
+                lineage: @escaping @Sendable () -> [Int32] = { ProcessAncestry.lineage(of: getpid()) }) {
         self.environment = environment
         self.readStandardInput = readStandardInput
         self.readFile = readFile
@@ -59,18 +71,23 @@ public struct CLIContext: Sendable {
         self.isInteractive = isInteractive
         self.write = write
         self.readLine = readLine
+        self.launchd = launchd
+        self.stopper = stopper
+        self.appOpener = appOpener
+        self.lineage = lineage
     }
 
     public var cliName: String { variant.cliExecutableName }
 
-    public static func live(variant: BelfryVariant = .prod) -> CLIContext {
+    public static func live(variant: BelfryVariant = .prod, launchd: any LaunchdControl = UnavailableLaunchd()) -> CLIContext {
         CLIContext(environment: ProcessInfo.processInfo.environment, variant: variant,
                    readStandardInput: { FileHandle.standardInput.readDataToEndOfFile() },
                    isInteractive: { isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1 },
                    write: { text in
                        FileHandle.standardOutput.write(Data(text.utf8))
                    },
-                   readLine: { await Task.detached { Swift.readLine(strippingNewline: true) }.value })
+                   readLine: { await Task.detached { Swift.readLine(strippingNewline: true) }.value },
+                   launchd: launchd, stopper: SignalStopper(), appOpener: WorkspaceAppOpener())
     }
 
     @Sendable public static func writePrivateFile(_ path: String, _ data: Data) throws {
@@ -129,9 +146,9 @@ public enum BelfryCLI {
     }
 
     /// The whole executable for `variant`: runs the arguments, writes the output, exits.
-    public static func main(variant: BelfryVariant) async -> Never {
+    public static func main(variant: BelfryVariant, launchd: any LaunchdControl = UnavailableLaunchd()) async -> Never {
         BelfryLogging.configure(subsystem: variant.logSubsystem)
-        let result = await run(Array(CommandLine.arguments.dropFirst()), context: .live(variant: variant))
+        let result = await run(Array(CommandLine.arguments.dropFirst()), context: .live(variant: variant, launchd: launchd))
         FileHandle.standardOutput.write(result.stdoutData)
         FileHandle.standardError.write(Data(result.stderr.utf8))
         exit(result.exitCode.rawValue)
@@ -182,13 +199,19 @@ public enum BelfryCLI {
             }
             clientName = BelfryLocalAdmin.client
         }
-        if verb.name == "handoff" { clientName = BelfryLocalAdmin.client }
+        if verb.name == "handoff" || (verb.name == "server" && parsed.positionals.first == "restart") {
+            clientName = BelfryLocalAdmin.client
+        }
         guard TerminalCreator.isValidLocalClient(clientName) else {
             throw UsageError("BELFRY_CLIENT must be 1 to 64 bytes of [a-z0-9._-]")
         }
         let command = Command(parsed: parsed, json: json, context: context,
                               client: context.connect(socket, clientName))
-        return try await command.run(verb.name)
+        switch verb.name {
+        case "server": return Data(try await command.server(socket: socket).utf8)
+        case "app": return Data(try await command.app().utf8)
+        default: return try await command.run(verb.name)
+        }
     }
 
     static func encode(_ value: some Encodable) throws -> String {

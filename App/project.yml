@@ -31,6 +31,8 @@ targets:
         product: BelfryCLIKit
       - package: Belfry
         product: BelfryProtocol
+      - package: Belfry
+        product: BelfryShell
       - package: Sparkle
         product: Sparkle
     postCompileScripts:

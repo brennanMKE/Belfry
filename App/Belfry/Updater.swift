@@ -10,10 +10,12 @@ import Sparkle
 @MainActor
 final class Updater {
     private let controller: SPUStandardUpdaterController?
+    /// Held here: Sparkle keeps its delegate weakly.
+    private let delegate = RelaunchFlag()
 
     init(info: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
         controller = SparkleSettings.isConfigured(info: info)
-            ? SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+            ? SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: delegate, userDriverDelegate: nil)
             : nil
     }
 
@@ -21,5 +23,12 @@ final class Updater {
 
     func checkForUpdates() {
         controller?.checkForUpdates(nil)
+    }
+}
+
+/// Marks the relaunch after an update, so that launch doesn't open the Status window.
+final class RelaunchFlag: NSObject, SPUUpdaterDelegate {
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        UpdateRelaunch.willRelaunch(store: DefaultsLaunchStateStore())
     }
 }

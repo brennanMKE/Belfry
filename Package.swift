@@ -65,11 +65,12 @@ let package = Package(
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ]),
-        .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit"]),
+        // The executables add BelfryShell for `server start`'s launchctl.
+        .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit", "BelfryShell"]),
         // Belfry.app's logic (App/): agent registration, data migration, status, update hand-off.
         .target(name: "BelfryAppKit", dependencies: ["BelfryProtocol", "BelfryIdentity", "BelfryCLIKit"]),
         // The beta build of the CLI: the same code with `.beta` compiled in.
-        .executableTarget(name: "belfry-beta", dependencies: ["BelfryCLIKit"]),
+        .executableTarget(name: "belfry-beta", dependencies: ["BelfryCLIKit", "BelfryShell"]),
         // belfry-host's startup and server assembly, by variant; the executables only pick one.
         .target(name: "BelfryHost",
                 dependencies: ["BelfryClient", "BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfryWeb"]),

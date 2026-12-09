@@ -1,5 +1,6 @@
 // AgentManager.swift
 
+import BelfryCLIKit
 import Foundation
 import Observation
 import ServiceManagement
@@ -126,10 +127,6 @@ public final class AgentManager {
         return steps
     }
 
-    /// How long `install` waits for a stopped hand-started server to stop answering.
-    public static let stopAttempts = 50
-    public static let stopInterval = Duration.milliseconds(200)
-
     /// Runs the plan. Removing the legacy agent or stopping `stoppingHandStarted` ends shells, so
     /// each happens only when the user confirmed it; without it, install stops before touching
     /// anything. A hand-started server is stopped only if it is still the one answering, and
@@ -172,20 +169,20 @@ public final class AgentManager {
             lastError = "can't stop belfry-host from this build"
             return false
         }
-        guard await probe.runningPID() == server.pid else {
+        let pause = self.pause
+        switch try await ServerControl.stop(pid: server.pid, stopper: stopper, answering: { await probe.runningPID() },
+                                            pause: { await pause($0) }) {
+        case .stopped:
+            Self.logger.notice("stopped the hand-started belfry-host (pid \(server.pid))")
+            return true
+        case .changed:
             lastError = "the running belfry-host changed; check its status and try again"
             return false
+        case .stillAnswering:
+            lastError = "belfry-host (pid \(server.pid)) is still answering; not starting it at login"
+            Self.logger.error("the hand-started belfry-host didn't stop in time")
+            return false
         }
-        try stopper.stop(pid: server.pid)
-        Self.logger.notice("asked the hand-started belfry-host (pid \(server.pid)) to stop")
-        for _ in 0..<Self.stopAttempts {
-            if await probe.runningPID() == nil { return true }
-            await pause(Self.stopInterval)
-        }
-        if await probe.runningPID() == nil { return true }
-        lastError = "belfry-host (pid \(server.pid)) is still answering; not starting it at login"
-        Self.logger.error("the hand-started belfry-host didn't stop in time")
-        return false
     }
 
     public func uninstall() async {

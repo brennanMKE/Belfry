@@ -6,6 +6,8 @@ BELFRY_VARIANT = beta
 BELFRY_APP_NAME = Belfry Beta
 BELFRY_BUNDLE_ID = co.sstools.Belfry.beta
 BELFRY_VARIANT_CONDITION = BELFRY_VARIANT_BETA
+// `belfry app open`: <scheme>://open/<window>; must equal BelfryVariant.urlScheme.
+BELFRY_URL_SCHEME = belfry-beta
 BELFRY_APPICON = AppIconBeta
 // Sparkle stays off until the beta appcast and its key exist.
 BELFRY_SU_FEED_URL =

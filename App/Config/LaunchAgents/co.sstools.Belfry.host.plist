@@ -4,7 +4,8 @@
 <dict>
 	<!--
 	Registered only from the app's Settings (SMAppService.agent). Label, program and arguments
-	must match BelfryAppLayout.launchAgentPlist; AppLayoutTests checks them.
+	must match BelfryAppLayout.launchAgentPlist; AppLayoutTests checks them. KeepAlive restarts it
+	after a crash only, so a server stopped with SIGTERM (which exits 0) stays stopped.
 	-->
 	<key>Label</key>
 	<string>co.sstools.Belfry.host</string>
@@ -23,7 +24,10 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<true/>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 	<key>ProcessType</key>

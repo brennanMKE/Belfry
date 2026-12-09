@@ -46,12 +46,19 @@ public enum BelfryVariant: String, Sendable, Hashable, CaseIterable, Codable {
 
     public var launchAgentLabel: String { bundleIdentifier + ".host" }
 
+    /// scripts/install-agent.sh's agent, which serves prod's ports (prod only).
+    public var legacyLaunchAgentLabel: String? { self == .prod ? "co.sstools.belfry-host" : nil }
+
     public var displayName: String {
         switch self {
         case .prod: "Belfry"
         case .beta: "Belfry Beta"
         }
     }
+
+    /// The app's URL scheme (`<scheme>://open/<window>`), declared in its Info.plist through
+    /// `BELFRY_URL_SCHEME` in App/Config.
+    public var urlScheme: String { cliExecutableName }
 
     public var hostExecutableName: String {
         switch self {

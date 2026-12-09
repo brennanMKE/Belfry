@@ -39,7 +39,7 @@ public struct BelfryAppLayout: Sendable, Equatable {
     }
 
     /// install-agent.sh's agent, which serves the same ports as prod (prod only).
-    public var legacyAgentLabel: String? { variant == .prod ? "co.sstools.belfry-host" : nil }
+    public var legacyAgentLabel: String? { variant.legacyLaunchAgentLabel }
 
     public var legacyAgentPlist: URL? {
         legacyAgentLabel.map { launchAgents.appendingPathComponent($0 + ".plist") }
@@ -61,7 +61,8 @@ public struct BelfryAppLayout: Sendable, Equatable {
             "ProgramArguments": [variant.hostExecutableName] + hostArguments,
             "AssociatedBundleIdentifiers": [variant.bundleIdentifier],
             "RunAtLoad": true,
-            "KeepAlive": true,
+            // Restarted after a crash only: `belfry server stop` (SIGTERM, exit 0) leaves it stopped.
+            "KeepAlive": ["SuccessfulExit": false] as [String: AnyHashable],
             "ThrottleInterval": 10,
             "ProcessType": "Interactive",
             "Umask": 63,

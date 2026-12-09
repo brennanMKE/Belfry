@@ -415,4 +415,36 @@ struct HostHandoffTests {
         #expect(try await client.serverStatus().handoffs == 1)
         #expect(try await client.terminals(labels: [:]).map(\.state) == [.running])
     }
+
+    /// `belfry server stop`: refused from an agent's terminal; from outside, SIGTERM ends the
+    /// host with exit status 0, which its LaunchAgent (`KeepAlive = { SuccessfulExit = false }`)
+    /// leaves stopped.
+    @Test func serverStopEndsTheHostWithExitStatusZero() async throws {
+        let host = try HostUnderTest()
+        defer { host.stop() }
+        await host.ready(1)
+        let client = host.client()
+        _ = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"]))
+
+        let agent = try await client.create(LocalCreateRequest(
+            arguments: ["/bin/sh", "-c", "read x; exec \"$0\" server stop --yes --socket \"$1\"", HostUnderTest.cli, host.socket]))
+        let agentStream = try await client.attach(agent.terminal.id, role: .controller, secret: nil)
+        try await agentStream.send(.input(Data("\n".utf8)))
+        let (refusal, last) = try await collect(agentStream) { frame, _ in isExit(frame) }
+        #expect(refusal.contains("inside agent terminal \(agent.terminal.id) can't stop the server"), "\(refusal)")
+        guard case .exited(let code, _) = last else { Issue.record("the agent's CLI didn't exit"); return }
+        #expect(code == 1)
+        await agentStream.close()
+        #expect(try await client.serverStatus().pid == host.pid)
+
+        let process = host.process
+        let exited = Task.detached { process.waitUntilExit() }
+        let stop = await BelfryCLI.run(["server", "stop", "--yes", "--socket", host.socket],
+                                       context: CLIContext(environment: [:], variant: .beta, stopper: SignalStopper()))
+        #expect(stop.exitCode == .ok, "\(stop.stderr)")
+        #expect(stop.stdout == "stopped belfry-host-beta (pid \(host.pid)), ending 1 shell\n")
+        await exited.value
+        #expect(process.terminationReason == .exit && process.terminationStatus == 0)
+        await host.lines.wait { $0.contains { $0.contains("stopping, ending 1 shell") } }
+    }
 }

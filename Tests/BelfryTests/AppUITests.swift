@@ -1,6 +1,7 @@
 // AppUITests.swift
 
 @testable import BelfryAppKit
+import BelfryCLIKit
 import BelfryProtocol
 import Foundation
 import Synchronization

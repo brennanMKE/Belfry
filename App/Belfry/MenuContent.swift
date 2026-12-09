@@ -29,6 +29,8 @@ struct MenuContent: View {
         Button("Devices…") { windows.show(.devices) }
             .disabled(model.status.report == nil)
         Divider()
+        ServerButtons(model: model, windows: windows)
+        Divider()
         Button("Settings…") { windows.show(.settings) }
             .keyboardShortcut(",")
         Button("Check for Updates…") { model.updater.checkForUpdates() }
@@ -36,5 +38,22 @@ struct MenuContent: View {
         Divider()
         Button("Quit \(model.variant.displayName)") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
+    }
+}
+
+/// Start, Stop and Restart Server, for the menu and the Status window.
+struct ServerButtons: View {
+    let model: AppModel
+    let windows: AppWindows
+
+    var body: some View {
+        let running = model.status.report != nil
+        Button("Start Server") { ServerCommands.start(model, windows: windows) }
+            .disabled(running || model.serverBusy || model.readOnly)
+        Button("Stop Server…") { ServerCommands.stop(model) }
+            .disabled(!running || model.serverBusy || model.readOnly)
+        Button("Restart Server") { ServerCommands.restart(model) }
+            .disabled(!running || model.serverBusy || model.readOnly)
+            .help("Restarts belfry-host in place, keeping every shell")
     }
 }
