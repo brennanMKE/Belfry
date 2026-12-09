@@ -6,7 +6,7 @@ import Foundation
 import os
 
 /// Advertises a running Belfry server as `_belfry._tcp` on its port, with the protocol range
-/// and key-hash prefix in TXT (`BelfryServiceTXT`). Registration only; it opens no socket.
+/// key-hash prefix and variant in TXT (`BelfryServiceTXT`). Registration only; it opens no socket.
 /// Advertising tells peers where to look, nothing more: they still need a paired `KeyPin`.
 public final class BelfryAdvertiser: Sendable {
     public struct Registration: Sendable, Hashable {
@@ -24,8 +24,9 @@ public final class BelfryAdvertiser: Sendable {
     private let state: AdvertiserState
 
     /// `name` nil uses the Mac's computer name.
-    public init(info: ServerInfo, port: UInt16, name: String? = nil, scope: DiscoveryScope = .allInterfaces) {
-        state = AdvertiserState(txt: BelfryServiceTXT(info: info), port: port, name: name,
+    public init(info: ServerInfo, port: UInt16, name: String? = nil, variant: BelfryVariant = .prod,
+                scope: DiscoveryScope = .allInterfaces) {
+        state = AdvertiserState(txt: BelfryServiceTXT(info: info, variant: variant), port: port, name: name,
                                 interfaceIndex: scope == .localOnly ? UInt32.max : 0)
     }
 

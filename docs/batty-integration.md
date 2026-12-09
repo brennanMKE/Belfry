@@ -207,12 +207,14 @@ configured). The browser UI (BelfryWeb) is unchanged. A server without it behave
 Built and tested (issue 0012). Discovery says where a server might be; it is never trust. Connect
 with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS handshake decides.
 
-- Server: once `BelfryServer` is listening, `let advertiser = BelfryAdvertiser(info:port:name:)`
-  and `try await advertiser.start()` registers `_belfry._tcp` on that port (registration only, no
+- Server: once `BelfryServer` is listening, `let advertiser = BelfryAdvertiser(info:port:name:
+  variant:)` (variant default `.prod`) and `try await advertiser.start()` registers `_belfry._tcp` on that port (registration only, no
   socket; `name` nil uses the computer name, a conflict is renamed and the returned
   `Registration.name` says what was used). `stop()` withdraws it; so does releasing it.
-- TXT (`BelfryServiceTXT`): `txtvers=1`, `pmin`, `pmax` (protocol range) and `kh`, the first 16
-  hex characters of the server's key hash. `isCompatible` checks the range against this build;
+- TXT (`BelfryServiceTXT`): `txtvers=1`, `pmin`, `pmax` (protocol range), `kh`, the first 16
+  hex characters of the server's key hash, and `variant` (`prod` or `beta`, since 0023; a label
+  only, never trust). `txt.variant` is `BelfryVariant?`: a record without the key is `.prod`, a
+  value this build doesn't know is nil (and is not re-encoded). `isCompatible` checks the range against this build;
   `mayMatch(keyHash:)` is a hint only. Unknown keys are ignored; a record missing `pmin`, `pmax`
   or `kh` decodes as nil.
 - Client: `for try await event in BelfryBrowser.browse()` yields `.found(DiscoveredServer)` once
@@ -227,8 +229,8 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
   `candidates(port:)` returns a `DiscoveredServer` for each peer that is online and owned by the
   same tailnet user as this Mac (so shared-in, tagged and other people's nodes are left out;
   `sameUserOnly: false` / `onlineOnly: false` widen it), at its MagicDNS name or else its IPv4
-  address. There is no TXT, so try the pins of paired servers; Belfry has no default TLS port yet,
-  so pass the one BattyGateway listens on.
+  address. There is no TXT, so try the pins of paired servers on the port: belfry-host's API is
+  on `BelfryVariant.prod.apiPort` (7622; beta 7632); for BattyGateway pass the one it listens on.
 - `DiscoveryScope.localOnly` (advertiser and browser) keeps everything on this Mac; tests use it.
 
 ## REST
@@ -585,6 +587,44 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   refusals (`terminal limit reached (agent: 16 of 16)`, `create rate limit; retry in 7 s`), and the
   web UI shows the reason when "New terminal" is refused.
 
+## belfry-host (issue 0023)
+
+belfry-host (and Belfry.app's agent, 0026) serves the same paired-device API as BattyGateway, so
+a Batty client connects to a Mac mini with the same `BelfryClient` / `BelfryPairing` code.
+
+- One `ShellProvider` (real login shells) behind three front ends: the browser UI (loopback,
+  behind Tailscale Serve), the local tier (Unix socket, the `belfry` CLI) and the TLS API. They
+  share one `TerminalLimiter`, so limits are per host: a terminal an agent creates through the
+  local tier counts toward the API's server-wide usage (`/v1/device` `usage.server`) and limit.
+- The API is mutual TLS on **every interface**, port **7622** (prod) / **7632** (beta). Tailscale
+  Serve can't front it (it would end TLS and the client certificate), so peers reach the port
+  directly: over the tailnet at the Mac's MagicDNS name or 100.x address, or on the LAN at its
+  Bonjour host. Trust is the `KeyPin` only, as everywhere.
+- Device key: `FileDeviceKeyStore(.preferSecureEnclave)` at `<data>/device.key`; paired devices:
+  `FilePairedDeviceStore` at `<data>/paired-devices.json`; optional account binding
+  (`--oidc-issuer` and `--oidc-audience`, off by default) keeps its owner in `<data>/account.json`.
+  `ServerInfo.serverVersion` is `belfry-host`, `name` the Mac's computer name.
+- Advertised as `_belfry._tcp` on the API port with TXT `variant` once the API listens
+  (`--no-advertise` to skip; `--api-off` serves no API).
+- Ports, data folder, socket, Bonjour `variant`, log subsystem and executable names come from
+  `BelfryVariant` (BelfryProtocol), chosen by the executable, never a flag:
+
+  | | prod (`belfry-host`) | beta (`belfry-host-beta`, follow-up) |
+  |---|---|---|
+  | Web UI, loopback / tailnet | 7621 / 7620 | 7631 / 7630 |
+  | TLS API | 7622 | 7632 |
+  | Data | `~/Library/Application Support/Belfry/` (until 0026 migrates it) | `~/Library/Application Support/co.sstools.Belfry.beta/` |
+  | Socket | `<data>/run/belfry.sock` | same, in its own data folder |
+  | TXT `variant`, log subsystem | `prod`, `co.sstools.Belfry` | `beta`, `co.sstools.Belfry.beta` |
+
+- Pairing: the host's user opens the window and confirms the code on the server Mac. Until
+  `belfry pair` (0024) can do that through the local socket, run belfry-host in a terminal with
+  `--pair`: it opens a 2-minute window at startup, prints each request's device name and code,
+  and asks `[y/N]` on stdin. Run without a terminal (the launchd agent), requests are only logged.
+  The client side is unchanged: `BelfryPairing.start(baseURL: https://<mini>:7622, identity:,
+  deviceName:)`, show `code`, `confirm()`, keep `serverPin`, then `BelfryClient(baseURL:serverPin:
+  identity:)`.
+
 ## Builds
 
 Universal (arm64 + x86_64) Release at `-O`, Swift 6 language mode, macOS 15. Batty pins a pushed
@@ -704,6 +744,14 @@ revision of https://github.com/brennanMKE/Belfry.
   change. **Batty changes:** implement `outputTail` in its `PTYProvider` (else the route answers
   409), set `lastInputAt` / `lastAttentionAt`, and treat read output as untrusted data; a
   conformer of `LocalTierClient` adds `output`.
+- 2026-12-09: belfry-host serves the paired-device API (issue 0023), see "belfry-host": TLS on
+  every interface at 7622 (beta 7632), Bonjour with TXT `variant`. New `BelfryVariant`
+  (BelfryProtocol: ports, data folder, socket, names per variant); `BelfryServiceTXT.variant`
+  (`BelfryVariant?`, missing decodes as `.prod`) and `init(protocolRange:keyHash:variant:)` /
+  `init(info:variant:)` (default `.prod`); `BelfryAdvertiser(info:port:name:variant:scope:)`. The
+  record now always carries `variant`. **Batty changes:** none required; to tell prod and beta
+  hosts apart in a browser list, read `txt?.variant`; for tailnet candidates of a belfry-host use
+  `candidates(port: BelfryVariant.prod.apiPort)`.
 
 ## Later: multiplexed connection
 

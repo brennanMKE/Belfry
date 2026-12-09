@@ -171,8 +171,9 @@ brings the web UI forward from phase 4, with browser control included; its secur
 3. **Discovery** (done, 0012): Bonjour `_belfry._tcp` (TXT: protocol version, key-hash prefix), tailnet peers
    from `tailscale status --json` tried on the Belfry port, same-tailnet-user filter. The
    libraries take the status JSON as input and never run `tailscale`. Discovered servers are
-   candidates only; trust stays the paired `KeyPin`. Open: Belfry has no default TLS port yet,
-   so tailnet candidates take the port from the caller.
+   candidates only; trust stays the paired `KeyPin`. Default TLS port decided
+   (2026-12-09, 0023): belfry-host's API is on 7622 (beta 7632; `BelfryVariant.apiPort`);
+   tailnet candidates still take the port from the caller, since BattyGateway picks its own.
 4. **Web UI (status):** list of terminals per server with live status events, Terminate,
    Detach controller. Served behind `tailscale serve` and on localhost with a one-time token.
 5. **Batty integration** (in the Batty repo, behind `FeatureFlags.remoteTerminals`): `BattyGateway`

@@ -45,8 +45,8 @@ Both Macs need Tailscale, signed in as the same user, with HTTPS certificates on
 
 ```bash
 swift build -c release
-.build/release/belfry-host --tailnet-port 8446
-tailscale serve --bg --https=8446 http://127.0.0.1:7620
+.build/release/belfry-host
+tailscale serve --bg --https=7620 http://127.0.0.1:7621
 ```
 
 `belfry-host` prints the URL and a one-time setup code. Open the URL on the other Mac, enter
@@ -56,7 +56,8 @@ loopback only, so nothing reaches it except through Tailscale Serve. Passkeys ar
 `~/Library/Application Support/Belfry/passkeys.json`.
 
 `--tailnet-port` must match the HTTPS port Tailscale Serve listens on, because passkeys are
-bound to the exact origin. `--local-only` tries it on this Mac at `http://localhost:7620`.
+bound to the exact origin (default 7620, the web UI's loopback port is 7621). `--local-only`
+tries it on this Mac at `http://localhost:7621`.
 
 To keep it running, install it as a launchd agent: it starts at login, restarts if it exits, and
 is shared on the tailnet at port 7620 (local port 7621, since Tailscale Serve holds 7620):
@@ -76,6 +77,34 @@ question; without a terminal to ask on, it refuses unless given. It learns the t
 commands, pids and start times, never terminal input or output) whenever a terminal starts,
 exits or changes its title, and removes on exit; nothing about it is served over HTTP. On
 SIGTERM belfry-host logs how many shells it is ending.
+
+## Connect from Batty (paired devices)
+
+`belfry-host` also serves the paired-device API that Batty's remote Tabs use: mutual TLS on every
+interface at port 7622 (`--api-port`; `--api-off` to turn it off), advertised over Bonjour as
+`_belfry._tcp` (`--no-advertise` to skip). Its device key is `device.key` and the devices allowed
+in are `paired-devices.json`, both in the data folder. Nothing is trusted but each side's
+public-key pin: no CA, no hostname check. The first connection from a Mac that isn't on the
+Bonjour network goes over Tailscale to the mini's MagicDNS name, port 7622 (Tailscale Serve
+isn't involved; the port is reached directly). macOS may ask once whether belfry-host may accept
+incoming connections.
+
+To pair a Mac running Batty, until `belfry pair` exists (issue 0024), run belfry-host in a
+terminal on the server Mac with `--pair`, once `scripts/install-agent.sh` has installed this
+version. Stop the launchd agent first (both would want the same ports; stopping it ends its shells):
+
+```bash
+launchctl bootout gui/$(id -u)/co.sstools.belfry-host
+~/Library/Application\ Support/Belfry/bin/belfry-host --pair
+```
+
+It opens a two-minute pairing window. In Batty, add the server (`https://<mini>.<tailnet>.ts.net:7622`,
+or pick it from the Bonjour list) and start pairing: belfry-host prints the device name and a code
+and asks `[y/N]`; answer `y` when Batty shows the same code, and confirm in Batty too. Then stop it
+with Ctrl-C and start the agent again
+(`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/co.sstools.belfry-host.plist`); the
+pairing is kept. Each
+variant (prod, beta) has its own ports, key and paired devices: see `docs/batty-integration.md`.
 
 ## The `belfry` CLI in belfry-host's shells
 

@@ -63,11 +63,14 @@ let package = Package(
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ]),
         .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit"]),
-        .executableTarget(name: "belfry-host", dependencies: ["BelfryClient", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfryWeb"]),
+        // belfry-host's startup and server assembly, by variant; the executables only pick one.
+        .target(name: "BelfryHost",
+                dependencies: ["BelfryClient", "BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfryWeb"]),
+        .executableTarget(name: "belfry-host", dependencies: ["BelfryHost"]),
         .testTarget(
             name: "BelfryTests",
             dependencies: [
-                "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit",
+                "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),

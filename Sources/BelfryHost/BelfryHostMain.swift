@@ -1,0 +1,317 @@
+// BelfryHostMain.swift
+
+import BelfryClient
+import BelfryProtocol
+import BelfryServer
+import BelfryShell
+import BelfryWeb
+import Darwin
+import Foundation
+import Synchronization
+
+/// belfry-host's command line. Every default comes from the variant, which the executable picks
+/// (`belfry-host` is `.prod`); there is no variant flag.
+public struct HostOptions: Sendable, Equatable {
+    public var variant: BelfryVariant
+    public var port: UInt16
+    public var tailnetPort: UInt16
+    public var origin: String?
+    public var owner: String?
+    public var data: URL
+    public var socket: String?
+    public var localOnly = false
+    public var apiPort: UInt16
+    public var apiOff = false
+    public var advertise = true
+    public var pair = false
+    public var oidcIssuer: String?
+    public var oidcAudience: String?
+
+    public init(variant: BelfryVariant) {
+        self.variant = variant
+        port = variant.webPort
+        tailnetPort = variant.tailnetPort
+        data = variant.dataFolder
+        apiPort = variant.apiPort
+    }
+
+    public enum ParseError: Error, Equatable, CustomStringConvertible {
+        case help
+        case missingValue(String)
+        case badValue(String, String)
+        case unknown(String)
+        case oidcNeedsBoth
+
+        public var description: String {
+            switch self {
+            case .help: "help"
+            case .missingValue(let flag): "\(flag) needs a value"
+            case .badValue(let flag, let value): "bad \(flag) \(value)"
+            case .unknown(let flag): "unknown option \(flag)"
+            case .oidcNeedsBoth: "--oidc-issuer and --oidc-audience go together"
+            }
+        }
+    }
+
+    /// `arguments` without the program name.
+    public static func parse(_ arguments: [String], variant: BelfryVariant) throws(ParseError) -> HostOptions {
+        var options = HostOptions(variant: variant)
+        var remaining = arguments[...]
+        func value(_ flag: String) throws(ParseError) -> String {
+            guard let value = remaining.popFirst() else { throw .missingValue(flag) }
+            return value
+        }
+        func port(_ flag: String) throws(ParseError) -> UInt16 {
+            let text = try value(flag)
+            guard let number = UInt16(text) else { throw .badValue(flag, text) }
+            return number
+        }
+        while let argument = remaining.popFirst() {
+            switch argument {
+            case "--port": options.port = try port(argument)
+            case "--tailnet-port": options.tailnetPort = try port(argument)
+            case "--origin": options.origin = try value(argument)
+            case "--owner": options.owner = try value(argument)
+            case "--data": options.data = URL(fileURLWithPath: try value(argument))
+            case "--socket": options.socket = try value(argument)
+            case "--local-only": options.localOnly = true
+            case "--api-port": options.apiPort = try port(argument)
+            case "--api-off": options.apiOff = true
+            case "--no-advertise": options.advertise = false
+            case "--pair": options.pair = true
+            case "--oidc-issuer": options.oidcIssuer = try value(argument)
+            case "--oidc-audience": options.oidcAudience = try value(argument)
+            case "-h", "--help": throw .help
+            default: throw .unknown(argument)
+            }
+        }
+        guard (options.oidcIssuer == nil) == (options.oidcAudience == nil) else { throw .oidcNeedsBoth }
+        return options
+    }
+
+    public var socketPath: String { socket ?? BelfryVariant.socketPath(in: data) }
+
+    public static func usage(_ variant: BelfryVariant) -> String {
+        let name = variant.hostExecutableName
+        let data = variant.dataFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        return """
+            usage: \(name) [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--socket PATH]
+                   [--local-only] [--api-port N] [--api-off] [--no-advertise] [--pair]
+                   [--oidc-issuer URL --oidc-audience ID]
+
+            Serves this Mac's shells (\(variant.displayName)) to its owner's browser and paired devices.
+            Put Tailscale Serve in front of the browser UI:
+              tailscale serve --bg --https=\(variant.tailnetPort) http://127.0.0.1:\(variant.webPort)
+
+              --port N          loopback port for the web UI (default \(variant.webPort))
+              --tailnet-port N  the HTTPS port Tailscale Serve listens on (default \(variant.tailnetPort))
+              --origin URL      the exact origin browsers use (default https://<this Mac's tailnet name>:<tailnet-port>)
+              --owner LOGIN     the tailnet login allowed in (default: the login this Mac's Tailscale is signed in as)
+              --data DIR        passkeys, device key, paired devices and status.json (the running terminals,
+                                for scripts/install-agent.sh) (default \(data))
+              --socket PATH     the local tier's Unix socket, for the `\(variant.cliExecutableName)` CLI; its folder must be
+                                yours with mode 0700 (default <data>/run/belfry.sock). Shells get it as BELFRY_SOCKET
+              --local-only      no Tailscale: http://localhost:<port> only, for trying it on this Mac
+              --api-port N      the paired-device API (mutual TLS), on every interface (default \(variant.apiPort); 0 picks one)
+              --api-off         serve no paired-device API
+              --no-advertise    don't advertise the API over Bonjour (_belfry._tcp)
+              --pair            open a pairing window at startup; confirm codes on stdin when it is a terminal
+              --oidc-issuer URL, --oidc-audience ID
+                                bind the API to the owner's account (off by default; owner kept in <data>/account.json)
+            """
+    }
+}
+
+public enum BelfryHostMain {
+    /// The whole executable: parse flags, start every server for `variant`, print where they
+    /// are, run until SIGINT or SIGTERM.
+    public static func run(variant: BelfryVariant) async -> Never {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        let options: HostOptions
+        do {
+            options = try HostOptions.parse(Array(CommandLine.arguments.dropFirst()), variant: variant)
+        } catch .help {
+            print(HostOptions.usage(variant))
+            exit(0)
+        } catch {
+            fail(variant, "\(error)\n\(HostOptions.usage(variant))")
+        }
+        let serverName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+
+        let owner: String?
+        let relyingParty: WebAuthnRelyingParty
+        if options.localOnly {
+            owner = nil
+            relyingParty = WebAuthnRelyingParty(id: "localhost", origin: options.origin ?? "http://localhost:\(options.port)")
+        } else {
+            let tailnet = TailscaleCLI.statusJSON().flatMap { try? TailnetStatus(json: $0) }
+            guard let login = options.owner ?? tailnet?.me.login else {
+                fail(variant, "can't read Tailscale status; pass --owner and --origin, or --local-only")
+            }
+            let origin: String
+            if let explicit = options.origin {
+                origin = explicit
+            } else if let tailnet {
+                origin = "https://\(tailnet.me.dnsName)" + (options.tailnetPort == 443 ? "" : ":\(options.tailnetPort)")
+            } else {
+                fail(variant, "can't read Tailscale status; pass --origin")
+            }
+            guard let host = URL(string: origin)?.host else { fail(variant, "bad --origin \(origin)") }
+            owner = login
+            relyingParty = WebAuthnRelyingParty(id: host, origin: origin)
+        }
+
+        var shell = ShellProvider.Configuration.currentUser()
+        // Shells reach this host's local tier with the CLI, which sits beside the executable.
+        if let folder = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent(),
+           FileManager.default.isExecutableFile(atPath: folder.appendingPathComponent(variant.cliExecutableName).path) {
+            shell.environment["PATH"] = folder.path + ":" + (shell.environment["PATH"] ?? "/usr/bin:/bin")
+        }
+        let api = options.apiOff ? nil : HostConfiguration.API(
+            port: options.apiPort,
+            oidc: options.oidcIssuer.flatMap { issuer in
+                options.oidcAudience.map { OIDCConfiguration(issuer: issuer, audience: $0) }
+            },
+            advertise: options.advertise, opensPairingAtStart: options.pair)
+        let configuration = HostConfiguration(variant: variant, serverName: serverName, data: options.data,
+                                              socketPath: options.socketPath, webPort: options.port,
+                                              relyingParty: relyingParty, owner: owner, api: api, shell: shell)
+        let host: BelfryHost
+        do {
+            host = try BelfryHost(configuration: configuration)
+        } catch {
+            fail(variant, "\(error)")
+        }
+
+        let (stopSignals, stop) = AsyncStream.makeStream(of: Void.self)
+        signal(SIGINT, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        let signalSources = [SIGINT, SIGTERM].map { number in
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { stop.yield() }
+            source.resume()
+            return source
+        }
+
+        let setupCode = await host.authenticator.currentSetupCode
+        let passkeys = await host.authenticator.status(cookieHeader: nil).passkeyCount
+        let prompt = options.pair && isatty(STDIN_FILENO) == 1 ? PairingPrompt(host: host) : nil
+        do {
+            try await host.run(onEvent: { event in
+                switch event {
+                case .ready(let ready):
+                    printReady(ready, host: host, options: options, setupCode: setupCode, passkeys: passkeys)
+                case .advertised(let registration):
+                    print("  bonjour    \(BelfryDiscovery.serviceType) \"\(registration.name)\" variant=\(variant.rawValue)")
+                case .advertiseFailed(let reason):
+                    print("  bonjour    not advertised: \(reason)")
+                case .pairing(let event):
+                    printPairing(event, prompt: prompt)
+                }
+            }, until: {
+                var iterator = stopSignals.makeAsyncIterator()
+                _ = await iterator.next()
+                let running = await host.provider.terminals().filter { $0.state == .running }.count
+                print("\(variant.hostExecutableName): stopping, ending \(running) shell\(running == 1 ? "" : "s")")
+            })
+        } catch {
+            fail(variant, "\(error)")
+        }
+        withExtendedLifetime(signalSources) {}
+        exit(0)
+    }
+
+    static func printReady(_ ready: BelfryHost.Ready, host: BelfryHost, options: HostOptions, setupCode: String?,
+                           passkeys: Int) {
+        let configuration = host.configuration
+        var lines = [
+            "\(configuration.variant.displayName) on \(configuration.serverName) (variant \(configuration.variant.rawValue))",
+            "  listening  \(ready.webAddresses.joined(separator: ", ")) (loopback only)",
+            "  open       \(configuration.relyingParty.origin)",
+            "  owner      \(configuration.owner ?? "anyone on this Mac (--local-only)")",
+            "  passkeys   \(passkeys)",
+            "  setup code \(setupCode ?? "none") (enter it in the browser to add a passkey)",
+            "  local tier \(ready.socketPath) (BELFRY_SOCKET in its shells, for the \(configuration.variant.cliExecutableName) CLI)",
+        ]
+        if let port = ready.apiPort, let identity = host.identity {
+            let paired = host.devices?.all().count ?? 0
+            let protection = host.keyProtection.map { $0 == .secureEnclave ? "Secure Enclave" : "software" } ?? "?"
+            lines.append("  device API port \(port) on every interface (mutual TLS; https://<this Mac's tailnet or .local name>:\(port))")
+            lines.append("  key pin    \(identity.pin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))… (\(protection) key)")
+            lines.append("  paired     \(paired) device\(paired == 1 ? "" : "s")")
+            if let oidc = configuration.api?.oidc { lines.append("  account    \(oidc.issuer) (audience \(oidc.audience))") }
+        } else {
+            lines.append("  device API off")
+        }
+        if !options.localOnly {
+            lines.append("  tailnet    tailscale serve --bg --https=\(options.tailnetPort) http://127.0.0.1:\(options.port)")
+        }
+        print(lines.joined(separator: "\n"))
+    }
+
+    static func printPairing(_ event: PairingCoordinator.Event, prompt: PairingPrompt?) {
+        switch event {
+        case .opened(let expiresAt):
+            print("pairing: window open until \(expiresAt.formatted(date: .omitted, time: .standard))")
+        case .request(let request):
+            print("pairing: \"\(request.deviceName)\" (\(request.pin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…) shows code \(request.code)")
+            if let prompt {
+                prompt.offer(request)
+            } else {
+                print("pairing: confirm it on this Mac with `belfry pair` (issue 0024), or run with --pair in a terminal")
+            }
+        case .clientConfirmed:
+            print("pairing: the other device confirmed the code")
+        case .paired(let device):
+            print("pairing: paired \"\(device.name)\" (\(device.pin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…)")
+        case .failed(_, let error):
+            print("pairing: failed: \(error)")
+        case .closed:
+            print("pairing: window closed")
+        }
+    }
+
+    static func fail(_ variant: BelfryVariant, _ message: String) -> Never {
+        FileHandle.standardError.write(Data("\(variant.hostExecutableName): \(message)\n".utf8))
+        exit(2)
+    }
+}
+
+/// Confirms pairing codes typed on this host's terminal: until `belfry pair` (0024) exists, the
+/// way to pair with a host run in the foreground with `--pair`.
+final class PairingPrompt: Sendable {
+    private let latest = Mutex<PairingCoordinator.Request?>(nil)
+
+    init(host: BelfryHost) {
+        Task.detached { [weak self] in
+            do {
+                for try await line in FileHandle.standardInput.bytes.lines {
+                    guard let self, let request = self.take() else { continue }
+                    let answer = line.trimmingCharacters(in: .whitespaces).lowercased()
+                    if answer == "y" || answer == "yes" {
+                        do {
+                            try await host.pairing?.confirm(request.id)
+                        } catch {
+                            print("pairing: can't confirm: \(error)")
+                        }
+                    } else {
+                        await host.pairing?.reject(request.id)
+                    }
+                }
+            } catch {}
+        }
+    }
+
+    private func take() -> PairingCoordinator.Request? {
+        latest.withLock { current in
+            defer { current = nil }
+            return current
+        }
+    }
+
+    func offer(_ request: PairingCoordinator.Request) {
+        latest.withLock { $0 = request }
+        print("pairing: does \"\(request.deviceName)\" show \(request.code)? [y/N] ", terminator: "")
+        fflush(stdout)
+    }
+}

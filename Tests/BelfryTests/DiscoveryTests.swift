@@ -13,7 +13,7 @@ import Testing
     @Test func roundTripsThroughRecordData() throws {
         let txt = BelfryServiceTXT(protocolRange: 1...3, keyHash: keyHash.uppercased())
         #expect(txt.keyHashPrefix == "abababababababab")
-        #expect(txt.pairs == ["txtvers": "1", "pmin": "1", "pmax": "3", "kh": "abababababababab"])
+        #expect(txt.pairs == ["txtvers": "1", "pmin": "1", "pmax": "3", "kh": "abababababababab", "variant": "prod"])
         #expect(BelfryServiceTXT(recordData: txt.recordData) == txt)
         #expect(BelfryServiceTXT(info: ServerInfo(name: "m", serverVersion: "1", keyHash: keyHash)).protocolRange
             == BelfryProtocolVersion.supported)
