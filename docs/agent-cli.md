@@ -131,6 +131,27 @@ $BELFRY_TERMINAL_ID. Use `belfry attention --level question --reason "..."` to a
   secret. With the CLI on `PATH`, that is "MCP without MCP".
 - Never put secrets in argv or prompt text; env or a 0600 file only.
 
+### kolo runs (from Agora's `internal/kolo/runner`)
+
+- **The socket is blocked in kolo's jail today.** Workspace runs are in Seatbelt; with the
+  allow-list proxy on, the profile denies outbound network except localhost IP, which also blocks
+  Unix sockets. kolo must add an allow for the one Belfry socket path: a dependency on a kolo
+  change. The jail denies Claude Code's `cc-socks` folders, so the socket never goes there.
+- **Env is an allow-list.** kolo passes only its base env plus per-runtime prefixes, so the
+  `BELFRY_*` names reach a run only when kolo sets them on the invocation. That fits giving the
+  agent only the status secret. Codex runs also need `shell_environment_policy` to let them
+  through.
+- **Chat-access Claude runs have no Bash** (Read, Write, Edit, Glob, Grep, Skill), so only
+  workspace and full runs can call the CLI. For chat runs, kolo or Agora's MCP posts attention and
+  status instead.
+- **The note comes from kolo.** kolo runs ignore the user's settings, plugins and MCP, so hooks,
+  plugins and CLAUDE.md layering don't apply. The note goes in `--append-system-prompt`, Codex
+  `-c developer_instructions=...`, or opencode `OPENCODE_CONFIG_CONTENT` with an `instructions`
+  file; kolo already uses all three.
+- **One note for both CLIs.** Batty uses the same note-plus-help pattern
+  (`../Batty/docs/design/agent-initial-context.md`), so a pipe agent can get one short note naming
+  `batty` and `belfry`. Each CLI reads only its own `BATTY_*` or `BELFRY_*` env.
+
 ## Tradeoffs
 
 - **Tokens:** no schema cost, but the agent learns the CLI from the prompt and `--help`. So help is
@@ -153,3 +174,4 @@ $BELFRY_TERMINAL_ID. Use `belfry attention --level question --reason "..."` to a
 3. **Socket only from `--socket` or `BELFRY_SOCKET`, no default search.** *(Recommended: an agent
    never reaches a server its parent didn't choose.)*
 4. **Build after the local tier exists** (PhotonHTTP Unix listener and client). *(Required.)*
+   For kolo runs it also needs kolo's Seatbelt profile to allow the Belfry socket path.
