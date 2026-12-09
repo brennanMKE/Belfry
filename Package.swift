@@ -51,7 +51,7 @@ let package = Package(
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ],
             resources: [.copy("Resources/web")]),
-        .executableTarget(name: "belfry-host", dependencies: ["BelfryServer", "BelfryShell", "BelfryWeb"]),
+        .executableTarget(name: "belfry-host", dependencies: ["BelfryProtocol", "BelfryServer", "BelfryShell", "BelfryWeb"]),
         .testTarget(
             name: "BelfryTests",
             dependencies: [

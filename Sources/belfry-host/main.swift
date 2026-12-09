@@ -1,5 +1,6 @@
 // main.swift
 
+import BelfryProtocol
 import BelfryServer
 import BelfryShell
 import BelfryWeb
@@ -16,7 +17,8 @@ let usage = """
       --tailnet-port N  the HTTPS port Tailscale Serve listens on (default 8446)
       --origin URL      the exact origin browsers use (default https://<this Mac's tailnet name>:<tailnet-port>)
       --owner LOGIN     the tailnet login allowed in (default: the login this Mac's Tailscale is signed in as)
-      --data DIR        where passkeys are kept (default ~/Library/Application Support/Belfry)
+      --data DIR        where passkeys and status.json (the running terminals, for
+                        scripts/install-agent.sh) are kept (default ~/Library/Application Support/Belfry)
       --local-only      no Tailscale: http://localhost:<port> only, for trying it on this Mac
     """
 
@@ -128,10 +130,23 @@ do {
     fail("\(error)")
 }
 
+let statusFile = TerminalStatusFile(url: options.data.appendingPathComponent("status.json"))
+let writeStatus: @Sendable ([TerminalInfo]) -> Void = { [statusFile] terminals in
+    do {
+        try statusFile.write(terminals)
+    } catch {
+        FileHandle.standardError.write(Data("belfry-host: can't write \(statusFile.url.path): \(error)\n".utf8))
+    }
+}
+var shellConfiguration = ShellProvider.Configuration.currentUser()
+shellConfiguration.onChange = writeStatus
+let shells = ShellProvider(configuration: shellConfiguration)
+writeStatus([])
+
 let web: BelfryWebServer
 do {
     web = try BelfryWebServer(configuration: .init(host: "127.0.0.1", port: options.port),
-                              provider: ShellProvider(), authenticator: authenticator)
+                              provider: shells, authenticator: authenticator)
 } catch {
     fail("\(error)")
 }
@@ -164,8 +179,12 @@ do {
     }, until: {
         var iterator = stopSignals.makeAsyncIterator()
         _ = await iterator.next()
+        let running = await shells.terminals().filter { $0.state == .running }.count
+        print("belfry-host: stopping, ending \(running) shell\(running == 1 ? "" : "s")")
     })
 } catch {
+    statusFile.remove()
     fail("\(error)")
 }
+statusFile.remove()
 withExtendedLifetime(signalSources) {}

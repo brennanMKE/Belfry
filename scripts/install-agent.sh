@@ -5,7 +5,15 @@
 # runs it as a launchd agent (starts at login, restarts if it exits) and shares it on the tailnet
 # with tailscale serve. Run again to upgrade; pass --uninstall to remove the agent and the share.
 #
-#   scripts/install-agent.sh [--port 7621] [--tailnet-port 7620] [--uninstall]
+# Stopping belfry-host ends every shell it serves, so when the agent is running this lists its
+# terminals (from the 0600 status.json belfry-host keeps in its data folder, never over HTTP) and
+# asks first. --yes skips the question; without a terminal to ask on it refuses unless given.
+# --check only lists them.
+#
+#   scripts/install-agent.sh [--port 7621] [--tailnet-port 7620] [--yes] [--check] [--uninstall]
+#
+# For testing the check: BELFRY_STATUS_FILE and BELFRY_AGENT_PID stand in for the status file
+# and the agent's pid from launchctl.
 
 set -euo pipefail
 
@@ -13,11 +21,15 @@ label=co.sstools.belfry-host
 port=7621
 tailnet_port=7620
 uninstall=0
+assume_yes=0
+check_only=0
 while (( $# )); do
   case $1 in
     --port) port=$2; shift 2 ;;
     --tailnet-port) tailnet_port=$2; shift 2 ;;
     --uninstall) uninstall=1; shift ;;
+    --yes|--force) assume_yes=1; shift ;;
+    --check) check_only=1; shift ;;
     *) print -u2 "unknown option: $1"; exit 64 ;;
   esac
 done
@@ -29,14 +41,86 @@ logs="$HOME/Library/Logs/Belfry"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
 tailscale=$(command -v tailscale || print /usr/local/bin/tailscale)
+status_file=${BELFRY_STATUS_FILE:-$support/status.json}
+
+elapsed() {
+  local s=$(( $1 < 0 ? 0 : $1 ))
+  if (( s >= 86400 )); then print "$(( s / 86400 ))d $(( s % 86400 / 3600 ))h"
+  elif (( s >= 3600 )); then print "$(( s / 3600 ))h $(( s % 3600 / 60 ))m"
+  elif (( s >= 60 )); then print "$(( s / 60 ))m"
+  else print "${s}s"
+  fi
+}
+
+# Prints what stopping the agent would end. Returns 0 when nothing would, 1 when shells would
+# (or might) end.
+describe_running() {
+  local agent_pid=${BELFRY_AGENT_PID-$(launchctl print "$domain/$label" 2>/dev/null | awk '$1 == "pid" && $2 == "=" { print $3; exit }')}
+  if [[ -z $agent_pid ]]; then
+    print "belfry-host is not running."
+    return 0
+  fi
+  local host_pid="" count=""
+  if [[ -r $status_file ]]; then
+    host_pid=$(plutil -extract pid raw -o - "$status_file" 2>/dev/null) || host_pid=""
+    count=$(plutil -extract terminals raw -o - "$status_file" 2>/dev/null) || count=""
+  fi
+  if [[ $host_pid != "$agent_pid" || $count != <-> ]]; then
+    print "belfry-host is running (pid $agent_pid) but $status_file doesn't list its terminals"
+    print "(an older build?). Stopping it ends any shells it serves."
+    return 1
+  fi
+  if (( count == 0 )); then
+    print "belfry-host is running (pid $agent_pid) with no terminals."
+    return 0
+  fi
+  if (( count == 1 )); then
+    print "belfry-host (pid $agent_pid) is running 1 terminal; stopping it ends it:"
+  else
+    print "belfry-host (pid $agent_pid) is running $count terminals; stopping it ends them:"
+  fi
+  local now=$(date +%s) i id title command started
+  for (( i = 0; i < count; i++ )); do
+    id=$(plutil -extract "terminals.$i.id" raw -o - "$status_file" 2>/dev/null) || id="?"
+    title=$(plutil -extract "terminals.$i.title" raw -o - "$status_file" 2>/dev/null) || title=""
+    command=$(plutil -extract "terminals.$i.command" raw -o - "$status_file" 2>/dev/null) || command=""
+    started=$(plutil -extract "terminals.$i.startedAt" raw -o - "$status_file" 2>/dev/null) || started=""
+    [[ -n $command && $command != "$title" ]] && title="$title ($command)"
+    title=${title//[[:cntrl:]]/?}
+    [[ $started == <-> ]] && started="up $(elapsed $(( now - started )))" || started="up ?"
+    printf '  %-12s  %-10s  %s\n' "${id//[[:cntrl:]]/?}" "$started" "$title"
+  done
+  return 1
+}
+
+# Lists the running terminals and asks before ending them; returns 0 to go ahead.
+confirm_stop() {
+  describe_running && return 0
+  (( assume_yes )) && return 0
+  if [[ ! -t 0 ]]; then
+    print -u2 "Not asking without a terminal; pass --yes to $1 anyway."
+    return 1
+  fi
+  local answer=""
+  read -r "answer?${(C)1} anyway? [y/N] " || true
+  [[ $answer == [yY] || $answer == [yY][eE][sS] ]]
+}
+
+if (( check_only )); then
+  describe_running || true
+  exit 0
+fi
 
 if (( uninstall )); then
+  confirm_stop "uninstall" || { print "Left belfry-host running."; exit 1; }
   launchctl bootout "$domain/$label" 2>/dev/null || true
   rm -f "$plist"
   "$tailscale" serve --https="$tailnet_port" off 2>/dev/null || true
   print "Removed the agent and the tailnet share. Passkeys stay in $support."
   exit 0
 fi
+
+confirm_stop "restart" || { print "Left belfry-host running."; exit 1; }
 
 swift build --package-path "$root" -c release --product belfry-host
 release="$root/.build/release"

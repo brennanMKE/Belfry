@@ -23,10 +23,14 @@ public actor ShellProvider: PTYProvider {
         public var outputLimits: FrameOutlet.Limits
         /// Running terminals at once; each holds a PTY, and the system has a few hundred.
         public var maxTerminals: Int
+        /// Called with every terminal when one starts, exits, is forgotten or changes its title.
+        /// Runs on the provider's actor, so calls arrive in order; keep it quick.
+        public var onChange: (@Sendable ([TerminalInfo]) -> Void)?
 
         public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
                     scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
-                    outputLimits: FrameOutlet.Limits = FrameOutlet.Limits(), maxTerminals: Int = 64) {
+                    outputLimits: FrameOutlet.Limits = FrameOutlet.Limits(), maxTerminals: Int = 64,
+                    onChange: (@Sendable ([TerminalInfo]) -> Void)? = nil) {
             self.shell = shell
             self.loginShell = loginShell
             self.environment = environment
@@ -35,6 +39,7 @@ public actor ShellProvider: PTYProvider {
             self.terminateGrace = terminateGrace
             self.outputLimits = outputLimits
             self.maxTerminals = maxTerminals
+            self.onChange = onChange
         }
 
         /// The current user's login shell with a minimal environment; the shell's profile fills
@@ -115,6 +120,7 @@ public actor ShellProvider: PTYProvider {
                                 columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
                                 pixelHeight: Int(grid.pixelHeight), owner: client.owner)
         sessions[id] = Session(info: info, process: process, grid: grid)
+        changed()
         Task { [process] in
             for await event in process.events { self.handle(event, terminal: id) }
         }
@@ -141,6 +147,7 @@ public actor ShellProvider: PTYProvider {
         guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state != .running else { throw PTYProviderError.conflict("terminal \(id) is running") }
         sessions[id] = nil
+        changed()
     }
 
     public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
@@ -197,6 +204,7 @@ public actor ShellProvider: PTYProvider {
 
     private func handle(_ event: PTYProcess.Event, terminal id: String) {
         guard var session = sessions[id] else { return }
+        var notify = false
         switch event {
         case .output(let bytes):
             session.scrollback.append(bytes)
@@ -208,6 +216,7 @@ public actor ShellProvider: PTYProvider {
             if let title = TitleScanner.lastTitle(in: bytes), title != session.info.title {
                 session.info.title = title
                 send(.metadata(TerminalMetadata(title: title)), to: Array(session.attachments.keys), in: &session)
+                notify = true
             }
         case .exited(let code):
             session.ending?.cancel()
@@ -222,8 +231,15 @@ public actor ShellProvider: PTYProvider {
             session.controller = nil
             session.info.controller = nil
             Self.updateCounts(&session)
+            notify = true
         }
         sessions[id] = session
+        if notify { changed() }
+    }
+
+    private func changed() {
+        guard let onChange = configuration.onChange else { return }
+        onChange(sessions.values.map(\.info).sorted { $0.createdAt < $1.createdAt })
     }
 
     /// Delivers a frame; an attachment whose client fell behind is cut off and dropped.

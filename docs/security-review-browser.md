@@ -38,6 +38,9 @@ as the host's user by design, so every layer below exists to make sure the brows
 8. **Logging.** Nothing logs terminal input or output: `os.Logger` calls cover spawn failures,
    refused auth (error kind only), passkey names and dropped attachments. The setup code goes to
    stdout, which `scripts/install-agent.sh` writes to a 0600 log under `~/Library/Logs/Belfry`.
+   The running terminals' ids, titles, commands, pids and start times go to a 0600 `status.json`
+   in the data folder for `install-agent.sh` (#0015), not to any HTTP route, since Tailscale
+   Serve proxies every path to the loopback listener.
 
 ## Findings fixed
 

@@ -61,10 +61,18 @@ is shared on the tailnet at port 7620 (local port 7621, since Tailscale Serve ho
 ```bash
 scripts/install-agent.sh              # build, install, start; run again to upgrade
 cat ~/Library/Logs/Belfry/belfry-host.log   # URL and setup code
+scripts/install-agent.sh --check      # list the terminals a restart would end
 scripts/install-agent.sh --uninstall
 ```
 
-Upgrading restarts belfry-host, which ends its shells.
+Upgrading or uninstalling stops belfry-host, which ends its shells. When the agent is serving
+terminals, the script lists them (id, how long they have run, title and command) and asks
+`Restart anyway? [y/N]` before it stops anything. Pass `--yes` (or `--force`) to skip the
+question; without a terminal to ask on, it refuses unless given. It learns the terminals from
+`~/Library/Application Support/Belfry/status.json`, which belfry-host rewrites (0600, ids, titles,
+commands, pids and start times, never terminal input or output) whenever a terminal starts,
+exits or changes its title, and removes on exit; nothing about it is served over HTTP. On
+SIGTERM belfry-host logs how many shells it is ending.
 
 ## Contributing
 
