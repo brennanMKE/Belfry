@@ -19,15 +19,22 @@ public actor ShellProvider: PTYProvider {
         public var scrollbackLimit: Int
         /// Time between SIGHUP, SIGTERM and SIGKILL when a terminal is ended.
         public var terminateGrace: Duration
+        /// What one attachment may have queued before its client is cut off.
+        public var outputLimits: FrameOutlet.Limits
+        /// Running terminals at once; each holds a PTY, and the system has a few hundred.
+        public var maxTerminals: Int
 
         public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
-                    scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2)) {
+                    scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
+                    outputLimits: FrameOutlet.Limits = FrameOutlet.Limits(), maxTerminals: Int = 64) {
             self.shell = shell
             self.loginShell = loginShell
             self.environment = environment
             self.homeDirectory = homeDirectory
             self.scrollbackLimit = scrollbackLimit
             self.terminateGrace = terminateGrace
+            self.outputLimits = outputLimits
+            self.maxTerminals = maxTerminals
         }
 
         /// The current user's login shell with a minimal environment; the shell's profile fills
@@ -76,6 +83,9 @@ public actor ShellProvider: PTYProvider {
     }
 
     public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> TerminalInfo {
+        guard sessions.values.count(where: { $0.info.state == .running }) < configuration.maxTerminals else {
+            throw PTYProviderError.conflict("too many terminals (\(configuration.maxTerminals)); end one first")
+        }
         let id = Self.makeID()
         let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80), rows: Self.clamp(request.rows, default: 24),
                                 pixelWidth: Self.clamp(request.pixelWidth, default: 0),
@@ -136,11 +146,12 @@ public actor ShellProvider: PTYProvider {
     public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
-        let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback, grid: session.grid)
+        let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback, grid: session.grid,
+                                         limits: configuration.outputLimits)
         if role == .controller {
             if let previous = session.controller, let demoted = session.attachments[previous] {
                 demoted.setRole(.observer)
-                demoted.continuation.yield(.role(.observer))
+                send(.role(.observer), to: [previous], in: &session)
             }
             session.controller = attachment.id
             session.info.controller = client.deviceName
@@ -166,7 +177,7 @@ public actor ShellProvider: PTYProvider {
             session.info.rows = Int(grid.rows)
             session.info.pixelWidth = Int(grid.pixelWidth)
             session.info.pixelHeight = Int(grid.pixelHeight)
-            for other in session.attachments.values { other.continuation.yield(.geometry(grid)) }
+            send(.geometry(grid), to: Array(session.attachments.keys), in: &session)
             sessions[id] = session
         default:
             return
@@ -175,7 +186,7 @@ public actor ShellProvider: PTYProvider {
 
     func detach(_ attachment: UUID, terminal id: String) {
         guard var session = sessions[id], let removed = session.attachments.removeValue(forKey: attachment) else { return }
-        removed.continuation.finish()
+        removed.outlet.finish()
         if session.controller == attachment {
             session.controller = nil
             session.info.controller = nil
@@ -193,10 +204,10 @@ public actor ShellProvider: PTYProvider {
                 session.scrollback.removeFirst(session.scrollback.count - configuration.scrollbackLimit)
             }
             session.info.lastOutputAt = Date()
-            for attachment in session.attachments.values { attachment.continuation.yield(.output(bytes)) }
+            send(.output(bytes), to: Array(session.attachments.keys), in: &session)
             if let title = TitleScanner.lastTitle(in: bytes), title != session.info.title {
                 session.info.title = title
-                for attachment in session.attachments.values { attachment.continuation.yield(.metadata(TerminalMetadata(title: title))) }
+                send(.metadata(TerminalMetadata(title: title)), to: Array(session.attachments.keys), in: &session)
             }
         case .exited(let code):
             session.ending?.cancel()
@@ -204,8 +215,8 @@ public actor ShellProvider: PTYProvider {
             session.info.state = .exited(code: code)
             let runtime = UInt64(max(0, Date().timeIntervalSince(session.info.createdAt)) * 1000)
             for attachment in session.attachments.values {
-                attachment.continuation.yield(.exited(code: code, runtimeMilliseconds: runtime))
-                attachment.continuation.finish()
+                attachment.outlet.yield(.exited(code: code, runtimeMilliseconds: runtime))
+                attachment.outlet.finish()
             }
             session.attachments = [:]
             session.controller = nil
@@ -213,6 +224,21 @@ public actor ShellProvider: PTYProvider {
             Self.updateCounts(&session)
         }
         sessions[id] = session
+    }
+
+    /// Delivers a frame; an attachment whose client fell behind is cut off and dropped.
+    private func send(_ frame: StreamFrame, to ids: [UUID], in session: inout Session) {
+        for id in ids {
+            guard let attachment = session.attachments[id], attachment.outlet.yield(frame) == .overflowed else { continue }
+            session.attachments[id] = nil
+            if session.controller == id {
+                session.controller = nil
+                session.info.controller = nil
+            }
+            Self.updateCounts(&session)
+            let terminal = session.info.id
+            logger.notice("dropped an attachment to \(terminal, privacy: .public): its client fell behind")
+        }
     }
 
     private static func updateCounts(_ session: inout Session) {
@@ -239,19 +265,21 @@ final class ShellAttachment: TerminalAttachment, @unchecked Sendable {
     let terminal: String
     let replay: Data
     let grid: TerminalGrid
-    let frames: AsyncStream<StreamFrame>
-    let continuation: AsyncStream<StreamFrame>.Continuation
+    let outlet: FrameOutlet
     private let lock = NSLock()
     private var currentRole: TerminalRole
 
-    init(provider: ShellProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid) {
+    init(provider: ShellProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid,
+         limits: FrameOutlet.Limits) {
         self.provider = provider
         self.terminal = terminal
         self.currentRole = role
         self.replay = replay
         self.grid = grid
-        (frames, continuation) = AsyncStream.makeStream()
+        self.outlet = FrameOutlet(limits: limits)
     }
+
+    var frames: AsyncStream<StreamFrame> { outlet.frames }
 
     var role: TerminalRole { lock.withLock { currentRole } }
 

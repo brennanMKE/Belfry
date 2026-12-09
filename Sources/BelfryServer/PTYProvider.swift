@@ -52,7 +52,8 @@ public protocol TerminalAttachment: Sendable {
     /// The PTY's grid at attach.
     var grid: TerminalGrid { get }
     /// Live frames after attach: `.output`, `.geometry`, `.metadata`, `.role`, `.exited`, `.error`. Finishes
-    /// when the terminal exits or the attachment ends. Replay frames here are dropped.
+    /// when the terminal exits or the attachment ends. Replay frames here are dropped. Bound it
+    /// (`FrameOutlet`), so a client that stops reading can't make the server hold output without limit.
     var frames: AsyncStream<StreamFrame> { get }
     /// A frame from the client, already checked by `StreamGate`.
     func receive(_ frame: StreamFrame) async
@@ -75,11 +76,18 @@ public enum StreamGate {
         case refuse(StreamFrame)
     }
 
+    /// The largest grid a client may ask for; a PTY far beyond any screen only makes programs
+    /// allocate huge buffers.
+    public static let maxGridCells: UInt16 = 4096
+
     public static func check(_ frame: StreamFrame, role: TerminalRole) -> Decision {
         if frame.requiresController && role != .controller {
             return .refuse(.error("observers can't send input or resize"))
         }
         switch frame {
+        case .resize(let grid) where grid.columns == 0 || grid.rows == 0
+            || grid.columns > maxGridCells || grid.rows > maxGridCells:
+            return .refuse(.error("grid out of range"))
         case .input, .resize: return .forward
         default: return .refuse(.error("not a client frame"))
         }

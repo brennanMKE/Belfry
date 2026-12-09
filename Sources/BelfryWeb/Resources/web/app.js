@@ -249,6 +249,11 @@ function send(state, kind, payload = new Uint8Array(0)) {
   state.ws.send(frame);
 }
 
+// The server takes messages up to 1 MiB; big pastes go in pieces.
+function sendInput(state, bytes) {
+  for (let offset = 0; offset < bytes.length; offset += 65536) send(state, Frame.input, bytes.subarray(offset, offset + 65536));
+}
+
 function sendResize(state) {
   if (state.role !== 'controller' || state.ended) return;
   const payload = new Uint8Array(8);
@@ -288,10 +293,10 @@ function openTerminal(id, role) {
     setStatus(event.reason ? `Disconnected: ${event.reason}` : 'Disconnected');
   };
   // While replaying, the terminal answers queries found in old output; those answers are dropped.
-  term.onData((data) => { if (!state.replaying && state.role === 'controller') send(state, Frame.input, utf8.encode(data)); });
+  term.onData((data) => { if (!state.replaying && state.role === 'controller') sendInput(state, utf8.encode(data)); });
   term.onBinary((data) => {
     if (state.replaying || state.role !== 'controller') return;
-    send(state, Frame.input, Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff));
+    sendInput(state, Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff));
   });
   term.onTitleChange((title) => { $('term-title').textContent = title; });
   term.onResize(() => sendResize(state));

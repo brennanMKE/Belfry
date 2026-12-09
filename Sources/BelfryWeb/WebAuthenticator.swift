@@ -53,6 +53,9 @@ public actor WebAuthenticator {
 
     public static let cookieName = "__Host-belfry"
     static let maxSetupAttempts = 5
+    /// Ceremonies started and not finished; the oldest is dropped past this, so a caller can't
+    /// grow the table by asking for options without ever answering.
+    static let maxPendingChallenges = 32
 
     private struct Challenge {
         var bytes: Data
@@ -65,6 +68,7 @@ public actor WebAuthenticator {
     private var credentials: [PasskeyCredential]
     private var sessions: [String: ContinuousClock.Instant] = [:]
     private var challenges: [String: Challenge] = [:]
+    private var sessionWatchers: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
     private var setupCode: String?
     private var setupFailures = 0
     private let clock = ContinuousClock()
@@ -88,7 +92,7 @@ public actor WebAuthenticator {
     public func isSignedIn(cookieHeader: String?) -> Bool {
         guard let token = Self.sessionToken(cookieHeader), let expiry = sessions[token] else { return false }
         if expiry < clock.now {
-            sessions[token] = nil
+            endSession(token)
             return false
         }
         return true
@@ -100,6 +104,40 @@ public actor WebAuthenticator {
         public var signedIn: Bool
         public var passkeyCount: Int
         public var setupAvailable: Bool
+    }
+
+    /// Returns when the session in `cookieHeader` ends: signed out or expired, or at once if it
+    /// isn't a live session. Live streams race this, so ending a session ends its streams.
+    public func waitUntilSessionEnds(cookieHeader: String?) async {
+        guard let token = Self.sessionToken(cookieHeader), let expiry = sessions[token], expiry > clock.now else { return }
+        let id = UUID()
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { [clock] in try? await clock.sleep(until: expiry) }
+            group.addTask { await self.waitForSignOut(token, id: id) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func waitForSignOut(_ token: String, id: UUID) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard sessions[token] != nil, !Task.isCancelled else { return continuation.resume() }
+                sessionWatchers[token, default: [:]][id] = continuation
+            }
+        } onCancel: {
+            Task { await self.releaseWatcher(token, id: id) }
+        }
+    }
+
+    private func releaseWatcher(_ token: String, id: UUID) {
+        sessionWatchers[token]?.removeValue(forKey: id)?.resume()
+        if sessionWatchers[token]?.isEmpty == true { sessionWatchers[token] = nil }
+    }
+
+    private func endSession(_ token: String) {
+        sessions[token] = nil
+        for watcher in (sessionWatchers.removeValue(forKey: token) ?? [:]).values { watcher.resume() }
     }
 
     public func status(cookieHeader: String?) -> Status {
@@ -168,6 +206,9 @@ public actor WebAuthenticator {
         } catch {
             throw .verification("\(error)")
         }
+        guard !credentials.contains(where: { $0.id == Base64URL.encode(credentialID) }) else {
+            throw .verification("credential already registered")
+        }
         let name = String((registration.name ?? "Passkey").prefix(64))
         credentials.append(PasskeyCredential(id: Base64URL.encode(credentialID), publicKey: key.derRepresentation,
                                              name: name, createdAt: Date(), signCount: 0))
@@ -222,7 +263,7 @@ public actor WebAuthenticator {
     }
 
     public func signOut(cookieHeader: String?) {
-        if let token = Self.sessionToken(cookieHeader) { sessions[token] = nil }
+        if let token = Self.sessionToken(cookieHeader) { endSession(token) }
     }
 
     public func sessionCookie(_ token: String) -> String {
@@ -234,14 +275,20 @@ public actor WebAuthenticator {
     // MARK: - Helpers
 
     private func newSession() -> String {
+        let now = clock.now
+        for (token, expiry) in sessions where expiry < now { endSession(token) }
         let token = Base64URL.encode(Self.random(32))
-        sessions[token] = clock.now.advanced(by: configuration.sessionLifetime)
+        sessions[token] = now.advanced(by: configuration.sessionLifetime)
         return token
     }
 
     private func newChallenge(registration: Bool, usedSetupCode: Bool) -> (String, Data) {
         let now = clock.now
         challenges = challenges.filter { $0.value.expires > now }
+        while challenges.count >= Self.maxPendingChallenges,
+              let oldest = challenges.min(by: { $0.value.expires < $1.value.expires })?.key {
+            challenges[oldest] = nil
+        }
         let id = Base64URL.encode(Self.random(16))
         let bytes = Self.random(32)
         challenges[id] = Challenge(bytes: bytes, registration: registration, expires: now.advanced(by: .seconds(300)),

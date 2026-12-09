@@ -167,13 +167,26 @@ public struct BelfryWebServer: Sendable {
         let auth = self.authenticator
         let origin = self.origin
         let client = ClientIdentity(deviceName: "browser")
-        return WebSocketUpgrade(path: "/api/stream", origin: { $0.origin == origin }) { socket, request in
+        return WebSocketUpgrade(path: Web.streamPath, configuration: Web.streamConfiguration,
+                                origin: { $0.origin == origin }) { socket, request in
+            let cookie = request.headers.firstValueString(for: .cookie)
             guard await auth.isOwner(tailscaleLogin: Web.tailscaleLogin(request.headers)),
-                  await auth.isSignedIn(cookieHeader: request.headers.firstValueString(for: .cookie)) else {
+                  await auth.isSignedIn(cookieHeader: cookie) else {
                 try await socket.close(code: .policyViolation, reason: "sign in first")
                 return
             }
-            try await BelfryServer.serveStream(socket: socket, query: request.query, provider: provider, client: client)
+            // Signing out or the session expiring ends the stream, not just later requests.
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    try await BelfryServer.serveStream(socket: socket, query: request.query, provider: provider, client: client)
+                }
+                group.addTask {
+                    await auth.waitUntilSessionEnds(cookieHeader: cookie)
+                    if !Task.isCancelled { try? await socket.close(code: .policyViolation, reason: "signed out") }
+                }
+                _ = try await group.next()
+                group.cancelAll()
+            }
         }
     }
 }
@@ -188,6 +201,11 @@ struct WebGate: HTTPMiddleware {
         guard await authenticator.isOwner(tailscaleLogin: Web.tailscaleLogin(request.headers)) else {
             return Web.secured(try Web.json(ErrorBody(error: "this Belfry only serves its owner's tailnet login"), status: HTTPStatus(code: 403)))
         }
+        // Refuse the stream before the upgrade, not after it.
+        if request.string(of: request.path) == Web.streamPath,
+           !(await authenticator.isSignedIn(cookieHeader: request.headers.firstValueString(for: .cookie))) {
+            return Web.secured(try Web.unauthorized())
+        }
         if request.method != .get, request.method != .head, request.headers.firstValueString(for: .origin) != origin {
             return Web.secured(try Web.json(ErrorBody(error: "cross-origin request refused"), status: HTTPStatus(code: 403)))
         }
@@ -197,6 +215,9 @@ struct WebGate: HTTPMiddleware {
 
 enum Web {
     static let maxBody = 64 * 1024
+    static let streamPath = "/api/stream"
+    /// Client frames are keystrokes, pastes (the page sends them in 64 KiB pieces) and resizes.
+    static let streamConfiguration = WebSocketConfiguration(maxFrameSize: 1 << 20, maxMessageSize: 1 << 20)
 
     static func tailscaleLogin(_ headers: some HTTPFieldCollection) -> String? {
         headers.firstValue(named: "Tailscale-User-Login").map { headers.string(of: $0) }
@@ -256,6 +277,10 @@ enum Web {
         response.headers.append(.xContentTypeOptions, "nosniff")
         response.headers.append(.xFrameOptions, "DENY")
         Self.append(&response.headers, "referrer-policy", "no-referrer")
+        Self.append(&response.headers, "strict-transport-security", "max-age=31536000")
+        Self.append(&response.headers, "cross-origin-opener-policy", "same-origin")
+        Self.append(&response.headers, "cross-origin-resource-policy", "same-origin")
+        Self.append(&response.headers, "permissions-policy", "camera=(), microphone=(), geolocation=()")
         return response
     }
 

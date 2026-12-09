@@ -151,18 +151,35 @@ public struct BelfryServer: Sendable {
         do {
             attachment = try await provider.attach(id, role: role, for: client)
         } catch {
-            try await socket.close(code: .policyViolation, reason: "\(error)")
+            try await socket.close(code: .policyViolation, reason: closeReason("\(error)"))
             return
         }
+        do {
+            try await relay(socket: socket, attachment: attachment)
+        } catch {
+            await attachment.detach()
+            throw error
+        }
+        await attachment.detach()
+    }
+
+    private static func relay(socket: WebSocket, attachment: any TerminalAttachment) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 for frame in openingFrames(for: attachment) {
                     try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
                 }
+                var last: StreamFrame?
                 for await frame in attachment.frames where StreamGate.isLiveServerFrame(frame) {
                     try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
+                    last = frame
                 }
-                try await socket.close()
+                // A stream that ends on an error (a client that fell behind, say) says why.
+                if case .error(let message) = last {
+                    try await socket.close(code: .tryAgainLater, reason: closeReason(message))
+                } else {
+                    try await socket.close()
+                }
             }
             group.addTask {
                 for await message in socket.messages {
@@ -181,7 +198,16 @@ public struct BelfryServer: Sendable {
             _ = try await group.next()
             group.cancelAll()
         }
-        await attachment.detach()
+    }
+
+    /// A WebSocket close reason fits in 123 UTF-8 bytes; a longer one makes `close` throw.
+    public static func closeReason(_ text: String) -> String {
+        var reason = ""
+        for character in text {
+            guard reason.utf8.count + String(character).utf8.count <= 123 else { break }
+            reason.append(character)
+        }
+        return reason
     }
 
     // MARK: - Helpers

@@ -203,6 +203,76 @@ struct WebServerTests {
         return (http.statusCode, data, http.value(forHTTPHeaderField: "Set-Cookie"))
     }
 
+    /// Enrolls a software passkey with the setup code and returns the session cookie.
+    func signIn(_ server: Running) async throws -> String {
+        let fake = FakeAuthenticator(rpID: "mini.example.ts.net", origin: server.origin)
+        let code = try #require(await server.auth.currentSetupCode)
+        let (_, optionsData, _) = try await request(server, "POST", "/api/passkeys/register/options", login: owner,
+                                                    origin: server.origin, body: Data(#"{"setupCode":"\#(code)"}"#.utf8))
+        let options = try JSONDecoder().decode(WebAuthenticator.RegistrationOptions.self, from: optionsData)
+        let (_, _, setCookie) = try await request(server, "POST", "/api/passkeys/register", login: owner, origin: server.origin,
+                                                  body: try JSONEncoder().encode(fake.registration(options)))
+        return try #require(setCookie?.split(separator: ";").first.map(String.init))
+    }
+
+    func streamRequest(_ server: Running, terminal: String, cookie: String?) -> URLRequest {
+        var stream = URLRequest(url: URL(string: "ws://127.0.0.1:\(server.port)/api/stream?terminal=\(terminal)&role=controller")!)
+        stream.setValue(owner, forHTTPHeaderField: "Tailscale-User-Login")
+        if let cookie { stream.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        stream.setValue(server.origin, forHTTPHeaderField: "Origin")
+        return stream
+    }
+
+    @Test func streamsNeedASessionBeforeTheUpgrade() async throws {
+        let server = try await start()
+        defer { server.stop.finish() }
+        let socket = URLSession.shared.webSocketTask(with: streamRequest(server, terminal: "t1", cookie: nil))
+        socket.resume()
+        await #expect(throws: (any Error).self) { _ = try await socket.receive() }
+        #expect((socket.response as? HTTPURLResponse)?.statusCode == 401)
+        server.stop.yield()
+        try await server.task.value
+    }
+
+    @Test func signingOutEndsLiveStreams() async throws {
+        let server = try await start()
+        defer { server.stop.finish() }
+        let cookie = try await signIn(server)
+        let (_, info, _) = try await request(server, "POST", "/api/terminals", login: owner, cookie: cookie, origin: server.origin,
+                                             body: Data(#"{"columns":80,"rows":24,"pixelWidth":0,"pixelHeight":0}"#.utf8))
+        let terminal = try BelfryJSON.decoder().decode(TerminalInfo.self, from: info)
+        let socket = URLSession.shared.webSocketTask(with: streamRequest(server, terminal: terminal.id, cookie: cookie))
+        socket.resume()
+        var opening: [StreamFrame] = []
+        while opening.last != .geometry(TerminalGrid(columns: 80, rows: 24)) {
+            guard case .data(let data) = try await socket.receive() else { continue }
+            opening.append(try StreamFrame(decoding: data))
+        }
+        #expect(try await request(server, "POST", "/api/signout", login: owner, cookie: cookie, origin: server.origin).0 == 204)
+        await #expect(throws: (any Error).self) {
+            while true { _ = try await socket.receive() }
+        }
+        #expect(socket.closeCode == .policyViolation)
+        server.stop.yield()
+        try await server.task.value
+    }
+
+    @Test func responsesCarrySecurityHeaders() async throws {
+        let server = try await start()
+        defer { server.stop.finish() }
+        var page = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/")!)
+        page.setValue(owner, forHTTPHeaderField: "Tailscale-User-Login")
+        let (_, response) = try await URLSession.shared.data(for: page)
+        let http = try #require(response as? HTTPURLResponse)
+        #expect(http.value(forHTTPHeaderField: "Content-Security-Policy")?.contains("frame-ancestors 'none'") == true)
+        #expect(http.value(forHTTPHeaderField: "X-Frame-Options") == "DENY")
+        #expect(http.value(forHTTPHeaderField: "X-Content-Type-Options") == "nosniff")
+        #expect(http.value(forHTTPHeaderField: "Strict-Transport-Security") != nil)
+        #expect(http.value(forHTTPHeaderField: "Cross-Origin-Opener-Policy") == "same-origin")
+        server.stop.yield()
+        try await server.task.value
+    }
+
     @Test func onlyTheSignedInOwnerGetsIn() async throws {
         let server = try await start()
         defer { server.stop.finish() }
