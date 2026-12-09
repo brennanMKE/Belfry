@@ -1,0 +1,12 @@
+// Prod.xcconfig
+// Belfry.app: the default for Release. Sets BELFRY_* only, so passing it as an override
+// (`xcodebuild -xcconfig`) reaches no package target.
+
+BELFRY_VARIANT = prod
+BELFRY_APP_NAME = Belfry
+BELFRY_BUNDLE_ID = co.sstools.Belfry
+BELFRY_VARIANT_CONDITION = BELFRY_VARIANT_PROD
+BELFRY_APPICON = AppIcon
+// Sparkle stays off until the release appcast and its key exist.
+BELFRY_SU_FEED_URL =
+BELFRY_SU_PUBLIC_ED_KEY =

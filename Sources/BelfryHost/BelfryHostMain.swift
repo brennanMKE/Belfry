@@ -74,8 +74,10 @@ public struct HostOptions: Sendable, Equatable {
             case "--tailnet-port": options.tailnetPort = try port(argument)
             case "--origin": options.origin = try value(argument)
             case "--owner": options.owner = try value(argument)
-            case "--data": options.data = URL(fileURLWithPath: try value(argument))
-            case "--socket": options.socket = try value(argument)
+            // A leading `~` is expanded here: launchd doesn't, and Belfry.app's LaunchAgent plist names
+            // the prod data folder that way.
+            case "--data": options.data = URL(fileURLWithPath: (try value(argument) as NSString).expandingTildeInPath)
+            case "--socket": options.socket = (try value(argument) as NSString).expandingTildeInPath
             case "--local-only": options.localOnly = true
             case "--api-port": options.apiPort = try port(argument)
             case "--api-off": options.apiOff = true

@@ -1,0 +1,49 @@
+# project.yml: XcodeGen spec for Belfry.app. Belfry.xcodeproj is generated from it (and
+# gitignored): `./build.sh project`, or any build.sh action, regenerates it.
+name: Belfry
+options:
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+packages:
+  Belfry:
+    path: ..
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: 2.6.0
+targets:
+  Belfry:
+    type: application
+    platform: macOS
+    configFiles:
+      Debug: Config/App-Debug.xcconfig
+      Release: Config/App-Release.xcconfig
+    sources:
+      - path: Belfry
+    dependencies:
+      - package: Belfry
+        product: BelfryAppKit
+      - package: Belfry
+        product: BelfryCLIKit
+      - package: Belfry
+        product: BelfryProtocol
+      - package: Sparkle
+        product: Sparkle
+    postCompileScripts:
+      - name: Embed belfry-host, the CLI and the LaunchAgent
+        script: |
+          "${SRCROOT}/Scripts/embed-host.sh"
+        basedOnDependencyAnalysis: false
+schemes:
+  Belfry:
+    build:
+      targets:
+        Belfry: all
+    run:
+      config: Debug
+    archive:
+      config: Release

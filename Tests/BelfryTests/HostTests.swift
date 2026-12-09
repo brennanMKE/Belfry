@@ -82,6 +82,13 @@ import Testing
         #expect(throws: HostOptions.ParseError.unknown("--variant")) { try HostOptions.parse(["--variant", "beta"], variant: .prod) }
     }
 
+    @Test func expandsATildeInTheDataAndSocketPaths() throws {
+        let options = try HostOptions.parse(["--data", "~/Library/Application Support/co.sstools.Belfry"], variant: .prod)
+        #expect(options.data.path == NSHomeDirectory() + "/Library/Application Support/co.sstools.Belfry")
+        #expect(options.socketPath == NSHomeDirectory() + "/Library/Application Support/co.sstools.Belfry/run/belfry.sock")
+        #expect(try HostOptions.parse(["--socket", "~/s.sock"], variant: .beta).socketPath == NSHomeDirectory() + "/s.sock")
+    }
+
     @Test func txtCarriesTheVariant() throws {
         let keyHash = String(repeating: "ab", count: 32)
         let beta = BelfryServiceTXT(protocolRange: 1...1, keyHash: keyHash, variant: .beta)

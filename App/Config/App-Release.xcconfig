@@ -1,0 +1,4 @@
+// App-Release.xcconfig
+
+#include "App.xcconfig"
+#include "Prod.xcconfig"

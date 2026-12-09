@@ -6,3 +6,5 @@ DerivedData/
 .claude/settings.local.json
 .test-identity/
 .DS_Store
+App/build/
+dist/

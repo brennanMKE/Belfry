@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "BelfryShell", targets: ["BelfryShell"]),
         .library(name: "BelfryWeb", targets: ["BelfryWeb"]),
         .library(name: "BelfryCLIKit", targets: ["BelfryCLIKit"]),
+        .library(name: "BelfryAppKit", targets: ["BelfryAppKit"]),
         .executable(name: "belfry-host", targets: ["belfry-host"]),
         .executable(name: "belfry", targets: ["belfry"]),
         .executable(name: "belfry-host-beta", targets: ["belfry-host-beta"]),
@@ -65,6 +66,8 @@ let package = Package(
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ]),
         .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit"]),
+        // Belfry.app's logic (App/): agent registration, data migration, status, update hand-off.
+        .target(name: "BelfryAppKit", dependencies: ["BelfryProtocol", "BelfryIdentity", "BelfryCLIKit"]),
         // The beta build of the CLI: the same code with `.beta` compiled in.
         .executableTarget(name: "belfry-beta", dependencies: ["BelfryCLIKit"]),
         // belfry-host's startup and server assembly, by variant; the executables only pick one.
@@ -76,6 +79,7 @@ let package = Package(
             name: "BelfryTests",
             dependencies: [
                 "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
+                "BelfryAppKit",
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),

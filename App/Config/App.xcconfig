@@ -1,0 +1,27 @@
+// App.xcconfig
+// The Belfry target's settings; the variant's BELFRY_* values come from Beta or Prod.xcconfig.
+
+PRODUCT_NAME = $(BELFRY_APP_NAME)
+PRODUCT_BUNDLE_IDENTIFIER = $(BELFRY_BUNDLE_ID)
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(BELFRY_VARIANT_CONDITION)
+ASSETCATALOG_COMPILER_APPICON_NAME = $(BELFRY_APPICON)
+INFOPLIST_FILE = Config/Info.plist
+GENERATE_INFOPLIST_FILE = NO
+MACOSX_DEPLOYMENT_TARGET = 15.0
+SWIFT_VERSION = 6.0
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+ENABLE_HARDENED_RUNTIME = YES
+// The Embed phase runs swift build in the package, outside the script sandbox.
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+COMBINE_HIDPI_IMAGES = YES
+
+// Local builds sign ad hoc ("Sign to Run Locally"): no team, no certificate, no Keychain.
+// `build.sh package --sign` (the owner's) overrides these on its command line for Developer ID.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+// Avoid a double slash, which an xcconfig reads as a comment.
+SU_FEED_URL = $(BELFRY_SU_FEED_URL)
+SU_PUBLIC_ED_KEY = $(BELFRY_SU_PUBLIC_ED_KEY)

@@ -139,6 +139,7 @@ import Testing
             let serverPin = try #require(running.host.identity?.pin)
             #expect(report.variant == "prod" && report.name == "mini" && report.pid == getpid())
             #expect(report.version == BelfryVersion.string)
+            #expect(report.origin == "http://localhost")
             #expect(report.ports.api == running.ready.apiPort && report.ports.socket == running.ready.socketPath)
             #expect(report.ports.web != nil && report.ports.web != 0)
             #expect(report.key == .init(pinPrefix: String(serverPin.hex.prefix(16)), protection: "software"))

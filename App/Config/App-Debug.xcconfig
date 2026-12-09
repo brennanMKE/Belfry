@@ -1,0 +1,4 @@
+// App-Debug.xcconfig
+
+#include "App.xcconfig"
+#include "Beta.xcconfig"

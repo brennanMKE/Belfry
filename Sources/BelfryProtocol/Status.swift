@@ -136,10 +136,13 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
     /// How many exec hand-offs (issue 0025) this pid has been through; nil from older servers.
     /// `startedAt` is the current image's start.
     public var handoffs: Int?
+    /// The browser UI's origin (`https://<tailnet name>:<tailnet port>`, or the loopback URL with
+    /// `--local-only`); nil from older servers.
+    public var origin: String?
 
     public init(version: String = BelfryVersion.string, variant: String, name: String, pid: Int32, startedAt: Date,
                 uptimeSeconds: Int, ports: Ports, key: Key?, terminals: Terminals, limits: Limits, devices: [Device]?,
-                pairing: Pairing?, account: Account, handoffs: Int? = nil) {
+                pairing: Pairing?, account: Account, handoffs: Int? = nil, origin: String? = nil) {
         self.version = version
         self.variant = variant
         self.name = name
@@ -154,5 +157,6 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
         self.pairing = pairing
         self.account = account
         self.handoffs = handoffs
+        self.origin = origin
     }
 }

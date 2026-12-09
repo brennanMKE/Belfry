@@ -474,7 +474,8 @@ final class StatusReporter: Sendable {
                           activePerCreator: limits.activePerCreator, agentPerCreator: limits.agentPerCreator,
                           createsPerMinute: limits.createRate.perMinute, serverCreatesPerMinute: limits.serverCreateRate.perMinute,
                           observersPerTerminal: limits.maxObservers),
-            devices: devices, pairing: pairing, account: account, handoffs: handoffs.count.withLock { $0 })
+            devices: devices, pairing: pairing, account: account, handoffs: handoffs.count.withLock { $0 },
+            origin: configuration.relyingParty.origin)
     }
 }
 
