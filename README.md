@@ -25,7 +25,7 @@ trusted.
 
 Early prototype. Server and client run end to end over mutual TLS with self-signed, key-pinned
 identities. `belfry-host` serves real shells to a browser on the tailnet (milestone M0). Pairing
-and discovery are not built yet; work is tracked in GitHub issues and milestones. The contract Batty relies on is in [`docs/batty-integration.md`](docs/batty-integration.md). See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
+and discovery are not built yet; work is tracked in [`issues/`](issues/Issues.md). The contract Batty relies on is in [`docs/batty-integration.md`](docs/batty-integration.md). See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
 
 ## Requirements
 

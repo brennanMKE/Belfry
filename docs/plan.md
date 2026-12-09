@@ -111,13 +111,14 @@ Protocol v1 freezes only after the pairing endpoints and the owner/permission fi
 
 ## Phases
 
-Work is tracked as GitHub milestones and issues (2026-12-08): M0 browser UI on a Mac (#1-#6),
-M1 peer identity (#7), M2 protocol v1 freeze (#8-#10), M3 local socket tier (#11), M4 discovery
-(#12), M5 account binding (#13), M6 agent CLI (#14). Spikes S1 and S2 and phase 1 are done. M0
+Work is tracked in [`issues/`](../issues/Issues.md), grouped into milestones (2026-12-08): M0
+browser UI on a Mac (0001-0006, 0015), M1 peer identity (0007), M2 protocol v1 freeze
+(0008-0010), M3 local socket tier (0011), M4 discovery (0012), M5 account binding (0013), M6
+agent CLI (0014). Spikes S1 and S2 and phase 1 are done. M0
 came first at the user's request: `belfry-host` with `BelfryShell` (real PTYs) and `BelfryWeb`
 (xterm.js UI on loopback behind Tailscale Serve, owner's tailnet login plus passkeys). This
 brings the web UI forward from phase 4, with browser control included; its security review is
-#6. The list below is the original order.
+0006. The list below is the original order.
 
 0. **Spikes**
    - S1 identity (done: `SelfSignedCertificate` is a minimal DER builder, no new dependency;
