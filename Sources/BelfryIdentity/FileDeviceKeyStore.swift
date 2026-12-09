@@ -35,7 +35,7 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
     }
 
     public func loadOrCreate() throws(DeviceIdentity.Error) -> DeviceKey {
-        if let data = FileManager.default.contents(atPath: url.path) {
+        if let data = try existingContents() {
             return try Self.key(from: data)
         }
         let wantsEnclave: Bool
@@ -88,17 +88,43 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         }
     }
 
+    /// The file's bytes, or nil only when there is no file. Any other failure (no permission, a
+    /// folder in its place) throws, so an existing key is never mistaken for a missing one.
+    private func existingContents() throws(DeviceIdentity.Error) -> Data? {
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
+        if descriptor < 0 {
+            let code = errno
+            if code == ENOENT { return nil }
+            throw .file("can't read \(url.lastPathComponent): \(String(cString: strerror(code)))")
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            return try handle.readToEnd() ?? Data()
+        } catch {
+            throw .file("can't read \(url.lastPathComponent): \(error)")
+        }
+    }
+
+    /// Creates the file with O_EXCL, so a file that appeared since the read is never overwritten.
     private func write(_ data: Data) throws(DeviceIdentity.Error) {
         let folder = url.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            guard FileManager.default.createFile(atPath: url.path, contents: data,
-                                                 attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
         } catch {
             throw .file("\(error)")
+        }
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            throw .file("can't create \(url.lastPathComponent): \(String(cString: strerror(errno)))")
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw .file("can't write \(url.lastPathComponent): \(error)")
         }
     }
 

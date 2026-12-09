@@ -55,6 +55,39 @@ import Testing
         #expect(FileManager.default.contents(atPath: url.path) == Data([0x7F, 1, 2, 3]))
     }
 
+    @Test func keyFileWithoutReadPermissionIsNeverReplaced() throws {
+        let url = Self.temporaryKeyURL()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
+        let store = FileDeviceKeyStore(url: url, protection: .software)
+        _ = try store.loadOrCreate()
+        let original = try Data(contentsOf: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+
+        #expect(throws: DeviceIdentity.Error.self) { try store.loadOrCreate() }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        #expect(try Data(contentsOf: url) == original)
+    }
+
+    @Test func emptyKeyFileIsNeverReplaced() throws {
+        let url = Self.temporaryKeyURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: url)
+        #expect(throws: DeviceIdentity.Error.self) { try FileDeviceKeyStore(url: url, protection: .software).loadOrCreate() }
+        #expect(try Data(contentsOf: url).isEmpty)
+    }
+
+    @Test func aFolderInPlaceOfTheKeyFileThrows() throws {
+        let url = Self.temporaryKeyURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        #expect(throws: DeviceIdentity.Error.self) { try FileDeviceKeyStore(url: url, protection: .software).loadOrCreate() }
+    }
+
     @Test(.enabled(if: SecureEnclave.isAvailable)) func secureEnclaveIdentityServesMutualTLS() async throws {
         let url = Self.temporaryKeyURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
