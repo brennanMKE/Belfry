@@ -33,6 +33,27 @@ import Testing
         #expect(BelfryVariant.beta.cliExecutableName == "belfry-beta")
     }
 
+    /// Beta runs beside prod on one Mac, so it must never default to anything of prod's.
+    @Test func betaSharesNothingWithProd() {
+        let prod = BelfryVariant.prod, beta = BelfryVariant.beta
+        #expect(Set([prod.webPort, prod.tailnetPort, prod.apiPort]).isDisjoint(with: [beta.webPort, beta.tailnetPort, beta.apiPort]))
+        #expect(prod.dataFolder != beta.dataFolder)
+        #expect(!beta.dataFolder.path.hasPrefix(prod.dataFolder.path + "/"))
+        #expect(!prod.dataFolder.path.hasPrefix(beta.dataFolder.path + "/"))
+        #expect(prod.socketPath != beta.socketPath)
+        #expect(prod.logSubsystem != beta.logSubsystem)
+        #expect(prod.launchAgentLabel != beta.launchAgentLabel)
+        #expect(prod.bundleIdentifier != beta.bundleIdentifier)
+        #expect(prod.displayName != beta.displayName)
+        #expect(prod.hostExecutableName != beta.hostExecutableName)
+        #expect(prod.cliExecutableName != beta.cliExecutableName)
+        #expect(prod.rawValue != beta.rawValue)
+        let prodOptions = try? HostOptions.parse([], variant: .prod), betaOptions = try? HostOptions.parse([], variant: .beta)
+        #expect(prodOptions?.socketPath != betaOptions?.socketPath && prodOptions?.data != betaOptions?.data)
+        #expect(HostOptions.usage(.beta).hasPrefix("usage: belfry-host-beta"))
+        #expect(!HostOptions.usage(.beta).contains("7621") && !HostOptions.usage(.beta).contains("7622"))
+    }
+
     @Test func optionDefaultsComeFromTheVariant() throws {
         for variant in BelfryVariant.allCases {
             let options = try HostOptions.parse([], variant: variant)

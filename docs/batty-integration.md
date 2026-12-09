@@ -609,7 +609,7 @@ a Batty client connects to a Mac mini with the same `BelfryClient` / `BelfryPair
 - Ports, data folder, socket, Bonjour `variant`, log subsystem and executable names come from
   `BelfryVariant` (BelfryProtocol), chosen by the executable, never a flag:
 
-  | | prod (`belfry-host`) | beta (`belfry-host-beta`, follow-up) |
+  | | prod (`belfry-host`, `belfry`) | beta (`belfry-host-beta`, `belfry-beta`; issue 0028) |
   |---|---|---|
   | Web UI, loopback / tailnet | 7621 / 7620 | 7631 / 7630 |
   | TLS API | 7622 | 7632 |
@@ -752,6 +752,13 @@ revision of https://github.com/brennanMKE/Belfry.
   record now always carries `variant`. **Batty changes:** none required; to tell prod and beta
   hosts apart in a browser list, read `txt?.variant`; for tailnet candidates of a belfry-host use
   `candidates(port: BelfryVariant.prod.apiPort)`.
+- 2026-12-09: Beta builds (issue 0028): executables `belfry-host-beta` and `belfry-beta` (same code,
+  `.beta` compiled in). BelfryCLIKit: `CLIContext.variant`, `defaultSocket`, `cliName`,
+  `CLIContext.live(variant:)`, `BelfryCLI.main(variant:)`, `Verbs.all(cli:)`,
+  `Verbs.help(for:cli:)`, `Verbs.capabilities(cli:defaultSocket:)`, `Verbs.context(terminalID:cli:)`.
+  The CLI now falls back to its variant's socket when neither `--socket` nor `BELFRY_SOCKET` is
+  set (was: exit 2). No change to BelfryProtocol, BelfryClient or BelfryServer, and no wire change.
+  **Batty changes:** none.
 
 ## Later: multiplexed connection
 

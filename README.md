@@ -17,6 +17,7 @@ Batty, a macOS terminal multiplexer.
 | `BelfryCLIKit` | The `belfry` CLI's verbs, parsing, output and exit codes, and its Unix socket client |
 | `belfry` | The agent CLI for a server's local tier ([`docs/agent-cli.md`](docs/agent-cli.md)) |
 | `belfry-host` | Serves this Mac's shells to its owner's browser on the tailnet, and its local tier to `belfry` |
+| `belfry-host-beta`, `belfry-beta` | The same programs built as Belfry Beta: their own ports, data folder and socket, to run beside prod |
 
 The libraries never spawn processes: terminals come from a `PTYProvider` the host app supplies.
 `BelfryShell` is that provider for `belfry-host`.
@@ -106,6 +107,33 @@ with Ctrl-C and start the agent again
 pairing is kept. Each
 variant (prod, beta) has its own ports, key and paired devices: see `docs/batty-integration.md`.
 
+## Belfry Beta beside prod
+
+`belfry-host-beta` and `belfry-beta` are the same code as `belfry-host` and `belfry` with the beta
+variant compiled in (there is no flag to switch), so a development build runs on the same Mac as
+the installed prod agent without touching its data:
+
+| | prod | beta |
+|---|---|---|
+| Executables | `belfry-host`, `belfry` | `belfry-host-beta`, `belfry-beta` |
+| Web UI, loopback / tailnet | 7621 / 7620 | 7631 / 7630 |
+| Paired-device API | 7622 | 7632 |
+| Data | `~/Library/Application Support/Belfry/` | `~/Library/Application Support/co.sstools.Belfry.beta/` |
+| Socket | `<data>/run/belfry.sock` | the same, in beta's data folder |
+| Log subsystem | `co.sstools.Belfry` | `co.sstools.Belfry.beta` |
+| Bonjour TXT `variant` | `prod` | `beta` |
+
+```bash
+swift build -c release --product belfry-host-beta
+swift build -c release --product belfry-beta
+.build/release/belfry-host-beta --local-only --pair    # in the foreground; Ctrl-C stops it
+.build/release/belfry-beta list                         # its own socket by default
+```
+
+Each CLI talks to its own build's socket unless `--socket` or `BELFRY_SOCKET` (set in every shell
+a host starts) says otherwise, and names itself in its help. `scripts/install-agent.sh` installs
+prod only.
+
 ## The `belfry` CLI in belfry-host's shells
 
 `belfry-host` also serves its local tier on a Unix socket,
@@ -123,7 +151,9 @@ belfry output "$id" --lines 20
 ```
 
 Only processes running as you can use the socket: the server checks each caller's uid, and
-`belfry` checks the server's. See [`docs/agent-cli.md`](docs/agent-cli.md).
+`belfry` checks the server's. Outside belfry-host's shells, `belfry` uses
+`~/Library/Application Support/Belfry/run/belfry.sock` when neither `--socket` nor `BELFRY_SOCKET`
+names one (`belfry-beta` uses beta's). See [`docs/agent-cli.md`](docs/agent-cli.md).
 
 ## Limits
 

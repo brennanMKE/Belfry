@@ -22,8 +22,14 @@ public struct CLIContext: Sendable {
     public var connect: @Sendable (_ socketPath: String, _ client: String) -> any LocalTierClient
     /// The time `list` measures idle time from.
     public var now: @Sendable () -> Date
+    /// Which build runs: its executable name and default socket. Set by the entry point
+    /// (`belfry` is `.prod`, `belfry-beta` `.beta`), never by a flag.
+    public var variant: BelfryVariant
+    /// The socket used when neither `--socket` nor `BELFRY_SOCKET` names one.
+    public var defaultSocket: String
 
-    public init(environment: [String: String], readStandardInput: @escaping @Sendable () -> Data = { Data() },
+    public init(environment: [String: String], variant: BelfryVariant = .prod, defaultSocket: String? = nil,
+                readStandardInput: @escaping @Sendable () -> Data = { Data() },
                 readFile: @escaping @Sendable (String) throws -> Data = { try Data(contentsOf: URL(fileURLWithPath: $0)) },
                 writePrivateFile: @escaping @Sendable (String, Data) throws -> Void = CLIContext.writePrivateFile,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -38,10 +44,14 @@ public struct CLIContext: Sendable {
         self.sleep = sleep
         self.connect = connect
         self.now = now
+        self.variant = variant
+        self.defaultSocket = defaultSocket ?? variant.socketPath
     }
 
-    public static func live() -> CLIContext {
-        CLIContext(environment: ProcessInfo.processInfo.environment,
+    public var cliName: String { variant.cliExecutableName }
+
+    public static func live(variant: BelfryVariant = .prod) -> CLIContext {
+        CLIContext(environment: ProcessInfo.processInfo.environment, variant: variant,
                    readStandardInput: { FileHandle.standardInput.readDataToEndOfFile() })
     }
 
@@ -85,18 +95,27 @@ public enum BelfryCLI {
     public static let defaultTimeout: Duration = .seconds(60)
 
     public static func run(_ arguments: [String], context: CLIContext) async -> CLIOutput {
+        let name = context.cliName
         do {
             return CLIOutput(exitCode: .ok, stdoutData: try await dispatch(arguments, context: context), stderr: "")
         } catch let failure as CLIFailure {
-            return CLIOutput(exitCode: failure.code, stdout: "", stderr: "belfry: \(oneLine(failure.message))\n")
+            return CLIOutput(exitCode: failure.code, stdout: "", stderr: "\(name): \(oneLine(failure.message))\n")
         } catch let error as UsageError {
-            return CLIOutput(exitCode: .usage, stdout: "", stderr: "belfry: \(oneLine(error.message))\n")
+            return CLIOutput(exitCode: .usage, stdout: "", stderr: "\(name): \(oneLine(error.message))\n")
         } catch let error as LocalTierError {
             let code: ExitCode = if case .notFound = error { .notFound } else { .failed }
-            return CLIOutput(exitCode: code, stdout: "", stderr: "belfry: \(oneLine(error.message))\n")
+            return CLIOutput(exitCode: code, stdout: "", stderr: "\(name): \(oneLine(error.message))\n")
         } catch {
-            return CLIOutput(exitCode: .failed, stdout: "", stderr: "belfry: \(oneLine("\(error)"))\n")
+            return CLIOutput(exitCode: .failed, stdout: "", stderr: "\(name): \(oneLine("\(error)"))\n")
         }
+    }
+
+    /// The whole executable for `variant`: runs the arguments, writes the output, exits.
+    public static func main(variant: BelfryVariant) async -> Never {
+        let result = await run(Array(CommandLine.arguments.dropFirst()), context: .live(variant: variant))
+        FileHandle.standardOutput.write(result.stdoutData)
+        FileHandle.standardError.write(Data(result.stderr.utf8))
+        exit(result.exitCode.rawValue)
     }
 
     static func oneLine(_ text: String) -> String {
@@ -104,32 +123,33 @@ public enum BelfryCLI {
     }
 
     private static func dispatch(_ arguments: [String], context: CLIContext) async throws -> Data {
+        let cli = context.cliName
+        let capabilities = Verbs.capabilities(cli: cli, defaultSocket: context.defaultSocket)
         guard let name = arguments.first else {
-            throw UsageError("no verb; run `belfry capabilities`")
+            throw UsageError("no verb; run `\(cli) capabilities`")
         }
-        if name == "--help" || name == "-h" { return Data(Verbs.capabilities.utf8) }
-        guard let verb = Verbs.named(name) else { throw UsageError("unknown verb \(name); run `belfry capabilities`") }
+        if name == "--help" || name == "-h" { return Data(capabilities.utf8) }
+        guard let verb = Verbs.named(name) else { throw UsageError("unknown verb \(name); run `\(cli) capabilities`") }
         let parsed = try ArgumentParser.parse(Array(arguments.dropFirst()), flags: verb.flags + Verbs.globalFlags)
-        if parsed.has("help") { return Data(Verbs.help(for: verb).utf8) }
+        if parsed.has("help") { return Data(Verbs.help(for: verb, cli: cli).utf8) }
         let json = parsed.has("json")
 
         switch verb.name {
         case "capabilities":
-            return Data((json ? try encode(Verbs.all) : Verbs.capabilities).utf8)
+            return Data((json ? try encode(Verbs.all(cli: cli)) : capabilities).utf8)
         case "help":
-            guard let topic = parsed.positionals.first else { return Data(Verbs.capabilities.utf8) }
+            guard let topic = parsed.positionals.first else { return Data(capabilities.utf8) }
             guard let spec = Verbs.named(topic) else { throw UsageError("unknown verb \(topic)") }
-            return Data(Verbs.help(for: spec).utf8)
+            return Data(Verbs.help(for: spec, cli: cli).utf8)
         case "context":
-            let text = Verbs.context(terminalID: context.environment[BelfryEnvironment.terminalID])
+            let text = Verbs.context(terminalID: context.environment[BelfryEnvironment.terminalID], cli: cli)
             return Data((json ? try encode(["text": text]) : text).utf8)
         default:
             break
         }
 
-        guard let socket = parsed.value("socket") ?? context.environment[socketEnvironment], !socket.isEmpty else {
-            throw UsageError("no server: pass --socket <path> or set BELFRY_SOCKET")
-        }
+        let explicit = parsed.value("socket") ?? context.environment[socketEnvironment]
+        let socket = explicit.flatMap { $0.isEmpty ? nil : $0 } ?? context.defaultSocket
         let clientName = context.environment[clientEnvironment] ?? defaultClient
         guard TerminalCreator.isValidLocalClient(clientName) else {
             throw UsageError("BELFRY_CLIENT must be 1 to 64 bytes of [a-z0-9._-]")

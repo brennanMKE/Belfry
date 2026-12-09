@@ -16,6 +16,8 @@ let package = Package(
         .library(name: "BelfryCLIKit", targets: ["BelfryCLIKit"]),
         .executable(name: "belfry-host", targets: ["belfry-host"]),
         .executable(name: "belfry", targets: ["belfry"]),
+        .executable(name: "belfry-host-beta", targets: ["belfry-host-beta"]),
+        .executable(name: "belfry-beta", targets: ["belfry-beta"]),
     ],
     dependencies: [
         .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", from: "0.0.3"),
@@ -63,10 +65,13 @@ let package = Package(
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ]),
         .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit"]),
+        // The beta build of the CLI: the same code with `.beta` compiled in.
+        .executableTarget(name: "belfry-beta", dependencies: ["BelfryCLIKit"]),
         // belfry-host's startup and server assembly, by variant; the executables only pick one.
         .target(name: "BelfryHost",
                 dependencies: ["BelfryClient", "BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfryWeb"]),
         .executableTarget(name: "belfry-host", dependencies: ["BelfryHost"]),
+        .executableTarget(name: "belfry-host-beta", dependencies: ["BelfryHost"]),
         .testTarget(
             name: "BelfryTests",
             dependencies: [

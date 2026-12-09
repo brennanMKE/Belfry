@@ -159,13 +159,63 @@ final class CLIFixture: Sendable {
     }
 
     @Test func needsASocketInAFolderOfItsOwn() async {
-        let none = await fixture.run(["list"], socket: false)
-        #expect(none.exitCode == .usage)
-        #expect(none.stderr == "belfry: no server: pass --socket <path> or set BELFRY_SOCKET\n")
         let shared = await BelfryCLI.run(["list", "--socket", "/tmp/nowhere.sock"], context: CLIContext(environment: [:]))
         #expect(shared.exitCode == .failed)
         #expect(shared.stderr.contains("its folder must be yours"))
         #expect(await fixture.run(["list"], env: ["BELFRY_CLIENT": "Not Valid"]).exitCode == .usage)
+    }
+}
+
+/// The entry point picks the variant: its name in every text and its own default socket.
+@Suite(.timeLimit(.minutes(1))) struct CLIVariantTests {
+    func run(_ arguments: [String], variant: BelfryVariant, env: [String: String] = [:]) async -> (CLIOutput, [String]) {
+        let tier = LocalTier(provider: EchoProvider())
+        let paths = Mutex<[String]>([])
+        let (_, sink) = AsyncStream<String>.makeStream()
+        let context = CLIContext(environment: env, variant: variant, connect: { path, client in
+            paths.withLock { $0.append(path) }
+            return InProcessLocalTierClient(tier: tier, client: client, attached: sink)
+        })
+        let output = await BelfryCLI.run(arguments, context: context)
+        return (output, paths.withLock { $0 })
+    }
+
+    @Test func eachBuildDefaultsToItsOwnSocket() async {
+        let (prod, prodPaths) = await run(["list"], variant: .prod)
+        #expect(prod.exitCode == .ok)
+        #expect(prodPaths == [BelfryVariant.prod.socketPath])
+        let (beta, betaPaths) = await run(["list"], variant: .beta)
+        #expect(beta.exitCode == .ok)
+        #expect(betaPaths == [BelfryVariant.beta.socketPath])
+        #expect(betaPaths != prodPaths)
+        let (_, fromEnv) = await run(["list"], variant: .beta, env: ["BELFRY_SOCKET": "/tmp/x/b.sock"])
+        #expect(fromEnv == ["/tmp/x/b.sock"])
+        let (_, fromFlag) = await run(["list", "--socket", "/tmp/y/b.sock"], variant: .beta, env: ["BELFRY_SOCKET": "/tmp/x/b.sock"])
+        #expect(fromFlag == ["/tmp/y/b.sock"])
+        let (_, empty) = await run(["list"], variant: .beta, env: ["BELFRY_SOCKET": ""])
+        #expect(empty == [BelfryVariant.beta.socketPath])
+    }
+
+    @Test func theBetaBuildNamesItself() async throws {
+        let (capabilities, _) = await run(["capabilities"], variant: .beta)
+        #expect(capabilities.stdout.hasPrefix("belfry-beta: drive"))
+        #expect(capabilities.stdout.contains("`belfry-beta help <verb>`"))
+        #expect(capabilities.stdout.contains(BelfryVariant.beta.socketPath))
+        #expect(capabilities.stdout.contains("default belfry)"))
+        let (help, _) = await run(["help", "wait"], variant: .beta)
+        #expect(help.stdout.hasPrefix("usage: belfry-beta wait"))
+        #expect(help.stdout.contains("  belfry-beta wait t3 --exit"))
+        #expect(!help.stdout.contains("belfry wait"))
+        let (context, _) = await run(["context"], variant: .beta)
+        #expect(context.stdout.contains("the `belfry-beta` CLI"))
+        #expect(context.stdout.contains("`belfry-beta attention --level question"))
+        #expect(!context.stdout.contains("`belfry "))
+        let (json, _) = await run(["capabilities", "--json"], variant: .beta)
+        #expect(json.stdout.contains("belfry-beta list --label"))
+        let (bad, _) = await run(["nope"], variant: .beta)
+        #expect(bad.stderr == "belfry-beta: unknown verb nope; run `belfry-beta capabilities`\n")
+        let (prod, _) = await run(["help", "wait"], variant: .prod)
+        #expect(prod.stdout.hasPrefix("usage: belfry wait"))
     }
 }
 

@@ -22,8 +22,11 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 - A `belfry` executable product in this package, built on `BelfryClient`. It talks only to the
   **local tier**: the Unix socket (0700 folder, peer uid checked) of whichever app hosts the
   server, Batty's helper today. It never opens TCP and never pairs.
-- Socket: `--socket <path>`, else `BELFRY_SOCKET`. No default search: the parent that starts the
-  agent says which server it means. If neither is set, exit 2 with one line saying so.
+- Socket: `--socket <path>`, else `BELFRY_SOCKET`, else the build's own belfry-host socket
+  (`BelfryVariant.socketPath`: `belfry` prod's, `belfry-beta` beta's; issue 0028). The parent that
+  starts an agent still says which server it means by setting `BELFRY_SOCKET`.
+- The executable's name (`belfry` or `belfry-beta`) is the variant, compiled in by its entry point
+  (`BelfryCLI.main(variant:)`); help, capabilities, `context` and error lines use it.
 - Before sending anything the CLI checks that the socket's folder is the user's and writable by
   no one else, and on every connection that the server runs as the same user (its kernel peer
   credentials); otherwise it fails (exit 1) without sending a secret.
