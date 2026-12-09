@@ -35,6 +35,26 @@ struct ShellProviderTests {
         #expect(await provider.terminals().isEmpty)
     }
 
+    @Test func aLeadingTildeIsThisHostsHome() async throws {
+        #expect(ShellProvider.workingDirectory("~/Developer/x", home: "/Users/a") == "/Users/a/Developer/x")
+        #expect(ShellProvider.workingDirectory("~/Developer/x", home: "/Users/a/") == "/Users/a/Developer/x")
+        #expect(ShellProvider.workingDirectory("~", home: "/Users/a") == "/Users/a")
+        #expect(ShellProvider.workingDirectory(nil, home: "/Users/a") == "/Users/a")
+        #expect(ShellProvider.workingDirectory("", home: "/Users/a") == "/Users/a")
+        #expect(ShellProvider.workingDirectory("/tmp", home: "/Users/a") == "/tmp")
+        #expect(ShellProvider.workingDirectory("~other/x", home: "/Users/a") == "~other/x")
+
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("belfry-home-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("project"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let provider = ShellProvider(configuration: .init(shell: "/bin/sh", loginShell: false, environment: ["PATH": "/usr/bin:/bin"],
+                                                          homeDirectory: home.path, terminateGrace: .milliseconds(200)))
+        let info = try await provider.create(CreateTerminalRequest(workingDirectory: "~/project", command: "pwd -P"), for: client)
+        let attachment = try await provider.attach(info.id, role: .controller, for: client)
+        let text = try await read(attachment) { _, text in text.contains("project") }
+        #expect(text.contains(home.resolvingSymlinksInPath().appendingPathComponent("project").path))
+    }
+
     @Test func runsAProcessOnAPTY() async throws {
         let provider = makeProvider()
         let info = try await provider.create(CreateTerminalRequest(command: "cat", columns: 90, rows: 20), for: client)

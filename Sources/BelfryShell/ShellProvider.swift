@@ -129,7 +129,7 @@ public actor ShellProvider: LocalPTYProvider {
         for scope in Set(request.exportSecrets) {
             environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
         }
-        let directory = request.workingDirectory ?? configuration.homeDirectory
+        let directory = Self.workingDirectory(request.workingDirectory, home: configuration.homeDirectory)
         guard Self.isDirectory(directory) else {
             throw PTYProviderError.invalidRequest("working directory not found")
         }
@@ -208,7 +208,7 @@ public actor ShellProvider: LocalPTYProvider {
         for scope in Set(request.exportSecrets) {
             environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
         }
-        let directory = request.workingDirectory ?? configuration.homeDirectory
+        let directory = Self.workingDirectory(request.workingDirectory, home: configuration.homeDirectory)
         guard Self.isDirectory(directory) else {
             throw PTYProviderError.invalidRequest("working directory not found")
         }
@@ -655,6 +655,15 @@ public actor ShellProvider: LocalPTYProvider {
 
     private static func clamp(_ value: Int, default fallback: UInt16) -> UInt16 {
         value > 0 ? UInt16(min(value, Int(UInt16.max))) : fallback
+    }
+
+    /// The request's folder, with a leading `~` meaning this host's home: a client can't know
+    /// the remote home, so it sends `~/...`.
+    static func workingDirectory(_ requested: String?, home: String) -> String {
+        guard let requested, !requested.isEmpty, requested != "~" else { return home }
+        guard requested.hasPrefix("~/") else { return requested }
+        let base = home.hasSuffix("/") ? String(home.dropLast()) : home
+        return base + requested.dropFirst()
     }
 
     private static func isDirectory(_ path: String) -> Bool {
