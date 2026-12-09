@@ -93,6 +93,7 @@ public struct DeviceKey: @unchecked Sendable {
 /// Secure Enclave by default. The host needs a keychain access group (a signed app with the
 /// keychain-access-groups or application-identifier entitlement and a provisioning profile);
 /// for a bare helper executable use `FileDeviceKeyStore`. Never a code-signing identity.
+@available(*, deprecated, message: "Untested and needs a provisioning profile; use FileDeviceKeyStore, held only by the gateway process.")
 public struct KeychainDeviceKey: DeviceKeyStore {
     public var tag: String
     public var accessGroup: String?

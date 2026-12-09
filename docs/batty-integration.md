@@ -37,8 +37,9 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
     `.preferSecureEnclave`, a new key falls back to `.software` (logged, reason returned) if the
     Secure Enclave key can't be made or used; `.secureEnclave` throws instead. An existing file
     is never replaced: if it can't be loaded, `loadOrCreate()` throws.
-  - `KeychainDeviceKey`: data-protection Keychain, Secure Enclave by default. Needs a keychain
-    access group, so only a bundled app with a provisioning profile can use it. Untested.
+  - `KeychainDeviceKey` (deprecated 2026-12-08): data-protection Keychain, Secure Enclave by
+    default. Needs a keychain access group, so only a bundled app with a provisioning profile can
+    use it. Untested; Batty does not use it. Only the gateway holds the device key.
 - `swift test` uses in-memory keys and temporary files only; nothing needs an entitlement.
 - Server: `TLSIdentity(secIdentity: identity.secIdentity)` in `BelfryServer.Configuration`.
   Client: `BelfryClient(baseURL:serverPin:identity: identity.secIdentity)`.
@@ -443,6 +444,8 @@ revision of https://github.com/brennanMKE/Belfry.
   `BelfryClientError.unauthorized`. `BelfryStream` now opens its WebSocket asynchronously (after
   the token); its API is unchanged. Wire: `Authorization: Bearer` on every request but
   `/v1/info` when the server is bound; 401 + `WWW-Authenticate`, 503 without keys.
+- 2026-12-08: `KeychainDeviceKey` deprecated; the gateway holds the only device key, in
+  `FileDeviceKeyStore`.
 
 ## Later: multiplexed connection
 
