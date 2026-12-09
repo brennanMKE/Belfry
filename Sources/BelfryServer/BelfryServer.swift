@@ -159,7 +159,10 @@ public struct BelfryServer: Sendable {
                     return admitted != nil
                 })
         }
-        let listener = try TCPListener(configuration: .init(host: configuration.host, port: configuration.port), tls: tls)
+        // Off loopback, the TLS listener moves to loopback behind a BSD-socket relay (see TCPRelay).
+        let relayed = !TCPRelay.isLoopback(configuration.host)
+        let listener = try TCPListener(configuration: .init(host: relayed ? "127.0.0.1" : configuration.host,
+                                                            port: relayed ? 0 : configuration.port), tls: tls)
         let router = try makeRouter()
         let stream = makeStreamUpgrade()
         let gate = account.map { AccountGate(account: $0) }
@@ -168,16 +171,49 @@ public struct BelfryServer: Sendable {
             stream
             router
         }
+        let host = configuration.host
+        let port = configuration.port
+        let relayHolder = RelayHolder()
         try await withThrowingDiscardingTaskGroup { group in
             group.addTask { try await server.run() }
             group.addTask {
                 let addresses = try await server.waitUntilRunning()
-                onListening(addresses.map { "\($0)" })
+                guard relayed else {
+                    onListening(addresses.map { "\($0)" })
+                    return
+                }
+                guard let target = addresses.first else { throw TransportError.closed }
+                let relay = try TCPRelay(host: host, port: port, targetHost: target.host, targetPort: target.port)
+                guard await relayHolder.set(relay) else { return }
+                let bound = try await relay.start()
+                onListening(["\(TransportAddress(host: TCPRelay.bindHost(host), port: bound))"])
+                await relay.run()
             }
             group.addTask {
                 await shutdown()
                 server.requestShutdown()
+                await relayHolder.close()
             }
+        }
+    }
+
+    /// The relay, once made, so shutdown can close it even if it is made after shutdown began.
+    private actor RelayHolder {
+        private var relay: TCPRelay?
+        private var closed = false
+
+        func set(_ relay: TCPRelay) async -> Bool {
+            if closed {
+                await relay.close()
+                return false
+            }
+            self.relay = relay
+            return true
+        }
+
+        func close() async {
+            closed = true
+            await relay?.close()
         }
     }
 

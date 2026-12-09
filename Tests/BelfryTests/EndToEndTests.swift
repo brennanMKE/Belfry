@@ -11,6 +11,8 @@ import Testing
 /// A BelfryServer on loopback with mutual TLS and real self-signed identities.
 struct LoopbackServer {
     let port: UInt16
+    /// The address the server reported it listens on.
+    let address: String
     let serverIdentity: DeviceIdentity
     let provider: EchoProvider
     let server: BelfryServer
@@ -21,7 +23,7 @@ struct LoopbackServer {
     static func start(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
                       permissions: DevicePermissions = .standard,
                       account: AccountBinding? = nil, limits: TerminalLimits = TerminalLimits(),
-                      limiter: TerminalLimiter? = nil) async throws -> LoopbackServer {
+                      limiter: TerminalLimiter? = nil, host: String = "127.0.0.1") async throws -> LoopbackServer {
         let serverIdentity = try serverIdentity ?? DeviceIdentity.ephemeral(name: "server")
         let devices = InMemoryPairedDeviceStore(pairedClients.enumerated().map { index, client in
             PairedDevice(pin: client.pin, name: index == 0 ? "client" : "client \(index + 1)", pairedAt: Date(),
@@ -29,7 +31,7 @@ struct LoopbackServer {
         })
         let provider = EchoProvider()
         let server = BelfryServer(
-            configuration: try .init(host: "127.0.0.1", port: 0,
+            configuration: try .init(host: host, port: 0,
                                  identity: serverIdentity,
                                  info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex),
                                  limits: limits),
@@ -42,12 +44,13 @@ struct LoopbackServer {
             }
         }
         var iterator = listening.makeAsyncIterator()
-        guard let address = await iterator.next()?.first,
+        let addresses = await iterator.next()
+        guard let address = addresses?.first,
               let port = address.split(separator: ":").last.flatMap({ UInt16($0) }) else {
             task.cancel()
             throw LoopbackError.notListening
         }
-        return LoopbackServer(port: port, serverIdentity: serverIdentity, provider: provider, server: server,
+        return LoopbackServer(port: port, address: address, serverIdentity: serverIdentity, provider: provider, server: server,
                               devices: devices, stop: stop, task: task)
     }
 
@@ -55,9 +58,10 @@ struct LoopbackServer {
     static func with(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
                      permissions: DevicePermissions = .standard, account: AccountBinding? = nil,
                      limits: TerminalLimits = TerminalLimits(), limiter: TerminalLimiter? = nil,
+                     host: String = "127.0.0.1",
                      _ body: (LoopbackServer) async throws -> Void) async throws {
         let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity, permissions: permissions,
-                                     account: account, limits: limits, limiter: limiter)
+                                     account: account, limits: limits, limiter: limiter, host: host)
         do {
             try await body(server)
             try await server.shutdown()
@@ -255,6 +259,46 @@ final class FrameReader {
         await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal missing")) {
             try await client.terminate("missing")
         }
+        }
+    }
+
+    /// Off loopback the API is served through a BSD-socket relay (Network.framework listeners
+    /// don't complete handshakes over Tailscale's utun). Everything must work through it, and
+    /// shutdown must still finish with a connection open.
+    @Test(.timeLimit(.minutes(1))) func wildcardAddressServesMutualTLSThroughTheRelay() async throws {
+        let paired = try DeviceIdentity.ephemeral(name: "paired")
+        let stranger = try DeviceIdentity.ephemeral(name: "stranger")
+        let server = try await LoopbackServer.start(pairedClients: [paired], host: "0.0.0.0")
+        do {
+            #expect(server.address.hasPrefix("[::]:"))
+            let client = server.client(paired)
+            #expect(try await client.info().keyHash == server.serverIdentity.pin.hex)
+            await #expect(throws: (any Error).self) { try await server.client(stranger).info() }
+
+            let created = try await client.create(CreateTerminalRequest(command: "echo", columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480))
+            let controller = client.stream(created.id, role: .controller)
+            let frames = FrameReader(controller)
+            #expect(try await frames.next() == .replayEnd)
+            _ = try await frames.next()
+            let payload = Data((0..<200_000).map { UInt8($0 % 251) })
+            try await controller.send(.input(payload))
+            var echoed = Data()
+            while echoed.count < payload.count {
+                guard case .output(let bytes) = try await frames.next() else { continue }
+                echoed.append(bytes)
+            }
+            #expect(echoed == payload)
+            try await server.shutdown()
+        } catch {
+            try? await server.shutdown()
+            throw error
+        }
+    }
+
+    @Test func loopbackAddressIsServedDirectly() async throws {
+        let paired = try DeviceIdentity.ephemeral(name: "paired")
+        try await LoopbackServer.with(pairedClients: [paired]) { server in
+            #expect(server.address == "127.0.0.1:\(server.port)")
         }
     }
 
