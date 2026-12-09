@@ -86,12 +86,21 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "paired-devices.json")
         let store = try FilePairedDeviceStore(url: url)
-        store.save(PairedDevice(pin: me, name: "me", pairedAt: Date()))
+        try store.save(PairedDevice(pin: me, name: "me", pairedAt: Date()))
         let server = BelfryServer(configuration: .init(info: ServerInfo(name: "s", serverVersion: "test", keyHash: other.hex)),
                                   provider: EchoProvider(), devices: store)
-        #expect(server.setPermissions([.observeOthers, .observeLocal], for: me)?.permissions == [.observeOthers, .observeLocal])
-        #expect(server.setPermissions(.standard, for: other) == nil)
+        #expect(try server.setPermissions([.observeOthers, .observeLocal], for: me)?.permissions == [.observeOthers, .observeLocal])
+        #expect(try server.setPermissions(.standard, for: other) == nil)
         #expect(try FilePairedDeviceStore(url: url).device(for: me)?.permissions == [.observeOthers, .observeLocal])
+    }
+
+    @Test func aStoreThatCantSaveFailsSetPermissionsAndUnpair() throws {
+        let store = UnwritablePairedDeviceStore([PairedDevice(pin: me, name: "me", pairedAt: Date())])
+        let server = BelfryServer(configuration: .init(info: ServerInfo(name: "s", serverVersion: "test", keyHash: other.hex)),
+                                  provider: EchoProvider(), devices: store)
+        #expect(throws: UnwritablePairedDeviceStore.WriteFailed.self) { try server.setPermissions([.observeOthers], for: me) }
+        #expect(throws: UnwritablePairedDeviceStore.WriteFailed.self) { try server.unpair(me) }
+        #expect(store.device(for: me)?.permissions == .standard)
     }
 }
 
@@ -140,7 +149,7 @@ extension Caller.Action {
                 try await airClient.terminate(local.id)
             }
             try await expectRefused(airClient.stream(local.id, role: .observer), "no terminal \(local.id)")
-            server.server.setPermissions([.controlOwn, .observeOthers, .observeLocal], for: air.pin)
+            try server.server.setPermissions([.controlOwn, .observeOthers, .observeLocal], for: air.pin)
             #expect(try await airClient.terminals().map(\.id).sorted() == [created.id, local.id].sorted())
             let localObserver = FrameReader(airClient.stream(local.id, role: .observer))
             #expect(try await localObserver.next() == .replayEnd)
@@ -148,7 +157,7 @@ extension Caller.Action {
                                     "not permitted: terminals opened on this Mac can only be observed")
 
             // An observe-only device can't create.
-            server.server.setPermissions([.observeOthers], for: air.pin)
+            try server.server.setPermissions([.observeOthers], for: air.pin)
             await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: this device may not create terminals")) {
                 _ = try await airClient.create(CreateTerminalRequest())
             }
@@ -199,9 +208,9 @@ extension Caller.Action {
             #expect(server.server.liveStreams.count == 2)
 
             // Adding a permission keeps streams; taking one away drops only that device's.
-            server.server.setPermissions([.controlOwn, .observeOthers, .mcp], for: air.pin)
+            try server.server.setPermissions([.controlOwn, .observeOthers, .mcp], for: air.pin)
             #expect(server.server.liveStreams.count == 2)
-            server.server.setPermissions([.controlOwn], for: air.pin)
+            try server.server.setPermissions([.controlOwn], for: air.pin)
             await #expect(throws: (any Error).self) {
                 while true { _ = try await watching.next() }
             }

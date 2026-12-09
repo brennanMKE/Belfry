@@ -158,7 +158,7 @@ final class FrameReader {
             _ = try await airFrames.next()
             #expect(server.server.liveStreams.count == 2)
 
-            #expect(server.server.unpair(air.pin) == 1)
+            #expect(try server.server.unpair(air.pin) == 1)
             await #expect(throws: (any Error).self) {
                 while true { _ = try await airFrames.next() }
             }

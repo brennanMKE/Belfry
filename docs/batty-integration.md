@@ -68,11 +68,21 @@ Built and tested (issues 0008, 0007), including pairing a new device over mutual
   this Mac paired with. Pairing with a server never lets that server in.
   `FilePairedDeviceStore(url:)` persists either as JSON (0600 file in a 0700 folder, for example
   `~/Library/Application Support/<bundle id>/Belfry/paired-devices.json` and
-  `.../paired-servers.json`); it throws on an unreadable file rather than starting empty.
-- Unpair: `BelfryServer.unpair(pin)` removes the device and drops its open streams (close code
+  `.../paired-servers.json`). `init(url:)` starts empty only when the file is absent (ENOENT) and
+  throws `.unreadable` for any file it can't read or decode (no permission, a folder in its
+  place, bad JSON), rather than starting empty. `save` and `remove` are `throws` on the
+  `PairedDeviceStore` protocol: a failed write throws `.unwritable` and leaves the store as it
+  was. A custom store must do the same.
+- A save failure when pairing completes fails that pairing with `PairingError.storeFailed`:
+  `confirm(id)` or the client's confirm (whichever comes last) throws it, the waiting side gets
+  it too, `events()` sends `failed(id, .storeFailed)`, the window stays open, and the client's
+  `pairing.confirm()` throws `BelfryClientError.http(500, "the server couldn't save the
+  pairing")`.
+- Unpair: `try BelfryServer.unpair(pin)` removes the device and drops its open streams (close code
   1008, "device unpaired"); its next handshake fails, and requests on a connection it already
   has open are refused (`409 not permitted: this device is not paired`), since every request is
-  checked against the store. Client-side unpair is removing the server from the client's store.
+  checked against the store. If the store can't be written it throws and drops nothing.
+  Client-side unpair is removing the server from the client's store.
 - Wire (all JSON, `Data` as base64): `POST /v1/pairing` `PairingStartRequest { deviceName,
   publicKey (X9.63), nonceCommitment (SHA-256 of the nonce) }` → `201 PairingStartResponse {
   pairingID, serverName, serverKeyHash, serverNonce, expiresAt }`; `POST /v1/pairing/{id}/reveal`
@@ -109,8 +119,9 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   leak) and is left out of `GET /v1/terminals`; one it may see but not act on is `409 not
   permitted: <why>`. On `/v1/stream` the server sends one `error(<same message>)` frame, then
   closes with 1008. Never 403.
-- Server's user: `BelfryServer.setPermissions(_:for:)` saves the change and returns the updated
-  `PairedDevice` (nil if not paired). Taking a permission away drops that device's open streams
+- Server's user: `try BelfryServer.setPermissions(_:for:)` saves the change and returns the
+  updated `PairedDevice` (nil if not paired); it throws the store's error, changing nothing, when
+  the store can't be written. Taking a permission away drops that device's open streams
   (1008, "device permissions changed"); they are checked again when it reconnects. REST requests
   read the store every time. List devices with `devices.all()`. Writing the store directly also
   works but leaves open streams alone.
@@ -140,8 +151,11 @@ configured). The browser UI (BelfryWeb) is unchanged. A server without it behave
   `keyRefreshInterval` (1 h), `algorithms` (ES256, RS256).
 - **Owner:** the owner signs in on the server Mac (natively, in Batty) and BattyGateway calls
   `try await server.bindOwner(token:)` with that token: it must verify and be a recent sign-in;
-  its issuer and subject become the owner, saved in the `AccountStore`. `unbindOwner()` forgets it.
-  Either drops all open streams. With binding configured and no owner, every request but
+  its issuer and subject become the owner, saved in the `AccountStore`. `try unbindOwner()`
+  forgets it. Either drops all open streams. Both throw `AccountError.storeFailed`, changing
+  nothing, when the store can't be written. `FileAccountStore(url:)` reads like
+  `FilePairedDeviceStore` (empty only on ENOENT, otherwise throws), and `AccountStore.update` is
+  `throws`. With binding configured and no owner, every request but
   `GET /v1/info` is refused (`409 not permitted: the server's owner hasn't signed in on it`).
 - **Every request but `GET /v1/info`** (terminal routes, `/v1/device`, `/v1/stream`, and every
   `/v1/pairing` route) needs `Authorization: Bearer <token>`: signed by a key in the issuer's
@@ -519,6 +533,17 @@ revision of https://github.com/brennanMKE/Belfry.
   `restoreComplete(claimed:by:)`; `LocalRestoreCompleteResponse`, `LocalMetadataRequest.maxBytes`,
   `BelfryEnvironment.socket` (BelfryProtocol); `ShellProvider` adopts `LocalPTYProvider`;
   `UnixSocketLocalTierClient` is real. TLS wire unchanged.
+- 2026-12-08: store failures reach the caller (issue 0018). `FilePairedDeviceStore(url:)` and
+  `FileAccountStore(url:)` start empty only on ENOENT and throw for any file they can't read
+  (mode 000, a folder in its place) or decode. `PairedDeviceStore.save`/`remove` and
+  `AccountStore.update` are now `throws`; a failed write throws (`FilePairedDeviceStore.Error`/
+  `FileAccountStore.Error` `.unwritable`) and leaves memory and file unchanged.
+  `BelfryServer.setPermissions(_:for:)`, `unpair(_:)` are `throws`; `BelfryServer.unbindOwner()`
+  and `AccountBinding.unbindOwner()` are `throws(AccountError)`; new
+  `AccountError.storeFailed(String)` (500) and `PairingError.storeFailed(String)` (pairing fails,
+  client gets `500 the server couldn't save the pairing`). **Batty changes:** add `try` at those
+  call sites; a custom `PairedDeviceStore`/`AccountStore` marks `save`/`remove`/`update`
+  `throws`; handle `PairingError.storeFailed` in the pairing UI.
 
 ## Later: multiplexed connection
 

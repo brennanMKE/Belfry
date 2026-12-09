@@ -52,11 +52,13 @@ public struct PairedDevice: Codable, Sendable, Hashable, Identifiable {
 }
 
 /// Where paired devices are kept. The TLS verify callback is synchronous, so lookups are too.
+/// `save` and `remove` throw when the change can't be persisted, and then leave the store as it
+/// was.
 public protocol PairedDeviceStore: Sendable {
     func device(for pin: KeyPin) -> PairedDevice?
     func all() -> [PairedDevice]
-    func save(_ device: PairedDevice)
-    func remove(_ pin: KeyPin)
+    func save(_ device: PairedDevice) throws
+    func remove(_ pin: KeyPin) throws
 }
 
 public final class InMemoryPairedDeviceStore: PairedDeviceStore, @unchecked Sendable {
@@ -80,17 +82,24 @@ public final class InMemoryPairedDeviceStore: PairedDeviceStore, @unchecked Send
 public final class FilePairedDeviceStore: PairedDeviceStore, @unchecked Sendable {
     public enum Error: Swift.Error, Equatable {
         case unreadable(String)
+        case unwritable(String)
     }
 
     public let url: URL
     private let lock = NSLock()
     private var devices: [KeyPin: PairedDevice]
 
-    /// Loads `url`, or starts empty when it doesn't exist. Throws when it exists and can't be
-    /// read, rather than starting empty and forgetting every pairing on the next save.
+    /// Loads `url`, or starts empty when it doesn't exist (ENOENT). Throws for any file it can't
+    /// read or decode, rather than starting empty and forgetting every pairing on the next save.
     public init(url: URL) throws(Error) {
         self.url = url
-        guard let data = FileManager.default.contents(atPath: url.path) else {
+        let contents: Data?
+        do {
+            contents = try PrivateFile.read(url)
+        } catch {
+            throw .unreadable("\(error)")
+        }
+        guard let data = contents else {
             devices = [:]
             return
         }
@@ -105,34 +114,53 @@ public final class FilePairedDeviceStore: PairedDeviceStore, @unchecked Sendable
     public func device(for pin: KeyPin) -> PairedDevice? { lock.withLock { devices[pin] } }
     public func all() -> [PairedDevice] { lock.withLock { Array(devices.values) } }
 
-    public func save(_ device: PairedDevice) {
-        lock.withLock {
-            devices[device.pin] = device
-            write()
-        }
+    public func save(_ device: PairedDevice) throws(Error) {
+        lock.lock()
+        defer { lock.unlock() }
+        var changed = devices
+        changed[device.pin] = device
+        try write(changed)
+        devices = changed
     }
 
-    public func remove(_ pin: KeyPin) {
-        lock.withLock {
-            guard devices.removeValue(forKey: pin) != nil else { return }
-            write()
-        }
+    public func remove(_ pin: KeyPin) throws(Error) {
+        lock.lock()
+        defer { lock.unlock() }
+        var changed = devices
+        guard changed.removeValue(forKey: pin) != nil else { return }
+        try write(changed)
+        devices = changed
     }
 
     private static let logger = Logger(subsystem: "Belfry", category: "PairedDevices")
 
-    private func write() {
+    private func write(_ devices: [KeyPin: PairedDevice]) throws(Error) {
         let list = devices.values.sorted { $0.pairedAt < $1.pairedAt }
         do {
             try PrivateFile.write(try JSONEncoder.pairedDevices.encode(list), to: url)
         } catch {
             Self.logger.error("Couldn't save paired devices: \(String(describing: error), privacy: .public)")
+            throw .unwritable("\(error)")
         }
     }
 }
 
-/// Writes files only the user can read: 0600 in a 0700 folder, replaced atomically.
+/// Files only the user can read: 0600 in a 0700 folder, replaced atomically.
 enum PrivateFile {
+    /// The file's bytes, or nil only when there is no file (ENOENT). Any other failure (no
+    /// permission, a folder in its place) throws, so an existing file is never taken for a
+    /// missing one.
+    static func read(_ url: URL) throws -> Data? {
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
+        if descriptor < 0 {
+            let code = errno
+            if code == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        return try handle.readToEnd() ?? Data()
+    }
+
     static func write(_ data: Data, to url: URL) throws {
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,

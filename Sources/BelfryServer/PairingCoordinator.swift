@@ -22,6 +22,8 @@ public enum PairingError: Error, Sendable, Equatable {
     case rejected
     case cancelled
     case expired
+    /// The server couldn't save the device to its `PairedDeviceStore`; the pairing failed.
+    case storeFailed(String)
 }
 
 /// The server side of pairing. The server's user opens a window (`open`); while it is open a
@@ -166,7 +168,7 @@ public actor PairingCoordinator {
         guard var entry = pending[id], entry.code != nil else { throw .unknownPairing }
         entry.serverConfirmed = true
         pending[id] = entry
-        return completeIfConfirmed(id)
+        return try completeIfConfirmed(id)
     }
 
     public func reject(_ id: String) {
@@ -249,7 +251,7 @@ public actor PairingCoordinator {
         guard var entry = pending[id], entry.code != nil else { throw .unknownPairing }
         entry.clientConfirmed = true
         pending[id] = entry
-        if let device = completeIfConfirmed(id) {
+        if let device = try completeIfConfirmed(id) {
             return PairingResult(serverName: serverName, serverKeyHash: serverPin.hex, pairedAt: device.pairedAt)
         }
         emit(.clientConfirmed(id: id))
@@ -270,16 +272,24 @@ public actor PairingCoordinator {
         guard isOpen else { throw .notOpen }
     }
 
-    private func completeIfConfirmed(_ id: String) -> PairedDevice? {
+    /// Saves the device once both users have confirmed. If the store can't save it, the pairing
+    /// fails with `.storeFailed` (both sides are told) and the window stays open for another try.
+    private func completeIfConfirmed(_ id: String) throws(PairingError) -> PairedDevice? {
         guard let entry = pending[id], entry.serverConfirmed, entry.clientConfirmed else { return nil }
-        pending[id] = nil
         let pairedAt = now()
         var device = PairedDevice(pin: entry.pin, name: entry.deviceName, pairedAt: pairedAt)
         if let existing = devices.device(for: entry.pin) {
             device.permissions = existing.permissions
             device.lastConnectedAt = existing.lastConnectedAt
         }
-        devices.save(device)
+        do {
+            try devices.save(device)
+        } catch {
+            let failure = PairingError.storeFailed("\(error)")
+            fail(id, failure)
+            throw failure
+        }
+        pending[id] = nil
         Self.logger.info("Paired \(entry.deviceName, privacy: .public) (\(entry.pin.hex.prefix(16), privacy: .public))")
         let result = PairingResult(serverName: serverName, serverKeyHash: serverPin.hex, pairedAt: pairedAt)
         for waiter in entry.waiters { waiter.resume(returning: .success(result)) }

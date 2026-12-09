@@ -27,9 +27,10 @@ public struct AccountRecord: Codable, Sendable, Equatable {
     }
 }
 
+/// `update` throws when the change can't be persisted, and then leaves the record as it was.
 public protocol AccountStore: Sendable {
     func load() -> AccountRecord
-    func update(_ change: (inout AccountRecord) -> Void)
+    func update(_ change: (inout AccountRecord) -> Void) throws
 }
 
 public final class InMemoryAccountStore: AccountStore, @unchecked Sendable {
@@ -49,17 +50,24 @@ public final class InMemoryAccountStore: AccountStore, @unchecked Sendable {
 public final class FileAccountStore: AccountStore, @unchecked Sendable {
     public enum Error: Swift.Error, Equatable {
         case unreadable(String)
+        case unwritable(String)
     }
 
     public let url: URL
     private let lock = NSLock()
     private var record: AccountRecord
 
-    /// Loads `url`, or starts empty when it doesn't exist. Throws when it exists and can't be
-    /// read, rather than forgetting the owner on the next save.
+    /// Loads `url`, or starts empty when it doesn't exist (ENOENT). Throws for any file it can't
+    /// read or decode, rather than forgetting the owner on the next save.
     public init(url: URL) throws(Error) {
         self.url = url
-        guard let data = FileManager.default.contents(atPath: url.path) else {
+        let contents: Data?
+        do {
+            contents = try PrivateFile.read(url)
+        } catch {
+            throw .unreadable("\(error)")
+        }
+        guard let data = contents else {
             record = AccountRecord()
             return
         }
@@ -72,19 +80,21 @@ public final class FileAccountStore: AccountStore, @unchecked Sendable {
 
     public func load() -> AccountRecord { lock.withLock { record } }
 
-    public func update(_ change: (inout AccountRecord) -> Void) {
-        lock.withLock {
-            let before = record
-            change(&record)
-            guard record != before else { return }
-            do {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-                try PrivateFile.write(try encoder.encode(record), to: url)
-            } catch {
-                Self.logger.error("Couldn't save the account record: \(String(describing: error), privacy: .public)")
-            }
+    public func update(_ change: (inout AccountRecord) -> Void) throws(Error) {
+        lock.lock()
+        defer { lock.unlock() }
+        var changed = record
+        change(&changed)
+        guard changed != record else { return }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+            try PrivateFile.write(try encoder.encode(changed), to: url)
+        } catch {
+            Self.logger.error("Couldn't save the account record: \(String(describing: error), privacy: .public)")
+            throw .unwritable("\(error)")
         }
+        record = changed
     }
 
     private static let logger = Logger(subsystem: "Belfry", category: "AccountStore")

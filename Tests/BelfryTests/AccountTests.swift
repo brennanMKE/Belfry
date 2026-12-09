@@ -126,8 +126,8 @@ final class FakeIssuer: Sendable {
     }
 
     /// A binding with the owner already recorded.
-    func boundBinding(store: any AccountStore = InMemoryAccountStore()) -> AccountBinding {
-        store.update { $0.owner = AccountOwner(issuer: Self.issuer, subject: Self.owner) }
+    func boundBinding(store: any AccountStore = InMemoryAccountStore()) throws -> AccountBinding {
+        try store.update { $0.owner = AccountOwner(issuer: Self.issuer, subject: Self.owner) }
         return binding(store: store)
     }
 }
@@ -252,13 +252,13 @@ extension String {
         #expect(store.load().owner == owner)
         #expect(store.load().jwks != nil)
         #expect(await outcome { try await binding.verify(issuer.token(), need: .recentSignIn) } == nil)
-        binding.unbindOwner()
+        try binding.unbindOwner()
         #expect(await outcome { try await binding.verify(issuer.token(), need: .signedIn) } == .noOwner)
     }
 
     @Test func checksIssuerAudienceSubjectAndAlgorithm() async throws {
         let issuer = FakeIssuer(clock: clock)
-        let binding = issuer.boundBinding()
+        let binding = try issuer.boundBinding()
         func check(_ token: String) async -> AccountError? {
             await outcome { try await binding.verify(token, need: .signedIn) }
         }
@@ -282,7 +282,7 @@ extension String {
 
     @Test func expiryAndNotBeforeAllowTheClockSkew() async throws {
         let issuer = FakeIssuer(clock: clock)
-        let binding = issuer.boundBinding()
+        let binding = try issuer.boundBinding()
         let token = issuer.token()
         clock.advance(300 + 59)
         #expect(await outcome { try await binding.verify(token, need: .signedIn) } == nil)
@@ -296,7 +296,7 @@ extension String {
 
     @Test func stepUpNeedsARecentSignIn() async throws {
         let issuer = FakeIssuer(clock: clock)
-        let binding = issuer.boundBinding()
+        let binding = try issuer.boundBinding()
         let now = clock.now.timeIntervalSince1970
         let twelveMinutes = issuer.token { $0["auth_time"] = now - 720 }
         #expect(await outcome { try await binding.verify(twelveMinutes, need: .signedIn) } == nil)
@@ -309,7 +309,7 @@ extension String {
 
     @Test func rotatedKeysAreRefetchedAtMostOncePerInterval() async throws {
         let issuer = FakeIssuer(clock: clock)
-        let binding = issuer.boundBinding()
+        let binding = try issuer.boundBinding()
         #expect(await outcome { try await binding.verify(issuer.token(), need: .signedIn) } == nil)
         #expect(issuer.fetchCount == 1)
         #expect(await outcome { try await binding.verify(issuer.token(), need: .signedIn) } == nil)
@@ -333,7 +333,7 @@ extension String {
     @Test func offlineTheCachedKeysWorkUntilTheTokenExpires() async throws {
         let issuer = FakeIssuer(clock: clock)
         let store = InMemoryAccountStore()
-        let binding = issuer.boundBinding(store: store)
+        let binding = try issuer.boundBinding(store: store)
         let token = issuer.token()
         #expect(await outcome { try await binding.verify(token, need: .signedIn) } == nil)
         issuer.setReachable(false)
@@ -349,7 +349,7 @@ extension String {
         #expect(await outcome { try await restarted.verify(issuer.token(), need: .signedIn) } == nil)
 
         // Never having fetched the keys, nothing verifies.
-        let fresh = issuer.boundBinding()
+        let fresh = try issuer.boundBinding()
         #expect(await outcome { try await fresh.verify(issuer.token(), need: .signedIn) } == .issuerUnreachable)
     }
 
@@ -359,12 +359,46 @@ extension String {
         let url = folder.appending(path: "account.json")
         let store = try FileAccountStore(url: url)
         #expect(store.load() == AccountRecord())
-        store.update { $0 = AccountRecord(owner: AccountOwner(issuer: "https://i", subject: "s"), jwks: Data("{}".utf8)) }
+        try store.update { $0 = AccountRecord(owner: AccountOwner(issuer: "https://i", subject: "s"), jwks: Data("{}".utf8)) }
         #expect(try FileAccountStore(url: url).load() == store.load())
         let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
         try Data("nope".utf8).write(to: url)
         #expect(throws: FileAccountStore.Error.self) { try FileAccountStore(url: url) }
+    }
+
+    @Test func fileStoreRefusesAFileItCantReadAndNeverReplacesIt() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "belfry-account-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "account.json")
+        try FileAccountStore(url: url).update { $0.owner = AccountOwner(issuer: "https://i", subject: "s") }
+        let before = try Data(contentsOf: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+        #expect(throws: FileAccountStore.Error.self) { try FileAccountStore(url: url) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        #expect(try Data(contentsOf: url) == before)
+
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        #expect(throws: FileAccountStore.Error.self) { try FileAccountStore(url: url) }
+    }
+
+    @Test func aFailedAccountWriteThrowsAndChangesNothing() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "belfry-account-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "account.json")
+        let store = try FileAccountStore(url: url)
+        let owner = AccountOwner(issuer: FakeIssuer.issuer, subject: FakeIssuer.owner)
+        try store.update { $0.owner = owner }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+
+        #expect(throws: FileAccountStore.Error.self) { try store.update { $0.owner = nil } }
+        #expect(store.load().owner == owner)
+        let binding = FakeIssuer(clock: clock).binding(store: store)
+        #expect(throws: AccountError.self) { try binding.unbindOwner() }
+        #expect(binding.owner == owner)
     }
 
     @Test func eachRouteNeedsTheRightSignIn() {
@@ -452,7 +486,7 @@ final class TokenSource: Sendable {
                 _ = try await server.client(try .ephemeral(name: "stranger"), token: tokens.provider).terminals()
             }
 
-            server.server.unbindOwner()
+            try server.server.unbindOwner()
             await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: the server's owner hasn't signed in on it")) {
                 _ = try await client.terminals()
             }

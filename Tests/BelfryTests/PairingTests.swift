@@ -115,6 +115,41 @@ func nextEvent(_ iterator: inout AsyncStream<PairingCoordinator.Event>.AsyncIter
         #expect(devices.all().isEmpty)
     }
 
+    @Test func aStoreThatCantSaveFailsThePairingForBothSides() async throws {
+        let devices = UnwritablePairedDeviceStore()
+        let coordinator = PairingCoordinator(serverName: "mini", serverPin: server.pin, devices: devices,
+                                             now: { [clock] in clock.now }, schedulesExpiry: false)
+        var events = await coordinator.events().makeAsyncIterator()
+        await coordinator.open()
+        let client = ClientSide(identity: try .ephemeral(name: "book"))
+        let started = try await coordinator.start(client.start, connectionPin: nil)
+        try await coordinator.reveal(started.pairingID, client.reveal(started))
+        let waiting = Task { try await coordinator.clientConfirm(started.pairingID) }
+        _ = await nextEvent(&events) { $0 == .clientConfirmed(id: started.pairingID) }
+
+        let failure = PairingError.storeFailed("\(UnwritablePairedDeviceStore.WriteFailed())")
+        await #expect(throws: failure) { try await coordinator.confirm(started.pairingID) }
+        await #expect(throws: failure) { try await waiting.value }
+        #expect(await events.next() == .failed(id: started.pairingID, failure))
+        #expect(devices.all().isEmpty)
+        #expect(await coordinator.requests.isEmpty)
+        #expect(await coordinator.isOpen)
+        await #expect(throws: failure) { try await coordinator.clientConfirm(started.pairingID) }
+    }
+
+    @Test func aStoreThatCantSaveFailsTheLastConfirmation() async throws {
+        let devices = UnwritablePairedDeviceStore()
+        let coordinator = PairingCoordinator(serverName: "mini", serverPin: server.pin, devices: devices,
+                                             now: { [clock] in clock.now }, schedulesExpiry: false)
+        await coordinator.open()
+        let client = ClientSide(identity: try .ephemeral(name: "book"))
+        let started = try await coordinator.start(client.start, connectionPin: nil)
+        try await coordinator.reveal(started.pairingID, client.reveal(started))
+        #expect(try await coordinator.confirm(started.pairingID) == nil)
+        await #expect(throws: PairingError.self) { try await coordinator.clientConfirm(started.pairingID) }
+        #expect(devices.all().isEmpty)
+    }
+
     @Test func clientWaitsForTheServersUserAndIsPairedOnConfirm() async throws {
         var events = await coordinator.events().makeAsyncIterator()
         await coordinator.open()
@@ -218,8 +253,8 @@ func nextEvent(_ iterator: inout AsyncStream<PairingCoordinator.Event>.AsyncIter
         let pin = KeyPin(publicKeyBytes: Data("a".utf8))
         let device = PairedDevice(pin: pin, name: "MacBook", pairedAt: Date(timeIntervalSinceReferenceDate: 800_000_000),
                                   permissions: [.controlOwn])
-        store.save(device)
-        store.save(PairedDevice(pin: KeyPin(publicKeyBytes: Data("b".utf8)), name: "iMac", pairedAt: Date()))
+        try store.save(device)
+        try store.save(PairedDevice(pin: KeyPin(publicKeyBytes: Data("b".utf8)), name: "iMac", pairedAt: Date()))
 
         let reloaded = try FilePairedDeviceStore(url: url)
         #expect(reloaded.device(for: pin) == device)
@@ -229,7 +264,7 @@ func nextEvent(_ iterator: inout AsyncStream<PairingCoordinator.Event>.AsyncIter
         let folder = try FileManager.default.attributesOfItem(atPath: url.deletingLastPathComponent().path)
         #expect((folder[.posixPermissions] as? Int) == 0o700)
 
-        reloaded.remove(pin)
+        try reloaded.remove(pin)
         #expect(try FilePairedDeviceStore(url: url).device(for: pin) == nil)
     }
 
@@ -239,7 +274,68 @@ func nextEvent(_ iterator: inout AsyncStream<PairingCoordinator.Event>.AsyncIter
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("not json".utf8).write(to: url)
         #expect(throws: FilePairedDeviceStore.Error.self) { try FilePairedDeviceStore(url: url) }
+        #expect(try Data(contentsOf: url) == Data("not json".utf8))
     }
+
+    @Test func aFileWithoutReadPermissionThrowsAndIsNeverReplaced() throws {
+        let url = temporaryURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let pin = KeyPin(publicKeyBytes: Data("a".utf8))
+        try FilePairedDeviceStore(url: url).save(PairedDevice(pin: pin, name: "MacBook", pairedAt: Date()))
+        let before = try Data(contentsOf: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+
+        #expect(throws: FilePairedDeviceStore.Error.self) { try FilePairedDeviceStore(url: url) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        #expect(try Data(contentsOf: url) == before)
+        #expect(try FilePairedDeviceStore(url: url).device(for: pin)?.name == "MacBook")
+    }
+
+    @Test func aFolderInPlaceOfTheFileThrows() throws {
+        let url = temporaryURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        #expect(throws: FilePairedDeviceStore.Error.self) { try FilePairedDeviceStore(url: url) }
+    }
+
+    @Test func aFailedWriteThrowsAndLeavesTheStoreUnchanged() throws {
+        let url = temporaryURL()
+        let folder = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try FilePairedDeviceStore(url: url)
+        let kept = PairedDevice(pin: KeyPin(publicKeyBytes: Data("a".utf8)), name: "MacBook",
+                                pairedAt: Date(timeIntervalSinceReferenceDate: 800_000_000))
+        try store.save(kept)
+        let before = try Data(contentsOf: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+
+        let added = PairedDevice(pin: KeyPin(publicKeyBytes: Data("b".utf8)), name: "iMac", pairedAt: Date())
+        #expect(throws: FilePairedDeviceStore.Error.self) { try store.save(added) }
+        var renamed = kept
+        renamed.name = "Renamed"
+        #expect(throws: FilePairedDeviceStore.Error.self) { try store.save(renamed) }
+        #expect(throws: FilePairedDeviceStore.Error.self) { try store.remove(kept.pin) }
+        #expect(store.all() == [kept])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        #expect(try Data(contentsOf: url) == before)
+        #expect(try FilePairedDeviceStore(url: url).all() == [kept])
+    }
+}
+
+/// A store whose writes always fail, as when the disk is full or the folder read-only.
+final class UnwritablePairedDeviceStore: PairedDeviceStore, @unchecked Sendable {
+    struct WriteFailed: Error {}
+    let base: InMemoryPairedDeviceStore
+
+    init(_ devices: [PairedDevice] = []) { base = InMemoryPairedDeviceStore(devices) }
+
+    func device(for pin: KeyPin) -> PairedDevice? { base.device(for: pin) }
+    func all() -> [PairedDevice] { base.all() }
+    func save(_ device: PairedDevice) throws { throw WriteFailed() }
+    func remove(_ pin: KeyPin) throws { throw WriteFailed() }
 }
 
 /// A BelfryServer on loopback, cleartext or TLS, with a pairing coordinator.
@@ -353,6 +449,37 @@ struct PairingServer {
             await #expect(throws: BelfryClientError.http(status: 409, message: "pairing was rejected on the server")) {
                 try await pairing.confirm()
             }
+            #expect(devices.all().isEmpty)
+            try await running.shutdown()
+        } catch {
+            try? await running.shutdown()
+            throw error
+        }
+    }
+
+    @Test func aServerThatCantSaveThePairingFailsTheClientsConfirm() async throws {
+        let serverIdentity = try DeviceIdentity.ephemeral(name: "mini")
+        let clientIdentity = try DeviceIdentity.ephemeral(name: "book")
+        let devices = UnwritablePairedDeviceStore()
+        let coordinator = PairingCoordinator(serverName: "mini", serverPin: serverIdentity.pin, devices: devices)
+        let events = await coordinator.events()
+        await coordinator.open()
+        let running = try await PairingServer.start(
+            try makeServer(identity: serverIdentity, devices: devices, tls: false, pairing: coordinator))
+        do {
+            // Whichever confirmation comes last hits the failing store; the client is told either way.
+            let serverSide = Task {
+                var iterator = events.makeAsyncIterator()
+                guard case .request(let request) = await nextEvent(&iterator, where: {
+                    if case .request = $0 { return true } else { return false }
+                }) else { return }
+                _ = try? await coordinator.confirm(request.id)
+            }
+            let pairing = try await BelfryPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook")
+            await #expect(throws: BelfryClientError.http(status: 500, message: "the server couldn't save the pairing")) {
+                try await pairing.confirm()
+            }
+            await serverSide.value
             #expect(devices.all().isEmpty)
             try await running.shutdown()
         } catch {
@@ -498,7 +625,7 @@ struct PairingServer {
             _ = try await frames.next()
             #expect(server.liveStreams.count == 1)
 
-            #expect(server.unpair(clientIdentity.pin) == 1)
+            #expect(try server.unpair(clientIdentity.pin) == 1)
             #expect(devices.device(for: clientIdentity.pin) == nil)
             await #expect(throws: (any Error).self) {
                 while true { _ = try await frames.next() }

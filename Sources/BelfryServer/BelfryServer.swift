@@ -80,32 +80,34 @@ public struct BelfryServer: Sendable {
     }
 
     /// Forgets the owner: until one is bound again every request but `GET /v1/info` is refused,
-    /// and open streams are dropped.
-    public func unbindOwner() {
-        account?.unbindOwner()
+    /// and open streams are dropped. Throws `.storeFailed`, and changes nothing, when the store
+    /// can't be written.
+    public func unbindOwner() throws(AccountError) {
+        try account?.unbindOwner()
         liveStreams.dropAll(reason: "account owner removed")
     }
 
     /// Changes a paired device's permissions and saves them. When a permission is taken away,
     /// the device's open streams are dropped (close code 1008) and checked again when it
     /// reconnects; REST requests are checked against the store every time. Returns the updated
-    /// device, or nil when `pin` isn't paired.
+    /// device, or nil when `pin` isn't paired. Throws the store's error, and changes nothing,
+    /// when the store can't be written.
     @discardableResult
-    public func setPermissions(_ permissions: DevicePermissions, for pin: KeyPin) -> PairedDevice? {
+    public func setPermissions(_ permissions: DevicePermissions, for pin: KeyPin) throws -> PairedDevice? {
         guard var device = devices.device(for: pin) else { return nil }
         let removed = !device.permissions.subtracting(permissions).isEmpty
         device.permissions = permissions
-        devices.save(device)
+        try devices.save(device)
         if removed { liveStreams.drop(pin, reason: "device permissions changed") }
         return device
     }
 
     /// Removes a paired device and drops its open terminal streams; its next handshake fails,
     /// and its requests on a connection already open are refused. Returns how many streams were
-    /// dropped.
+    /// dropped. Throws the store's error, and drops nothing, when the store can't be written.
     @discardableResult
-    public func unpair(_ pin: KeyPin) -> Int {
-        devices.remove(pin)
+    public func unpair(_ pin: KeyPin) throws -> Int {
+        try devices.remove(pin)
         return liveStreams.drop(pin, reason: "device unpaired")
     }
 
@@ -502,6 +504,7 @@ public struct BelfryServer: Sendable {
         case .rejected: (409, "pairing was rejected on the server")
         case .cancelled: (409, "pairing was cancelled")
         case .expired: (409, "the pairing window closed")
+        case .storeFailed: (500, "the server couldn't save the pairing")
         }
         return try json(ErrorBody(error: message), status: HTTPStatus(code: status))
     }

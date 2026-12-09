@@ -26,6 +26,8 @@ public enum AccountError: Error, Sendable, Equatable {
     case noOwner
     /// The action needs a sign-in at most `maxAge` seconds old.
     case signInTooOld(maxAge: Int)
+    /// The owner couldn't be saved (or removed) in the `AccountStore`; nothing changed.
+    case storeFailed(String)
 }
 
 /// The OpenID Connect issuer a server trusts for its owner's tokens. Belfry is provider-neutral:
@@ -95,7 +97,13 @@ public final class AccountBinding: Sendable {
         self.keys = JWKSCache(fetch: fetch ?? OIDCDiscovery.fetcher(issuer: configuration.issuer, jwksURL: configuration.jwksURL),
                               now: now, minimumRefetchInterval: configuration.minimumRefetchInterval,
                               refreshInterval: configuration.keyRefreshInterval, cached: cached,
-                              onFetch: { data in store.update { $0.jwks = data } })
+                              onFetch: { data in
+                                  do {
+                                      try store.update { $0.jwks = data }
+                                  } catch {
+                                      Self.logger.error("Couldn't cache the issuer's keys: \(String(describing: error), privacy: .public)")
+                                  }
+                              })
     }
 
     public var owner: AccountOwner? {
@@ -111,13 +119,21 @@ public final class AccountBinding: Sendable {
         try checkRecent(verified)
         guard let subject = verified.subject, !subject.isEmpty else { throw .malformedToken }
         let owner = AccountOwner(issuer: configuration.issuer, subject: subject)
-        store.update { $0.owner = owner }
+        try save { $0.owner = owner }
         Self.logger.info("Account owner bound")
         return owner
     }
 
-    public func unbindOwner() {
-        store.update { $0.owner = nil }
+    public func unbindOwner() throws(AccountError) {
+        try save { $0.owner = nil }
+    }
+
+    private func save(_ change: (inout AccountRecord) -> Void) throws(AccountError) {
+        do {
+            try store.update(change)
+        } catch {
+            throw .storeFailed("\(error)")
+        }
     }
 
     /// Checks a bearer token against the owner. Returns its claims.
@@ -182,6 +198,7 @@ extension AccountError {
         case .notOwner: "the token is not the server owner's"
         case .noOwner: "not permitted: the server's owner hasn't signed in on it"
         case .signInTooOld: "this needs a recent sign-in"
+        case .storeFailed: "the server couldn't save its account record"
         }
     }
 
@@ -196,6 +213,8 @@ extension AccountError {
             (503, nil)
         case .noOwner:
             (409, nil)
+        case .storeFailed:
+            (500, nil)
         case .malformedToken, .unsupportedAlgorithm, .unknownKey, .badSignature, .wrongIssuer, .wrongAudience,
              .expired, .notYetValid, .notOwner:
             (401, BelfryAuthChallenge(error: .invalidToken, description: message))
