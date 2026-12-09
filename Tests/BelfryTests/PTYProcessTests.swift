@@ -27,8 +27,15 @@ struct PTYProcessTests {
         return exits == 1 ? (String(decoding: output, as: UTF8.self), code) : ("", nil)
     }
 
-    static func openFDs() -> Int {
-        (0..<getdtablesize()).count { fcntl($0, F_GETFD) != -1 }
+    /// Open PTY masters and pipes: what a PTYProcess holds. Other suites running alongside open
+    /// sockets, which this leaves out.
+    static func openPTYAndPipeFDs() -> Int {
+        (0..<getdtablesize()).count { fd in
+            var info = stat()
+            guard fstat(fd, &info) == 0 else { return false }
+            let type = info.st_mode & S_IFMT
+            return type == S_IFCHR || type == S_IFIFO
+        }
     }
 
     static let cases: [(path: String, arguments: [String], output: String, code: Int32)] = [
@@ -42,7 +49,7 @@ struct PTYProcessTests {
 
     /// 200 processes that exit at once, spawned 25 at a time from concurrent tasks.
     @Test func reportsEveryImmediateExitExactlyOnce() async throws {
-        let before = Self.openFDs()
+        let before = Self.openPTYAndPipeFDs()
         var pids: [pid_t] = []
         for round in 0..<8 {
             try await withThrowingTaskGroup(of: (pid_t, Bool).self) { group in
@@ -65,8 +72,8 @@ struct PTYProcessTests {
             var status: Int32 = 0
             #expect(waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD, "pid \(pid) was not reaped")
         }
-        // Other suites run alongside and open fds of their own; a leak here would be 400.
-        #expect(Self.openFDs() - before < 100)
+        // A leak here would be 200 or more; other suites' PTYs and pipes stay well under 100.
+        #expect(Self.openPTYAndPipeFDs() - before < 100)
     }
 
     @Test func reportsTheExitOfAProcessThatClosedItsTerminalFirst() async throws {
