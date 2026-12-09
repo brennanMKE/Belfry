@@ -23,6 +23,9 @@ public enum BelfryPairingError: Error, Sendable, Equatable {
 /// Over HTTPS the server's key is taken from the TLS handshake, which is unverified until the
 /// codes match; that is what the code is for. Cleartext `http` is accepted only on loopback,
 /// for tests, and then the server's claimed key is used.
+///
+/// A server bound to its owner's account also needs the owner's token for every pairing
+/// request: pass `token`, which is asked for `.signedIn`.
 public final class BelfryPairing: Sendable {
     public let pairingID: String
     public let serverName: String
@@ -32,9 +35,10 @@ public final class BelfryPairing: Sendable {
 
     private let baseURL: URL
     private let session: URLSession
+    private let token: BelfryTokenProvider?
 
     private init(pairingID: String, serverName: String, serverPin: KeyPin, code: String, expiresAt: Date,
-                 baseURL: URL, session: URLSession) {
+                 baseURL: URL, session: URLSession, token: BelfryTokenProvider?) {
         self.pairingID = pairingID
         self.serverName = serverName
         self.serverPin = serverPin
@@ -42,6 +46,7 @@ public final class BelfryPairing: Sendable {
         self.expiresAt = expiresAt
         self.baseURL = baseURL
         self.session = session
+        self.token = token
     }
 
     deinit {
@@ -50,7 +55,8 @@ public final class BelfryPairing: Sendable {
 
     /// Starts pairing with the server at `baseURL`, which must have pairing open. `identity` is
     /// this device's; its key is the one paired.
-    public static func start(baseURL: URL, identity: DeviceIdentity, deviceName: String) async throws -> BelfryPairing {
+    public static func start(baseURL: URL, identity: DeviceIdentity, deviceName: String,
+                             token: BelfryTokenProvider? = nil) async throws -> BelfryPairing {
         let isLoopbackCleartext = baseURL.scheme == "http" && ["127.0.0.1", "::1", "localhost"].contains(baseURL.host() ?? "")
         let delegate = PairingTrustDelegate(identity: identity.secIdentity)
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
@@ -58,7 +64,8 @@ public final class BelfryPairing: Sendable {
             let clientNonce = PairingCode.makeNonce()
             let start = PairingStartRequest(deviceName: deviceName, publicKey: identity.publicKeyBytes,
                                             nonceCommitment: PairingCode.commitment(to: clientNonce))
-            let started: PairingStartResponse = try await send(session, baseURL, "POST", BelfryPaths.pairing, body: start)
+            let started: PairingStartResponse = try await send(session, baseURL, "POST", BelfryPaths.pairing, body: start,
+                                                                   token: token)
 
             let serverPin: KeyPin
             if let observed = delegate.observedPin {
@@ -76,11 +83,12 @@ public final class BelfryPairing: Sendable {
                 throw BelfryPairingError.signingFailed
             }
             let _: Empty = try await send(session, baseURL, "POST", BelfryPaths.pairingReveal(started.pairingID),
-                                          body: PairingRevealRequest(nonce: clientNonce, signature: signature))
+                                          body: PairingRevealRequest(nonce: clientNonce, signature: signature), token: token)
             let code = PairingCode.derive(serverPin: serverPin, clientPin: identity.pin,
                                           serverNonce: started.serverNonce, clientNonce: clientNonce)
             return BelfryPairing(pairingID: started.pairingID, serverName: started.serverName, serverPin: serverPin,
-                                 code: code, expiresAt: started.expiresAt, baseURL: baseURL, session: session)
+                                 code: code, expiresAt: started.expiresAt, baseURL: baseURL, session: session,
+                                 token: token)
         } catch {
             session.invalidateAndCancel()
             throw error
@@ -92,34 +100,33 @@ public final class BelfryPairing: Sendable {
     public func confirm() async throws -> PairedDevice {
         let wait = max(expiresAt.timeIntervalSinceNow + 15, 15)
         let result: PairingResult = try await Self.send(session, baseURL, "POST", BelfryPaths.pairingConfirm(pairingID),
-                                                        body: Optional<Empty>.none, timeout: wait)
+                                                        body: Optional<Empty>.none, token: token, timeout: wait)
         return PairedDevice(pin: serverPin, name: result.serverName, pairedAt: result.pairedAt, permissions: [])
     }
 
     /// The user rejected the code or gave up.
     public func cancel() async {
         let _: Empty? = try? await Self.send(session, baseURL, "DELETE", BelfryPaths.pairing(pairingID),
-                                             body: Optional<Empty>.none)
+                                             body: Optional<Empty>.none, token: token)
     }
 
     private struct Empty: Codable {}
 
     private static func send<Body: Encodable, Response: Decodable>(
         _ session: URLSession, _ baseURL: URL, _ method: String, _ path: String, body: Body?,
-        timeout: TimeInterval = 60
+        token: BelfryTokenProvider?, timeout: TimeInterval = 60
     ) async throws -> Response {
         var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: timeout)
         request.httpMethod = method
+        if let token {
+            request.setValue("Bearer \(try await token(.signedIn))", forHTTPHeaderField: "Authorization")
+        }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try BelfryJSON.encoder().encode(body)
         }
         let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw BelfryClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? ""
-            throw BelfryClientError.http(status: http.statusCode, message: message)
-        }
+        try BelfryClient.check(data, response)
         if data.isEmpty, let empty = Empty() as? Response { return empty }
         return try BelfryJSON.decoder().decode(Response.self, from: data)
     }

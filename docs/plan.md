@@ -40,6 +40,24 @@ is the tower where bats live: Batty's terminals live in it.
 7. **Close = detach.** Closing a client's view only disconnects; the terminal keeps running
    until someone ends it explicitly.
 
+## Account binding decisions (user, 2026-12-08, issue 0013)
+
+1. **Provider-neutral OpenID Connect.** Belfry verifies standard OIDC tokens (issuer, audience,
+   the owner's subject, signature against the issuer's published JWKS, ES256 or RS256) and never
+   depends on Portiko. Portiko is the owner's deployment, nothing more.
+2. **The issuer is configuration.** The owner's Portiko is reachable from both Macs; its issuer
+   URL is not set yet, so it is `OIDCConfiguration.issuer`. Tests use an in-process fake issuer.
+3. **Offline:** a paired device keeps working while the issuer is unreachable, until its last
+   token expires. Tokens are verified with the cached JWKS (kept in the `AccountStore`, so a
+   restart offline still works); no request needs the network.
+4. **Step-up:** creating or controlling a terminal (and ending or forgetting one) needs a recent
+   sign-in, `auth_time` within `OIDCConfiguration.recentSignIn` (default 10 minutes); listing and
+   observing need only a valid token.
+
+Account binding is opt-in (`BelfryServer(account:)`) and covers the TLS API only; BelfryWeb keeps
+Tailscale identity plus passkeys. Every remote request then needs both the paired device key and
+the owner's bearer token. Contract: docs/batty-integration.md, "Account binding".
+
 ## Open decisions (recommendations from the Batty session)
 
 - Separate remote protocol version (`BelfryProtocolVersion`), translated by the gateway to
@@ -62,8 +80,8 @@ is the tower where bats live: Batty's terminals live in it.
 |---|---|---|
 | `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths, `BelfryServiceTXT` / `DNSTXTRecord` (discovery TXT) | done, tested |
 | `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
-| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012) | runs end to end over mTLS with an injected caller pin in tests; until PhotonHTTP exposes the peer certificate (0007) the server can't identify the caller, so terminal routes and streams refuse everyone, and pairing a new device over TLS waits for it too |
-| `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream`, `BelfryBrowser`, `TailnetStatus`, `DiscoveredServer` (0012) | runs end to end over mTLS; Bonjour advertise/browse tested on the local-only interface |
+| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012), `AccountBinding` / `JWKSCache` / `JWT` (OIDC account binding, 0013) | runs end to end over mTLS with an injected caller pin in tests; until PhotonHTTP exposes the peer certificate (0007) the server can't identify the caller, so terminal routes and streams refuse everyone, and pairing a new device over TLS waits for it too |
+| `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream`, `BelfryBrowser`, `TailnetStatus`, `DiscoveredServer` (0012), `BelfryTokenProvider` (0013) | runs end to end over mTLS; Bonjour advertise/browse tested on the local-only interface |
 | `BelfryWebUI` (to add) | static dashboard assets served by the server | not started |
 
 API, as scaffolded:

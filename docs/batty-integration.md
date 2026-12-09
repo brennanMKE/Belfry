@@ -122,6 +122,65 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   one device another's permissions. 0007 makes `connectionPin` return the pin of the connection's
   leaf certificate, and everything above applies with no other change.
 
+## Account binding
+
+Built and tested (issue 0013); opt-in. Binds the TLS API to the owner's account at an OpenID
+Connect issuer (provider-neutral; the owner's Portiko, whose issuer URL is still to be
+configured). The browser UI (BelfryWeb) is unchanged. A server without it behaves as before.
+
+- **Server:** `let account = AccountBinding(configuration: OIDCConfiguration(issuer:audience:),
+  store: try FileAccountStore(url: .../Belfry/account.json))` and pass it as
+  `BelfryServer(..., account:)`. `issuer` must equal the tokens' `iss` exactly; `audience` is the
+  client id (or resource) the tokens name in `aud`. Keys come from `jwksURL`, or the issuer's
+  `/.well-known/openid-configuration` `jwks_uri` (HTTPS only, its `issuer` must match). Other knobs:
+  `recentSignIn` (600 s), `clockSkew` (60 s), `minimumRefetchInterval` (60 s),
+  `keyRefreshInterval` (1 h), `algorithms` (ES256, RS256).
+- **Owner:** the owner signs in on the server Mac (natively, in Batty) and BattyGateway calls
+  `try await server.bindOwner(token:)` with that token: it must verify and be a recent sign-in;
+  its issuer and subject become the owner, saved in the `AccountStore`. `unbindOwner()` forgets it.
+  Either drops all open streams. With binding configured and no owner, every request but
+  `GET /v1/info` is refused (`409 not permitted: the server's owner hasn't signed in on it`).
+- **Every request but `GET /v1/info`** (terminal routes, `/v1/device`, `/v1/stream`, and every
+  `/v1/pairing` route) needs `Authorization: Bearer <token>`: signed by a key in the issuer's
+  JWKS, `iss` and `aud` as configured (`azp` too when `aud` has several), `exp` in the future,
+  `nbf`/`iat` not in the future (each with the skew), `sub` the owner's. **Plus** the paired device
+  key and permissions as before: the token never replaces the device key.
+- **Step-up:** `POST /v1/terminals`, `DELETE /v1/terminals/{id}`, `POST .../forget` and
+  `/v1/stream?role=controller` need `auth_time` within `recentSignIn`. Listing, `/v1/device`,
+  observer streams and pairing need only a valid token. Pairing a new device needs the owner's
+  token plus the 6-digit code.
+- **Refusals** (never 403): `401` with `WWW-Authenticate: Bearer realm="Belfry", ...`
+  (`BelfryAuthChallenge`): no `error` for a missing token; `error="invalid_token"` for a
+  malformed, badly signed, expired, other-issuer, other-audience or not-the-owner token;
+  `error="insufficient_user_authentication", max_age=600` (RFC 9470) for an old sign-in. The body
+  is the usual `ErrorBody`. `503` when the issuer's keys have never been fetched. Streams are
+  refused before the upgrade (a 401 handshake), not with an `error` frame.
+- **Keys and offline:** the JWKS is fetched on first use and cached (in memory and in the
+  `AccountStore`, so a restart offline still verifies). A token with an unknown `kid` triggers a
+  refetch (key rotation), and the set is refreshed after `keyRefreshInterval`; at most one fetch
+  per `minimumRefetchInterval`. A failed fetch keeps the cached keys: while the issuer is
+  unreachable a paired device keeps working until its token expires. No request waits on the
+  network once keys are cached.
+- **Streams** are authenticated when they open; an open stream outlives its token (it is not cut
+  at `exp`). Unbinding or changing the owner drops them all.
+- **`GET /v1/info`** answers without a token and carries `account: { issuer, audience,
+  recentSignInSeconds }` when the server is bound (nil otherwise), so the client knows where to
+  sign in. It comes over the pinned TLS connection.
+- **Client:** signing in is the host app's job (Batty's native sign-in); Belfry only attaches
+  the token. Pass `token: BelfryTokenProvider` (`@Sendable (BelfryTokenNeed) async throws ->
+  String`) to `BelfryClient(baseURL:serverPin:identity:token:)` and to `BelfryPairing.start(...,
+  token:)`. It is called for every request (cache tokens), with `.signedIn`, or
+  `.recentSignIn(maxAge: nil)` for create, terminate, forget and controller streams. A REST
+  request refused with `insufficient_user_authentication` is retried once with
+  `.recentSignIn(maxAge: 600)` (the server's window): return a token from a fresh sign-in then.
+  Other 401s throw `BelfryClientError.unauthorized(BelfryAuthChallenge)`; a refused stream ends
+  `frames` with the same error. `info()` never asks for a token.
+- **BattyGateway:** both sides. As a server, configure `AccountBinding` and bind the owner from
+  the server Mac's sign-in. As a client, get tokens from the Batty app (which signs in with the
+  issuer in `ServerInfo.account`) over its local channel, and answer `.recentSignIn` by asking the
+  app to re-authenticate when its last sign-in is older than `maxAge` (or than the server's
+  `recentSignInSeconds` when `maxAge` is nil).
+
 ## Discovery
 
 Built and tested (issue 0012). Discovery says where a server might be; it is never trust. Connect
@@ -374,12 +433,22 @@ revision of https://github.com/brennanMKE/Belfry.
   `TerminalAttachment.statusReport`, `ClientIdentity.localClient`/`creator`;
   `PTYProviderError.invalidRequest`; `BelfryClient.create` returns `CreatedTerminal`,
   `terminals(labels:)`, `BelfryStream.ping()`. The browser's creator is `.local("browser")`.
+- 2026-12-08: account binding (issue 0013), see "Account binding": `AccountBinding`,
+  `OIDCConfiguration`, `AccountNeed`, `AccountError`, `JWKSCache`, `OIDCDiscovery`, `JWT`, `JWK`,
+  `JWTAlgorithm` (BelfryServer); `AccountOwner`, `AccountRecord`, `AccountStore`,
+  `InMemoryAccountStore`, `FileAccountStore` (BelfryIdentity); `AccountRequirements`,
+  `ServerInfo.account`, `BelfryAuthChallenge` (BelfryProtocol); `BelfryServer(account:)`,
+  `bindOwner(token:)`, `unbindOwner()`, `LiveStreams.dropAll(reason:)`; `BelfryTokenNeed`,
+  `BelfryTokenProvider`, `BelfryClient(..., token:)`, `BelfryPairing.start(..., token:)`,
+  `BelfryClientError.unauthorized`. `BelfryStream` now opens its WebSocket asynchronously (after
+  the token); its API is unchanged. Wire: `Authorization: Bearer` on every request but
+  `/v1/info` when the server is bound; 401 + `WWW-Authenticate`, 503 without keys.
 
 ## Later: multiplexed connection
 
 Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and
 server (`/v1/connect`) carrying channels for remote status views, with a `ViewProvider` seam
 next to `PTYProvider`. Not built. Terminals stay on `/v1/stream` for the first release. To keep
-that open: authentication is per connection (TLS device key now, a bearer token if user auth is
-added), never per stream frame, and `StreamFrame` stays a self-contained payload that a channel
+that open: authentication is per connection (TLS device key, plus the owner's bearer token when
+account binding is on), never per stream frame, and `StreamFrame` stays a self-contained payload that a channel
 could carry unchanged.

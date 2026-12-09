@@ -15,7 +15,8 @@ import WebSockets
 /// certificate whose key is in `devices`; the handshake fails otherwise, before any HTTP is
 /// parsed. Every terminal route and stream is checked against the calling device's
 /// `DevicePermissions` (see `Caller`). With a `PairingCoordinator`, the server also serves the
-/// pairing exchange (`/v1/pairing`).
+/// pairing exchange (`/v1/pairing`). With an `AccountBinding`, every request but `GET /v1/info`
+/// also needs the owner's bearer token (see `AccountGate`).
 public struct BelfryServer: Sendable {
     public struct Configuration: Sendable {
         public var host: String
@@ -50,6 +51,8 @@ public struct BelfryServer: Sendable {
     public let provider: any PTYProvider
     public let devices: any PairedDeviceStore
     public let pairing: PairingCoordinator?
+    /// Nil serves every paired device as before; set, requests also need the owner's token.
+    public let account: AccountBinding?
     /// Open terminal streams, so unpairing a device can drop them.
     public let liveStreams = LiveStreams()
 
@@ -57,18 +60,38 @@ public struct BelfryServer: Sendable {
     let identify: @Sendable (ConnectionInfo) -> KeyPin?
 
     public init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
-                pairing: PairingCoordinator? = nil) {
+                pairing: PairingCoordinator? = nil, account: AccountBinding? = nil) {
         self.init(configuration: configuration, provider: provider, devices: devices, pairing: pairing,
-                  identify: Self.connectionPin)
+                  account: account, identify: Self.connectionPin)
     }
 
     init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
-         pairing: PairingCoordinator?, identify: @escaping @Sendable (ConnectionInfo) -> KeyPin?) {
+         pairing: PairingCoordinator?, account: AccountBinding? = nil,
+         identify: @escaping @Sendable (ConnectionInfo) -> KeyPin?) {
         self.configuration = configuration
         self.provider = provider
         self.devices = devices
         self.pairing = pairing
+        self.account = account
         self.identify = identify
+    }
+
+    /// Records the owner from a recent sign-in on this Mac (see `AccountBinding.bindOwner`).
+    /// Open streams are dropped, so each is checked against the new owner when it reconnects.
+    @discardableResult
+    public func bindOwner(token: String) async throws(AccountError) -> AccountOwner {
+        guard let account else { throw .noOwner }
+        let previous = account.owner
+        let owner = try await account.bindOwner(token: token)
+        if previous != owner { liveStreams.dropAll(reason: "account owner changed") }
+        return owner
+    }
+
+    /// Forgets the owner: until one is bound again every request but `GET /v1/info` is refused,
+    /// and open streams are dropped.
+    public func unbindOwner() {
+        account?.unbindOwner()
+        liveStreams.dropAll(reason: "account owner removed")
     }
 
     /// Changes a paired device's permissions and saves them. When a permission is taken away,
@@ -117,7 +140,9 @@ public struct BelfryServer: Sendable {
         let listener = try TCPListener(configuration: .init(host: configuration.host, port: configuration.port), tls: tls)
         let router = try makeRouter()
         let stream = makeStreamUpgrade()
+        let gate = account.map { AccountGate(account: $0) }
         let server = Server(listeners: [listener], protocols: [HTTP1()]) {
+            if let gate { gate }
             stream
             router
         }
@@ -136,9 +161,16 @@ public struct BelfryServer: Sendable {
 
     // MARK: - REST
 
+    /// `info` as served: with the account requirements when the server is bound.
+    func served(_ info: ServerInfo) -> ServerInfo {
+        var info = info
+        if let account { info.account = account.configuration.requirements }
+        return info
+    }
+
     func makeRouter() throws -> Router {
         let provider = self.provider
-        let info = configuration.info
+        let info = served(configuration.info)
         let pairing = self.pairing
         let devices = self.devices
         let identify = self.identify

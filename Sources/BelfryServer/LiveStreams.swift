@@ -46,4 +46,16 @@ public final class LiveStreams: Sendable {
         for entry in dropped { entry.drop(reason) }
         return dropped.count
     }
+
+    /// Drops every stream. Returns how many were dropped.
+    @discardableResult
+    public func dropAll(reason: String) -> Int {
+        let dropped = lock.withLock {
+            let all = Array(entries.values)
+            entries.removeAll()
+            return all
+        }
+        for entry in dropped { entry.drop(reason) }
+        return dropped.count
+    }
 }

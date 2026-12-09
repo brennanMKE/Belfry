@@ -9,17 +9,39 @@ public enum BelfryClientError: Error, Sendable, Equatable {
     case http(status: Int, message: String)
     case invalidResponse
     case protocolMismatch(server: ClosedRange<Int>)
+    /// A 401 from a server bound to its owner's account: sign in (`challenge.error` nil or
+    /// `invalidToken`) or sign in again (`insufficientUserAuthentication`, within `maxAge`).
+    case unauthorized(BelfryAuthChallenge)
 }
+
+/// How recent the sign-in behind a token must be.
+public enum BelfryTokenNeed: Sendable, Equatable {
+    /// Any valid token: listing, observing, the device's info, pairing.
+    case signedIn
+    /// A token from a recent sign-in: creating, controlling, ending or forgetting a terminal.
+    /// `maxAge` is the server's window in seconds when known (from a challenge, or
+    /// `ServerInfo.account`), else nil.
+    case recentSignIn(maxAge: Int?)
+}
+
+/// Supplies the owner's OpenID Connect token (ID or access token, as the server's audience
+/// says) for a request. Signing in is the host app's job; Belfry only attaches the result as
+/// `Authorization: Bearer`. Called for every request, so return a cached token while it is valid.
+public typealias BelfryTokenProvider = @Sendable (BelfryTokenNeed) async throws -> String
 
 /// Talks to one Belfry server. Over HTTPS the server's key must match `serverPin`, and the
 /// client presents `identity` as its certificate; nothing else about the certificate is
-/// trusted.
+/// trusted. With `token`, every request but `info()` carries the owner's bearer token, for a
+/// server bound to an account; a REST request refused for an old sign-in is retried once with
+/// a token for `.recentSignIn(maxAge:)`.
 public final class BelfryClient: Sendable {
     public let baseURL: URL
     private let session: URLSession
+    private let token: BelfryTokenProvider?
 
-    public init(baseURL: URL, serverPin: KeyPin?, identity: SecIdentity?) {
+    public init(baseURL: URL, serverPin: KeyPin?, identity: SecIdentity?, token: BelfryTokenProvider? = nil) {
         self.baseURL = baseURL
+        self.token = token
         let delegate = PinningDelegate(serverPin: serverPin, identity: identity)
         self.session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
     }
@@ -29,7 +51,7 @@ public final class BelfryClient: Sendable {
     }
 
     public func info() async throws -> ServerInfo {
-        let info: ServerInfo = try await get(BelfryPaths.info)
+        let info: ServerInfo = try await send(URLRequest(url: url(BelfryPaths.info)), need: nil)
         guard BelfryProtocolVersion.negotiate(remote: info.protocolRange) != nil else {
             throw BelfryClientError.protocolMismatch(server: info.protocolRange)
         }
@@ -44,7 +66,7 @@ public final class BelfryClient: Sendable {
         components.percentEncodedQuery = labels.sorted { $0.key < $1.key }.map { key, value in
             "label=" + Self.queryEncoded("\(key)=\(value)")
         }.joined(separator: "&")
-        return try await send(URLRequest(url: components.url!))
+        return try await send(URLRequest(url: components.url!), need: .signedIn)
     }
 
     /// This device as the server knows it, with the permissions the server's user gave it.
@@ -59,30 +81,40 @@ public final class BelfryClient: Sendable {
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try BelfryJSON.encoder().encode(request)
-        return try await send(urlRequest)
+        return try await send(urlRequest, need: .recentSignIn(maxAge: nil))
     }
 
     public func terminate(_ id: String) async throws {
         var urlRequest = URLRequest(url: url(BelfryPaths.terminal(id)))
         urlRequest.httpMethod = "DELETE"
-        let (data, response) = try await session.data(for: urlRequest)
-        try Self.check(data, response)
+        _ = try await perform(urlRequest, need: .recentSignIn(maxAge: nil))
     }
 
     /// Drops an exited terminal's record; fails with 409 while it is still running.
     public func forget(_ id: String) async throws {
         var urlRequest = URLRequest(url: url(BelfryPaths.forget(id)))
         urlRequest.httpMethod = "POST"
-        let (data, response) = try await session.data(for: urlRequest)
-        try Self.check(data, response)
+        _ = try await perform(urlRequest, need: .recentSignIn(maxAge: nil))
     }
 
-    /// Opens a terminal stream. Closing the stream detaches; the terminal keeps running.
+    /// Opens a terminal stream. Closing the stream detaches; the terminal keeps running. With a
+    /// token provider, a controller stream asks it for `.recentSignIn(maxAge: nil)` up front (a
+    /// refused WebSocket handshake isn't retried); a refusal ends `frames` with
+    /// `BelfryClientError.unauthorized`.
     public func stream(_ id: String, role: TerminalRole) -> BelfryStream {
         var components = URLComponents(url: url(BelfryPaths.stream), resolvingAgainstBaseURL: false)!
         components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
         components.queryItems = [URLQueryItem(name: "terminal", value: id), URLQueryItem(name: "role", value: role.rawValue)]
-        return BelfryStream(task: session.webSocketTask(with: components.url!))
+        let url = components.url!
+        let session = self.session, token = self.token
+        return BelfryStream {
+            var request = URLRequest(url: url)
+            if let token {
+                let need: BelfryTokenNeed = role == .controller ? .recentSignIn(maxAge: nil) : .signedIn
+                request.setValue("Bearer \(try await token(need))", forHTTPHeaderField: "Authorization")
+            }
+            return session.webSocketTask(with: request)
+        }
     }
 
     // MARK: - Helpers
@@ -98,17 +130,40 @@ public final class BelfryClient: Sendable {
     }
 
     private func get<T: Decodable>(_ path: String) async throws -> T {
-        try await send(URLRequest(url: url(path)))
+        try await send(URLRequest(url: url(path)), need: .signedIn)
     }
 
-    private func send<T: Decodable>(_ request: URLRequest) async throws -> T {
-        let (data, response) = try await session.data(for: request)
+    private func send<T: Decodable>(_ request: URLRequest, need: BelfryTokenNeed?) async throws -> T {
+        try BelfryJSON.decoder().decode(T.self, from: try await perform(request, need: need))
+    }
+
+    /// Sends `request` with a token for `need` (none when nil), retrying once with a fresh
+    /// sign-in when the server says the one behind the token is too old.
+    private func perform(_ request: URLRequest, need: BelfryTokenNeed?) async throws -> Data {
+        var request = request
+        if let token, let need {
+            request.setValue("Bearer \(try await token(need))", forHTTPHeaderField: "Authorization")
+        }
+        var (data, response) = try await session.data(for: request)
+        if let token, need != nil, let challenge = Self.challenge(response),
+           challenge.error == .insufficientUserAuthentication {
+            request.setValue("Bearer \(try await token(.recentSignIn(maxAge: challenge.maxAge)))",
+                             forHTTPHeaderField: "Authorization")
+            (data, response) = try await session.data(for: request)
+        }
         try Self.check(data, response)
-        return try BelfryJSON.decoder().decode(T.self, from: data)
+        return data
     }
 
-    private static func check(_ data: Data, _ response: URLResponse) throws {
+    static func challenge(_ response: URLResponse?) -> BelfryAuthChallenge? {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 401 else { return nil }
+        return http.value(forHTTPHeaderField: "WWW-Authenticate").flatMap(BelfryAuthChallenge.init(headerValue:))
+            ?? BelfryAuthChallenge()
+    }
+
+    static func check(_ data: Data, _ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else { throw BelfryClientError.invalidResponse }
+        if let challenge = challenge(http) { throw BelfryClientError.unauthorized(challenge) }
         guard (200..<300).contains(http.statusCode) else {
             let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? ""
             throw BelfryClientError.http(status: http.statusCode, message: message)
@@ -118,15 +173,23 @@ public final class BelfryClient: Sendable {
 
 /// A live terminal stream over a WebSocket.
 public final class BelfryStream: Sendable {
-    private let task: URLSessionWebSocketTask
+    private let ready: Task<URLSessionWebSocketTask, any Error>
     public let frames: AsyncThrowingStream<StreamFrame, any Error>
 
-    init(task: URLSessionWebSocketTask) {
-        self.task = task
+    /// `open` makes the task (after fetching a token, say); it is resumed here.
+    init(open: @escaping @Sendable () async throws -> URLSessionWebSocketTask) {
+        let ready = Task {
+            let task = try await open()
+            task.resume()
+            return task
+        }
+        self.ready = ready
         self.frames = AsyncThrowingStream { continuation in
             let receiver = Task {
+                var task: URLSessionWebSocketTask?
                 do {
-                    while !Task.isCancelled {
+                    task = try await ready.value
+                    while !Task.isCancelled, let task {
                         switch try await task.receive() {
                         case .data(let data):
                             do {
@@ -140,21 +203,25 @@ public final class BelfryStream: Sendable {
                         }
                     }
                 } catch {
-                    continuation.finish(throwing: error)
+                    if let challenge = BelfryClient.challenge(task?.response) {
+                        continuation.finish(throwing: BelfryClientError.unauthorized(challenge))
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
                 }
             }
             continuation.onTermination = { _ in receiver.cancel() }
         }
-        task.resume()
     }
 
     public func send(_ frame: StreamFrame) async throws {
-        try await task.send(.data(frame.encoded()))
+        try await ready.value.send(.data(frame.encoded()))
     }
 
     /// Sends a WebSocket ping and returns when the server's pong arrives. The server pings this
     /// client the same way; URLSession answers those itself.
     public func ping() async throws {
+        let task = try await ready.value
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             task.sendPing { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
@@ -164,7 +231,8 @@ public final class BelfryStream: Sendable {
 
     /// Detaches. The terminal keeps running on the server.
     public func close() {
-        task.cancel(with: .normalClosure, reason: nil)
+        let ready = self.ready
+        Task { try? await ready.value.cancel(with: .normalClosure, reason: nil) }
     }
 }
 

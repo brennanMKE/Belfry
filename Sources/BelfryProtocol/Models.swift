@@ -36,14 +36,18 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     public var protocolMax: Int
     /// The server's pinned public-key hash, hex. See `KeyPin`.
     public var keyHash: String
+    /// Set when the server is bound to an owner's account: every request but this one needs a
+    /// bearer token meeting these requirements. Nil (or missing) when it isn't.
+    public var account: AccountRequirements?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,
-                keyHash: String) {
+                keyHash: String, account: AccountRequirements? = nil) {
         self.name = name
         self.serverVersion = serverVersion
         self.protocolMin = protocolRange.lowerBound
         self.protocolMax = protocolRange.upperBound
         self.keyHash = keyHash
+        self.account = account
     }
 
     public var protocolRange: ClosedRange<Int> { protocolMin...max(protocolMin, protocolMax) }

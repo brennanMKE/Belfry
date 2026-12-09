@@ -277,10 +277,10 @@ struct PairingServer {
 
 @Suite(.timeLimit(.minutes(1))) struct PairingEndToEndTests {
     func makeServer(identity: DeviceIdentity, devices: any PairedDeviceStore, tls: Bool,
-                    pairing: PairingCoordinator?, caller: KeyPin? = nil) throws -> BelfryServer {
+                    pairing: PairingCoordinator?, caller: KeyPin? = nil, account: AccountBinding? = nil) throws -> BelfryServer {
         BelfryServer(configuration: .init(identity: tls ? try TLSIdentity(secIdentity: identity.secIdentity) : nil,
                                           info: ServerInfo(name: "mini", serverVersion: "test", keyHash: identity.pin.hex)),
-                     provider: EchoProvider(), devices: devices, pairing: pairing, identify: { _ in caller })
+                     provider: EchoProvider(), devices: devices, pairing: pairing, account: account, identify: { _ in caller })
     }
 
     /// Answers the next pairing request on the server, after checking its code is `expected`.

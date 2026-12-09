@@ -31,7 +31,8 @@ struct LoopbackServer {
     private let task: Task<Void, any Error>
 
     static func start(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
-                      permissions: DevicePermissions = .standard) async throws -> LoopbackServer {
+                      permissions: DevicePermissions = .standard,
+                      account: AccountBinding? = nil) async throws -> LoopbackServer {
         let serverIdentity = try serverIdentity ?? DeviceIdentity.ephemeral(name: "server")
         let devices = InMemoryPairedDeviceStore(pairedClients.enumerated().map { index, client in
             PairedDevice(pin: client.pin, name: index == 0 ? "client" : "client \(index + 1)", pairedAt: Date(),
@@ -43,7 +44,7 @@ struct LoopbackServer {
             configuration: .init(host: "127.0.0.1", port: 0,
                                  identity: try TLSIdentity(secIdentity: serverIdentity.secIdentity),
                                  info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex)),
-            provider: provider, devices: devices, pairing: nil, identify: { _ in caller.get() })
+            provider: provider, devices: devices, pairing: nil, account: account, identify: { _ in caller.get() })
         let (listening, listeningContinuation) = AsyncStream<[String]>.makeStream()
         let (stopSignal, stop) = AsyncStream<Void>.makeStream()
         let task = Task {
@@ -63,9 +64,10 @@ struct LoopbackServer {
 
     /// Runs `body` against a fresh server and always shuts it down.
     static func with(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
-                     permissions: DevicePermissions = .standard,
+                     permissions: DevicePermissions = .standard, account: AccountBinding? = nil,
                      _ body: (LoopbackServer) async throws -> Void) async throws {
-        let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity, permissions: permissions)
+        let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity, permissions: permissions,
+                                     account: account)
         do {
             try await body(server)
             try await server.shutdown()
@@ -77,8 +79,8 @@ struct LoopbackServer {
 
     var url: URL { URL(string: "https://127.0.0.1:\(port)")! }
 
-    func client(_ identity: DeviceIdentity?, pin: KeyPin? = nil) -> BelfryClient {
-        BelfryClient(baseURL: url, serverPin: pin ?? serverIdentity.pin, identity: identity?.secIdentity)
+    func client(_ identity: DeviceIdentity?, pin: KeyPin? = nil, token: BelfryTokenProvider? = nil) -> BelfryClient {
+        BelfryClient(baseURL: url, serverPin: pin ?? serverIdentity.pin, identity: identity?.secIdentity, token: token)
     }
 
     func shutdown() async throws {

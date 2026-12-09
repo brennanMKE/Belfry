@@ -124,22 +124,28 @@ public final class FilePairedDeviceStore: PairedDeviceStore, @unchecked Sendable
     private func write() {
         let list = devices.values.sorted { $0.pairedAt < $1.pairedAt }
         do {
-            let data = try JSONEncoder.pairedDevices.encode(list)
-            let folder = url.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            let temporary = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString)")
-            guard FileManager.default.createFile(atPath: temporary.path, contents: data,
-                                                 attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            guard rename(temporary.path, url.path) == 0 else {
-                let code = errno
-                try? FileManager.default.removeItem(at: temporary)
-                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-            }
+            try PrivateFile.write(try JSONEncoder.pairedDevices.encode(list), to: url)
         } catch {
             Self.logger.error("Couldn't save paired devices: \(String(describing: error), privacy: .public)")
+        }
+    }
+}
+
+/// Writes files only the user can read: 0600 in a 0700 folder, replaced atomically.
+enum PrivateFile {
+    static func write(_ data: Data, to url: URL) throws {
+        let folder = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let temporary = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: temporary.path, contents: data,
+                                             attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        guard rename(temporary.path, url.path) == 0 else {
+            let code = errno
+            try? FileManager.default.removeItem(at: temporary)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
     }
 }
