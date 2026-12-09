@@ -236,7 +236,7 @@ enum Web {
 
     static func authFailure(_ error: any Error) throws -> HTTPResponse {
         let message = switch error as? WebAuthenticator.Failure {
-        case .badSetupCode: "wrong or expired setup code"
+        case .badSetupCode: "wrong setup code, or it was used up: check the code belfry-host printed"
         case .notSignedIn: "sign in first"
         case .unknownChallenge: "the request expired; try again"
         case .unknownCredential: "unknown passkey"
