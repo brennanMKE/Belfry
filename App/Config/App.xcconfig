@@ -11,7 +11,9 @@ MACOSX_DEPLOYMENT_TARGET = 15.0
 SWIFT_VERSION = 6.0
 MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 1
-ENABLE_HARDENED_RUNTIME = YES
+// Off for ad hoc builds: with it, library validation rejects the embedded Sparkle.framework (ad hoc
+// signatures have no Team ID to match). `build.sh package --sign` turns it on for Developer ID.
+ENABLE_HARDENED_RUNTIME = NO
 // The Embed phase runs swift build in the package, outside the script sandbox.
 ENABLE_USER_SCRIPT_SANDBOXING = NO
 COMBINE_HIDPI_IMAGES = YES

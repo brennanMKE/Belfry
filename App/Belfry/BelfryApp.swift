@@ -8,6 +8,11 @@ import SwiftUI
 struct BelfryApp: App {
     @State private var model = AppModel()
 
+    init() {
+        // build.sh's load check: dyld has loaded and validated every linked framework by now.
+        if CommandLine.arguments.contains("--load-check") { exit(0) }
+    }
+
     var body: some Scene {
         MenuBarExtra {
             MenuContent(model: model)

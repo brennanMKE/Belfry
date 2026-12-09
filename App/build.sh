@@ -52,6 +52,19 @@ generate() {
     xcodegen generate --spec "$APP_DIR/project.yml" --project "$APP_DIR" --quiet
 }
 
+# Fails if the app's executable can't load its frameworks (bad signatures, library validation,
+# missing symlinks): it runs with --load-check, which exits as soon as the app starts.
+load_check() {
+    local app=$1 executable
+    executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+    if ! "$app/Contents/MacOS/$executable" --load-check; then
+        print -u2 "load check failed: $app doesn't launch (see Console for the dyld error)"
+        exit 1
+    fi
+    [[ -L "$app/Contents/Frameworks/Sparkle.framework/Versions/Current" ]] \
+        || { print -u2 "load check failed: Sparkle.framework lost its symlinks"; exit 1; }
+}
+
 case $action in
     project)
         generate
@@ -64,6 +77,7 @@ case $action in
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= -quiet
         app="$DERIVED/Build/Products/$configuration/$app_name.app"
         codesign --verify --deep --strict "$app"
+        load_check "$app"
         print "Built $app (ad hoc)"
         ;;
     test)
@@ -80,9 +94,10 @@ case $action in
             -destination 'generic/platform=macOS' -derivedDataPath "$DERIVED" -xcconfig "$override" \
             -archivePath "$archive" \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Developer ID Application" DEVELOPMENT_TEAM="$BELFRY_TEAM_ID" \
-            OTHER_CODE_SIGN_FLAGS=--timestamp
+            ENABLE_HARDENED_RUNTIME=YES OTHER_CODE_SIGN_FLAGS=--timestamp
         app="$archive/Products/Applications/$app_name.app"
         codesign --verify --deep --strict --verbose=2 "$app"
+        load_check "$app"
         version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
         mkdir -p "$REPO/dist"
         dmg="$REPO/dist/${app_name// /-}-$version.dmg"
