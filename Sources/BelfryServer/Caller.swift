@@ -11,7 +11,7 @@ import Foundation
 /// |---|---|---|
 /// | created by this device | always | with `controlOwn` |
 /// | created by another device | with `observeOthers` | never |
-/// | opened locally (no owner) | with `observeLocal` | never |
+/// | created on this Mac (local or unknown creator) | with `observeLocal` | never |
 ///
 /// Creating needs `controlOwn`. A terminal the device may not see is reported as missing
 /// (`notFound`), so its existence doesn't leak; one it may see but not act on is `notPermitted`.
@@ -22,7 +22,7 @@ public struct Caller: Sendable, Hashable {
         self.device = device
     }
 
-    /// What providers get; `owner` on terminals it creates is this device.
+    /// What providers get; `creator` on terminals it creates is this device.
     public var identity: ClientIdentity {
         ClientIdentity(deviceName: device.name, keyHash: device.pin.hex)
     }
@@ -41,12 +41,12 @@ public struct Caller: Sendable, Hashable {
     }
 
     func owns(_ terminal: TerminalInfo) -> Bool {
-        terminal.owner?.keyHash == device.pin.hex
+        terminal.creator?.keyHash == device.pin.hex
     }
 
     public func canSee(_ terminal: TerminalInfo) -> Bool {
         if owns(terminal) { return true }
-        return permissions.contains(terminal.owner == nil ? .observeLocal : .observeOthers)
+        return permissions.contains(terminal.creator?.keyHash == nil ? .observeLocal : .observeOthers)
     }
 
     public func checkCreate() throws(PTYProviderError) {
@@ -64,7 +64,7 @@ public struct Caller: Sendable, Hashable {
             return
         case .control, .terminate, .forget:
             guard owns(terminal) else {
-                throw .notPermitted(terminal.owner == nil
+                throw .notPermitted(terminal.creator?.keyHash == nil
                     ? "terminals opened on this Mac can only be observed"
                     : "only the device that created this terminal may do that")
             }

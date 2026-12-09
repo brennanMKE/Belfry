@@ -83,7 +83,7 @@ public struct BelfryWebServer: Sendable {
         let provider = self.provider
         let auth = self.authenticator
         let assets = self.assets
-        let client = ClientIdentity(deviceName: "browser")
+        let client = ClientIdentity.local("browser")
         return try Router {
             GET("/") { _, _ in assets.response(for: "index.html") }
             GET("/assets/*path") { _, context in assets.response(for: context.params["path"] ?? "") }
@@ -136,7 +136,8 @@ public struct BelfryWebServer: Sendable {
                 guard await auth.isSignedIn(cookieHeader: Web.cookie(request)) else { return try Web.unauthorized() }
                 guard let body = try await Web.decode(CreateTerminalRequest.self, request) else { return try Web.badRequest() }
                 do {
-                    return try Web.json(try await provider.create(body, for: client), status: .created)
+                    try BelfryServer.validate(body)
+                    return try Web.json(try await provider.create(body, for: client).terminal, status: .created)
                 } catch {
                     return try BelfryServer.failure(error)
                 }
@@ -166,7 +167,7 @@ public struct BelfryWebServer: Sendable {
         let provider = self.provider
         let auth = self.authenticator
         let origin = self.origin
-        let client = ClientIdentity(deviceName: "browser")
+        let client = ClientIdentity.local("browser")
         return WebSocketUpgrade(path: Web.streamPath, configuration: Web.streamConfiguration,
                                 origin: { $0.origin == origin }) { socket, request in
             let cookie = request.headers.firstValueString(for: .cookie)
@@ -217,7 +218,7 @@ enum Web {
     static let maxBody = 64 * 1024
     static let streamPath = "/api/stream"
     /// Client frames are keystrokes, pastes (the page sends them in 64 KiB pieces) and resizes.
-    static let streamConfiguration = WebSocketConfiguration(maxFrameSize: 1 << 20, maxMessageSize: 1 << 20)
+    static let streamConfiguration = BelfryServer.streamConfiguration(maxMessageSize: 1 << 20)
 
     static func tailscaleLogin(_ headers: some HTTPFieldCollection) -> String? {
         headers.firstValue(named: "Tailscale-User-Login").map { headers.string(of: $0) }

@@ -17,7 +17,7 @@ import Testing
 
     func terminal(owner: KeyPin?) -> TerminalInfo {
         TerminalInfo(id: "t", title: "t", createdAt: Date(), columns: 80, rows: 24,
-                     owner: owner.map { TerminalOwner(deviceName: "x", keyHash: $0.hex) })
+                     creator: owner.map { .device(name: "x", keyHash: $0.hex) })
     }
 
     func outcome(_ caller: Caller, _ action: Caller.Action, _ terminal: TerminalInfo) -> String {
@@ -115,7 +115,7 @@ extension Caller.Action {
 
             server.caller.set(book.pin)
             let created = try await bookClient.create(CreateTerminalRequest(command: "echo"))
-            #expect(created.owner == TerminalOwner(deviceName: "client", keyHash: book.pin.hex))
+            #expect(created.creator == .device(name: "client", keyHash: book.pin.hex))
             let local = try await server.provider.create(CreateTerminalRequest(command: "local"),
                                                          for: ClientIdentity(deviceName: "server user"))
             #expect(try await bookClient.terminals().map(\.id) == [created.id])

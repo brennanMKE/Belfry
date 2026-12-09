@@ -1,8 +1,10 @@
 # The `belfry` CLI for agents, and giving agents context at start
 
-Status: proposal, 2026-12-08, from the Agora session's request on the owner's behalf. Nothing is
-built. It depends on the local tier (docs/batty-integration.md) and the agent-PTY items in
-`../Batty/docs/design/agent-ptys-agora-belfry.md`; it adds no protocol of its own.
+Status: proposal, 2026-12-08, from the Agora session's request on the owner's behalf. The CLI is
+not built (issue 0014). It depends on the local tier (docs/batty-integration.md, issue 0011) and
+the agent-PTY items in `../Batty/docs/design/agent-ptys-agora-belfry.md`, which are built (issue
+0010, including the per-process secrets below; see "Agent processes" in
+docs/batty-integration.md); it adds no protocol of its own.
 
 ## Why a CLI
 
@@ -57,10 +59,15 @@ A guard in an MCP proxy never sees an agent's Bash calls, so every rule lives in
     `creatorOnly` process;
   - a **status secret**, scoped to that one process, good only for `attention` and `status`.
 
-  The creator decides what the agent gets. kolo would put only the status secret in the agent's
-  env (`BELFRY_STATUS_SECRET`), so the agent can say "I need approval" about itself but can't
-  type into its own stdin or touch other processes. The CLI reads secrets from env or
-  `--secret-file`, never from argv (argv is visible in `ps`).
+  The creator decides what the agent gets, with `exportSecrets` at create: Belfry generates the
+  secrets and puts the chosen ones in the process's env (`BELFRY_STATUS_SECRET`, the default, and
+  `BELFRY_CONTROL_SECRET` only when asked), since a creator can't know them before `create`
+  returns. kolo would export only the status secret, so the agent can say "I need approval" about
+  itself but can't type into its own stdin or touch other processes. The CLI reads secrets from
+  env or `--secret-file`, never from argv (argv is visible in `ps`), and sends them in the
+  `Belfry-Secret` header.
+  `close` is not gated by the control secret: the person may end any process (the Batty design
+  says so, and a same-user process can `kill(2)` it anyway).
 - **Limit, stated plainly:** on macOS a process running as the same user can read another's env,
   so a hostile same-uid process can still find a secret. The secrets stop mistakes and confused
   agents, not malware running as you. Remote creators get the real guarantee from the TLS pin.
@@ -170,7 +177,7 @@ $BELFRY_TERMINAL_ID. Use `belfry attention --level question --reason "..."` to a
 1. **A `belfry` CLI in this package, local tier only, as the main agent surface; MCP later as a
    wrapper if wanted.** *(Recommended.)*
 2. **Per-process control and status secrets returned by `create`,** on top of `creatorOnly`.
-   *(Recommended; a protocol-shaped item, so before v1 freezes.)*
+   *(Built in issue 0010.)*
 3. **Socket only from `--socket` or `BELFRY_SOCKET`, no default search.** *(Recommended: an agent
    never reaches a server its parent didn't choose.)*
 4. **Build after the local tier exists** (PhotonHTTP Unix listener and client). *(Required.)*

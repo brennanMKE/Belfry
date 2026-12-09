@@ -1,0 +1,77 @@
+// ProcessAccess.swift
+
+import BelfryProtocol
+import Foundation
+
+/// The rules for per-process secrets and `controllerPolicy: creatorOnly`, and the annotation
+/// operations they guard. Streams use `checkControl`; the local tier routes the rest.
+///
+/// - Attention and status need the process's status or control secret.
+/// - Labels need its control secret.
+/// - On a `creatorOnly` process, controller attach, input and signals need the creator: a device
+///   creator by its key, a local creator by its client name and the control secret.
+/// - Ending a process is not gated here: the server's user may end any process.
+///
+/// Secrets are compared in constant time and never logged or echoed; a refusal never says
+/// which secret was wrong.
+public struct ProcessAccess: Sendable {
+    public let provider: any PTYProvider
+
+    public init(provider: any PTYProvider) {
+        self.provider = provider
+    }
+
+    public func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {
+        if let problem = attention.problem { throw PTYProviderError.invalidRequest(problem) }
+        try await authorize(id, secret: secret, needs: .status)
+        try await provider.annotate(id, .attention(attention))
+    }
+
+    /// Nil clears the status.
+    public func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {
+        if let problem = status?.problem { throw PTYProviderError.invalidRequest(problem) }
+        try await authorize(id, secret: secret, needs: .status)
+        try await provider.annotate(id, .status(status))
+    }
+
+    /// Sets and removes labels; returns the new set.
+    @discardableResult
+    public func updateLabels(_ id: String, set: [String: String], remove: [String] = [], secret: String?) async throws
+        -> [String: String] {
+        let terminal = try await BelfryServer.terminal(id, in: provider)
+        try await authorize(id, secret: secret, needs: .control)
+        var labels = terminal.labels
+        for key in remove { labels[key] = nil }
+        labels.merge(set) { _, new in new }
+        if let problem = TerminalLabels.problem(with: labels) { throw PTYProviderError.invalidRequest(problem) }
+        try await provider.annotate(id, .labels(labels))
+        return labels
+    }
+
+    /// For controller attach, input and signals.
+    public func checkControl(_ id: String, by client: ClientIdentity, secret: String?) async throws(PTYProviderError) {
+        let terminal = try await BelfryServer.terminal(id, in: provider)
+        try Self.checkControl(terminal, by: client, secret: secret, secrets: await provider.secrets(for: id))
+    }
+
+    public static func checkControl(_ terminal: TerminalInfo, by client: ClientIdentity, secret: String?,
+                                    secrets: ProcessSecrets?) throws(PTYProviderError) {
+        guard terminal.controllerPolicy == .creatorOnly else { return }
+        guard client.isCreator(of: terminal) else {
+            throw .notPermitted("only the creator of this process may control it")
+        }
+        if case .device = terminal.creator { return }
+        guard let secret, let secrets, secrets.scope(of: secret) == .control else {
+            throw .notPermitted("this needs the process's control secret")
+        }
+    }
+
+    /// Throws `notFound` for an unknown process, `notPermitted` without a secret of the needed scope.
+    public func authorize(_ id: String, secret: String?, needs scope: SecretScope) async throws(PTYProviderError) {
+        _ = try await BelfryServer.terminal(id, in: provider)
+        guard let secret, let secrets = await provider.secrets(for: id), let held = secrets.scope(of: secret),
+              held.satisfies(scope) else {
+            throw .notPermitted("this needs the process's \(scope.rawValue) secret")
+        }
+    }
+}

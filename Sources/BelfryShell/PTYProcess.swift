@@ -23,6 +23,10 @@ final class PTYProcess: @unchecked Sendable {
     private var writeSource: (any DispatchSourceWrite)?
     private var processSource: (any DispatchSourceProcess)?
     private var pending = Data()
+    /// Bytes ever queued and ever written, and the callbacks waiting for a byte count.
+    private var queuedTotal: UInt64 = 0
+    private var writtenTotal: UInt64 = 0
+    private var writeWaiters: [(UInt64, @Sendable () -> Void)] = []
     private var finished = false
 
     enum SpawnError: Error {
@@ -53,10 +57,14 @@ final class PTYProcess: @unchecked Sendable {
         queue.async { self.start() }
     }
 
-    func write(_ data: Data) {
+    /// Queues `data` for the PTY; `onWritten` runs on the process queue once all of it has been
+    /// written to the master, and never if the process ends first.
+    func write(_ data: Data, onWritten: (@Sendable () -> Void)? = nil) {
         queue.async {
             guard !self.finished else { return }
             self.pending.append(data)
+            self.queuedTotal += UInt64(data.count)
+            if let onWritten { self.writeWaiters.append((self.queuedTotal, onWritten)) }
             self.flush()
         }
     }
@@ -124,6 +132,8 @@ final class PTYProcess: @unchecked Sendable {
             let count = pending.withUnsafeBytes { Darwin.write(master, $0.baseAddress, $0.count) }
             if count > 0 {
                 pending.removeFirst(count)
+                writtenTotal += UInt64(count)
+                notifyWritten()
                 continue
             }
             if count < 0, errno == EINTR { continue }
@@ -138,9 +148,18 @@ final class PTYProcess: @unchecked Sendable {
                 return
             }
             pending.removeAll()
+            writeWaiters.removeAll()
         }
+        notifyWritten()
         writeSource?.cancel()
         writeSource = nil
+    }
+
+    private func notifyWritten() {
+        while let (target, callback) = writeWaiters.first, target <= writtenTotal {
+            writeWaiters.removeFirst()
+            callback()
+        }
     }
 
     private func reap() {
@@ -150,6 +169,7 @@ final class PTYProcess: @unchecked Sendable {
         _ = drain()
         finished = true
         pending.removeAll()
+        writeWaiters.removeAll()
         readSource?.cancel()
         writeSource?.cancel()
         processSource?.cancel()

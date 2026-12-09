@@ -89,3 +89,75 @@ struct ShellProviderTests {
         #expect(TitleScanner.lastTitle(in: Data(input.utf8)) == title)
     }
 }
+
+@Suite(.timeLimit(.minutes(1)))
+struct ShellProviderAgentTests {
+    let base = ShellProviderTests()
+
+    func environmentLine(_ request: CreateTerminalRequest) async throws -> (CreatedTerminal, [String]) {
+        let provider = base.makeProvider()
+        let created = try await provider.create(request, for: .local("kolo"))
+        let attachment = try await provider.attach(created.id, role: .controller, for: .local("kolo"))
+        await attachment.receive(.input(Data("\n".utf8)))
+        let text = try await base.read(attachment) { _, text in text.contains("<end>") }
+        try await provider.terminate(created.id, by: .local("kolo"))
+        let line = text.components(separatedBy: "<env>").last!.components(separatedBy: "<end>").first!
+        return (created, line.components(separatedBy: "|"))
+    }
+
+    static let printEnvironment = #"read x; printf '<env>%s|%s|%s<end>\n' "$BELFRY_TERMINAL_ID" "${BELFRY_STATUS_SECRET:-none}" "${BELFRY_CONTROL_SECRET:-none}""#
+
+    @Test func exportsTheStatusSecretByDefaultAndTheControlSecretOnlyWhenAsked() async throws {
+        let (created, values) = try await environmentLine(CreateTerminalRequest(command: Self.printEnvironment))
+        #expect(values == [created.id, created.secrets.status.value, "none"])
+        #expect(created.creator == .local(client: "kolo"))
+
+        let (both, bothValues) = try await environmentLine(CreateTerminalRequest(command: Self.printEnvironment,
+                                                                                 exportSecrets: [.control, .status]))
+        #expect(bothValues == [both.id, both.secrets.status.value, both.secrets.control.value])
+
+        let (none, noneValues) = try await environmentLine(CreateTerminalRequest(command: Self.printEnvironment, exportSecrets: []))
+        #expect(noneValues == [none.id, "none", "none"])
+    }
+
+    @Test func secretsStayOutOfTerminalInfo() async throws {
+        let provider = base.makeProvider()
+        let created = try await provider.create(CreateTerminalRequest(command: "cat", labels: ["runtime": "sh"]), for: .local("kolo"))
+        let listed = String(decoding: try BelfryJSON.encoder().encode(await provider.terminals()), as: UTF8.self)
+        #expect(!listed.contains(created.secrets.control.value) && !listed.contains(created.secrets.status.value))
+        #expect(listed.contains("\"runtime\":\"sh\""))
+        #expect(await provider.secrets(for: created.id) == created.secrets)
+        try await provider.terminate(created.id, by: .local("kolo"))
+    }
+
+    @Test func acksSequencedInputOnceWritten() async throws {
+        let provider = base.makeProvider()
+        let created = try await provider.create(CreateTerminalRequest(command: "cat"), for: .local("kolo"))
+        let attachment = try await provider.attach(created.id, role: .controller, for: .local("kolo"))
+        await attachment.receive(.sequencedInput(seq: 1, Data("one\n".utf8)))
+        await attachment.receive(.sequencedInput(seq: 2, Data("two\n".utf8)))
+        var acks: [UInt64] = []
+        _ = try await base.read(attachment) { frame, _ in
+            if case .inputAck(let seq) = frame { acks.append(seq) }
+            return acks.count == 2
+        }
+        #expect(acks == [1, 2])
+        await attachment.receive(.closeInput)
+        _ = try await base.read(attachment) { frame, _ in frame == .error("closeInput applies only to pipe processes") }
+        try await provider.terminate(created.id, by: .local("kolo"))
+    }
+
+    @Test func refusesPipesAndAnnotatesStatus() async throws {
+        let provider = base.makeProvider()
+        await #expect(throws: PTYProviderError.conflict("this server can't host pipe processes")) {
+            _ = try await provider.create(CreateTerminalRequest(kind: .pipe), for: .local("kolo"))
+        }
+        let created = try await provider.create(CreateTerminalRequest(command: "cat"), for: .local("kolo"))
+        let attachment = try await provider.attach(created.id, role: .observer, for: .local("batty"))
+        let ask = TerminalAttention(level: .review, reason: "diff ready")
+        try await ProcessAccess(provider: provider).setAttention(created.id, ask, secret: created.secrets.status.value)
+        _ = try await base.read(attachment) { frame, _ in frame == .status(TerminalStatusReport(attention: ask)) }
+        #expect(await provider.terminals().first?.attention == ask)
+        try await provider.terminate(created.id, by: .local("kolo"))
+    }
+}

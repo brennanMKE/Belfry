@@ -99,7 +99,7 @@ public final class FrameOutlet: @unchecked Sendable {
 
     static func size(of frame: StreamFrame) -> Int {
         switch frame {
-        case .output(let data), .replay(let data), .input(let data): data.count
+        case .output(let data), .replay(let data), .input(let data), .sequencedInput(_, let data): data.count
         case .error(let message): message.utf8.count
         default: 16
         }

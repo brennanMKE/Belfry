@@ -17,6 +17,7 @@ public enum BelfryProtocolVersion {
 
 public enum BelfryPaths {
     public static let info = "/v1/info"
+    /// GET takes repeated `label=key=value` filters, ANDed.
     public static let terminals = "/v1/terminals"
     /// WebSocket; query `terminal=<id>&role=controller|observer`.
     public static let stream = "/v1/stream"
@@ -77,9 +78,8 @@ public enum TerminalState: Codable, Sendable, Equatable {
     case exited(code: Int32)
 }
 
-/// The device that created a terminal through Belfry. Nil on `TerminalInfo` means the server's
-/// own user opened it locally; host apps use this to keep remote terminals out of local
-/// session restore.
+/// The device that created a terminal through Belfry. Superseded by `TerminalCreator`; kept so
+/// `TerminalInfo.owner` still reads (and is still written on the wire) for device creators.
 public struct TerminalOwner: Codable, Sendable, Hashable {
     public var deviceName: String
     /// The creating device's `KeyPin`, hex.
@@ -107,12 +107,19 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var controller: String?
     public var observerCount: Int
     public var state: TerminalState
-    public var owner: TerminalOwner?
+    /// Who created it; nil when unknown (the server's own user).
+    public var creator: TerminalCreator?
+    public var labels: [String: String]
+    public var kind: TerminalKind
+    public var controllerPolicy: ControllerPolicy
+    public var attention: TerminalAttention
+    public var status: TerminalStatus?
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running,
-                owner: TerminalOwner? = nil) {
+                creator: TerminalCreator? = nil, labels: [String: String] = [:], kind: TerminalKind = .terminal,
+                controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil) {
         self.id = id
         self.title = title
         self.workingDirectory = workingDirectory
@@ -127,7 +134,86 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.controller = controller
         self.observerCount = observerCount
         self.state = state
-        self.owner = owner
+        self.creator = creator
+        self.labels = labels
+        self.kind = kind
+        self.controllerPolicy = controllerPolicy
+        self.attention = attention
+        self.status = status
+    }
+
+    /// The device creator as a `TerminalOwner`; nil for local or unknown creators.
+    @available(*, deprecated, message: "Use creator")
+    public var owner: TerminalOwner? {
+        legacyOwner
+    }
+
+    var legacyOwner: TerminalOwner? {
+        if case .device(let name, let keyHash) = creator { TerminalOwner(deviceName: name, keyHash: keyHash) } else { nil }
+    }
+
+    /// The attention and status a `status` frame carries.
+    public var statusReport: TerminalStatusReport {
+        TerminalStatusReport(attention: attention, status: status)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
+        case controller, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        workingDirectory = try c.decodeIfPresent(String.self, forKey: .workingDirectory)
+        command = try c.decodeIfPresent(String.self, forKey: .command)
+        pid = try c.decodeIfPresent(Int32.self, forKey: .pid)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        lastOutputAt = try c.decodeIfPresent(Date.self, forKey: .lastOutputAt)
+        columns = try c.decode(Int.self, forKey: .columns)
+        rows = try c.decode(Int.self, forKey: .rows)
+        pixelWidth = try c.decodeIfPresent(Int.self, forKey: .pixelWidth) ?? 0
+        pixelHeight = try c.decodeIfPresent(Int.self, forKey: .pixelHeight) ?? 0
+        controller = try c.decodeIfPresent(String.self, forKey: .controller)
+        observerCount = try c.decodeIfPresent(Int.self, forKey: .observerCount) ?? 0
+        state = try c.decode(TerminalState.self, forKey: .state)
+        if let creator = try c.decodeIfPresent(TerminalCreator.self, forKey: .creator) {
+            self.creator = creator
+        } else {
+            creator = try c.decodeIfPresent(TerminalOwner.self, forKey: .owner).map { .device(name: $0.deviceName, keyHash: $0.keyHash) }
+        }
+        labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? [:]
+        kind = try c.decodeIfPresent(TerminalKind.self, forKey: .kind) ?? .terminal
+        controllerPolicy = try c.decodeIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any
+        attention = try c.decodeIfPresent(TerminalAttention.self, forKey: .attention) ?? .none
+        status = try c.decodeIfPresent(TerminalStatus.self, forKey: .status)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(workingDirectory, forKey: .workingDirectory)
+        try c.encodeIfPresent(command, forKey: .command)
+        try c.encodeIfPresent(pid, forKey: .pid)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(lastOutputAt, forKey: .lastOutputAt)
+        try c.encode(columns, forKey: .columns)
+        try c.encode(rows, forKey: .rows)
+        try c.encode(pixelWidth, forKey: .pixelWidth)
+        try c.encode(pixelHeight, forKey: .pixelHeight)
+        try c.encodeIfPresent(controller, forKey: .controller)
+        try c.encode(observerCount, forKey: .observerCount)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(creator, forKey: .creator)
+        // Written for clients built before `creator`; device creators only.
+        try c.encodeIfPresent(legacyOwner, forKey: .owner)
+        try c.encode(labels, forKey: .labels)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(controllerPolicy, forKey: .controllerPolicy)
+        try c.encode(attention, forKey: .attention)
+        try c.encodeIfPresent(status, forKey: .status)
     }
 }
 
@@ -138,15 +224,45 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     public var rows: Int
     public var pixelWidth: Int
     public var pixelHeight: Int
+    /// See `TerminalLabels` for the rules.
+    public var labels: [String: String]
+    public var kind: TerminalKind
+    public var controllerPolicy: ControllerPolicy
+    /// Which of the process's secrets go into its environment (`BelfryEnvironment`). The creator
+    /// gets both in the response either way.
+    public var exportSecrets: [SecretScope]
 
     public init(workingDirectory: String? = nil, command: String? = nil, columns: Int = 80, rows: Int = 24,
-                pixelWidth: Int = 0, pixelHeight: Int = 0) {
+                pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:], kind: TerminalKind = .terminal,
+                controllerPolicy: ControllerPolicy = .any, exportSecrets: [SecretScope] = [.status]) {
         self.workingDirectory = workingDirectory
         self.command = command
         self.columns = columns
         self.rows = rows
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
+        self.labels = labels
+        self.kind = kind
+        self.controllerPolicy = controllerPolicy
+        self.exportSecrets = exportSecrets
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workingDirectory, command, columns, rows, pixelWidth, pixelHeight, labels, kind, controllerPolicy, exportSecrets
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(workingDirectory: try c.decodeIfPresent(String.self, forKey: .workingDirectory),
+                  command: try c.decodeIfPresent(String.self, forKey: .command),
+                  columns: try c.decodeIfPresent(Int.self, forKey: .columns) ?? 80,
+                  rows: try c.decodeIfPresent(Int.self, forKey: .rows) ?? 24,
+                  pixelWidth: try c.decodeIfPresent(Int.self, forKey: .pixelWidth) ?? 0,
+                  pixelHeight: try c.decodeIfPresent(Int.self, forKey: .pixelHeight) ?? 0,
+                  labels: try c.decodeIfPresent([String: String].self, forKey: .labels) ?? [:],
+                  kind: try c.decodeIfPresent(TerminalKind.self, forKey: .kind) ?? .terminal,
+                  controllerPolicy: try c.decodeIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any,
+                  exportSecrets: try c.decodeIfPresent([SecretScope].self, forKey: .exportSecrets) ?? [.status])
     }
 }
 

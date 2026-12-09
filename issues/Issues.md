@@ -304,7 +304,7 @@ Work milestones in order; the issue number is only filing order. Each issue's No
 |---|---|
 | M0 Browser UI on a Mac | 0001-0006, 0015 |
 | M1 Peer identity | 0007 (blocked on a PhotonHTTP release) |
-| M2 Protocol v1 freeze | 0008, 0009, 0010 (awaiting the owner's approval) |
+| M2 Protocol v1 freeze | 0008, 0009, 0010 |
 | M3 Local socket tier | 0011 (needs a PhotonHTTP change) |
 | M4 Discovery | 0012 |
 | M5 Account binding | 0013 (four decisions pending) |

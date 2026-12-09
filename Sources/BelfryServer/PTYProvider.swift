@@ -3,20 +3,44 @@
 import BelfryProtocol
 import Foundation
 
-/// Who is asking. Until PhotonHTTP exposes the peer certificate to handlers, the server can
-/// only say "a paired device" (see docs/plan.md, PhotonHTTP requirements).
+/// Who is asking: a paired device (with `keyHash`), or a same-user client on this Mac (with
+/// `localClient`), or the server's own user with neither.
 public struct ClientIdentity: Sendable, Hashable {
+    /// Display name, shown as a terminal's controller.
     public var deviceName: String
     public var keyHash: String?
+    /// A local client's self-declared name (`batty`, `kolo`, `browser`).
+    public var localClient: String?
 
-    public init(deviceName: String, keyHash: String? = nil) {
+    public init(deviceName: String, keyHash: String? = nil, localClient: String? = nil) {
         self.deviceName = deviceName
         self.keyHash = keyHash
+        self.localClient = localClient
     }
 
-    /// What a provider records on terminals this client creates.
+    /// A same-user client on this Mac.
+    public static func local(_ client: String, displayName: String? = nil) -> ClientIdentity {
+        ClientIdentity(deviceName: displayName ?? client, localClient: client)
+    }
+
+    /// What a provider records as the creator of terminals this client creates.
+    public var creator: TerminalCreator? {
+        if let keyHash { return .device(name: deviceName, keyHash: keyHash) }
+        return localClient.map { .local(client: $0) }
+    }
+
+    @available(*, deprecated, message: "Use creator")
     public var owner: TerminalOwner? {
         keyHash.map { TerminalOwner(deviceName: deviceName, keyHash: $0) }
+    }
+
+    /// Whether this client created `terminal`: the same device key, or the same local client name.
+    public func isCreator(of terminal: TerminalInfo) -> Bool {
+        switch terminal.creator {
+        case .device(_, let hash): hash == keyHash
+        case .local(let client): keyHash == nil && client == localClient
+        case nil: false
+        }
     }
 }
 
@@ -28,13 +52,30 @@ public enum PTYProviderError: Error, Sendable, Equatable {
     /// exited one).
     case conflict(String)
     case spawnFailed(String)
+    /// The request's contents are invalid (labels out of range, say). HTTP 400.
+    case invalidRequest(String)
+}
+
+/// A change to a terminal's annotations, already validated and authorized by the server
+/// (`ProcessAccess`). The provider stores it and tells attached clients: `.labels` in a
+/// `metadata` frame, `.attention` and `.status` in a `status` frame.
+public enum TerminalAnnotation: Sendable, Equatable {
+    /// The complete new label set.
+    case labels([String: String])
+    case attention(TerminalAttention)
+    /// Nil clears it.
+    case status(TerminalStatus?)
 }
 
 /// The seam between Belfry and whatever owns the PTYs: Batty's BattyHost through a gateway, a
 /// test provider, or a standalone one later. Belfry never spawns processes itself.
 public protocol PTYProvider: Sendable {
     func terminals() async -> [TerminalInfo]
-    func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> TerminalInfo
+    /// Records `client.creator`, the request's labels, kind and controller policy. Generates the
+    /// process's secrets (`ProcessSecrets.generate()`), puts the ones in `exportSecrets` and
+    /// `BELFRY_TERMINAL_ID` in its environment, keeps them for `secrets(for:)`, and returns them
+    /// only here. Throws `conflict` for a kind it can't host. Never logs secrets.
+    func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal
     func terminate(_ id: String, by client: ClientIdentity) async throws
     /// Drops an exited terminal's record. Throws `conflict` while it is still running.
     func forget(_ id: String, by client: ClientIdentity) async throws
@@ -42,6 +83,10 @@ public protocol PTYProvider: Sendable {
     /// the first with `.role(.observer)`). The replay snapshot and the live subscription must be
     /// taken atomically, so no output is lost or repeated between them.
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment
+    /// Applies an annotation the server has checked. Throws `notFound` for an unknown id.
+    func annotate(_ id: String, _ annotation: TerminalAnnotation) async throws
+    /// The secrets made at create, for the server to check a caller's secret against.
+    func secrets(for id: String) async -> ProcessSecrets?
 }
 
 public protocol TerminalAttachment: Sendable {
@@ -51,13 +96,28 @@ public protocol TerminalAttachment: Sendable {
     var replay: Data { get }
     /// The PTY's grid at attach.
     var grid: TerminalGrid { get }
-    /// Live frames after attach: `.output`, `.geometry`, `.metadata`, `.role`, `.exited`, `.error`. Finishes
+    /// Attention and status at attach, sent after `.geometry` when non-nil. Nil when neither is set.
+    var statusReport: TerminalStatusReport? { get }
+    /// Live frames after attach: `.output`, `.geometry`, `.metadata`, `.status`, `.inputAck` (to the
+    /// sender only), `.role`, `.exited`, `.error`. Finishes
     /// when the terminal exits or the attachment ends. Replay frames here are dropped. Bound it
     /// (`FrameOutlet`), so a client that stops reading can't make the server hold output without limit.
     var frames: AsyncStream<StreamFrame> { get }
-    /// A frame from the client, already checked by `StreamGate`.
+    /// A frame from the client, already checked by `StreamGate`. Answer `.sequencedInput` with
+    /// `.inputAck(seq)` once its bytes are written.
     func receive(_ frame: StreamFrame) async
     func detach() async
+}
+
+extension TerminalAttachment {
+    public var statusReport: TerminalStatusReport? { nil }
+}
+
+extension TerminalInfo {
+    /// What a new attachment sends after `.geometry`: nil when there is no attention or status.
+    public var statusReportIfSet: TerminalStatusReport? {
+        attention.level == .none && attention.reason == nil && status == nil ? nil : statusReport
+    }
 }
 
 /// Role enforcement on frames from the client, independent of the provider, so an observer is
@@ -66,8 +126,8 @@ public enum StreamGate {
     /// Whether a provider's live frame may go to the client.
     public static func isLiveServerFrame(_ frame: StreamFrame) -> Bool {
         switch frame {
-        case .output, .geometry, .metadata, .exited, .role, .error: true
-        case .replay, .replayEnd, .input, .resize: false
+        case .output, .geometry, .metadata, .exited, .role, .error, .inputAck, .status: true
+        case .replay, .replayEnd, .input, .resize, .sequencedInput, .closeInput: false
         }
     }
 
@@ -88,7 +148,7 @@ public enum StreamGate {
         case .resize(let grid) where grid.columns == 0 || grid.rows == 0
             || grid.columns > maxGridCells || grid.rows > maxGridCells:
             return .refuse(.error("grid out of range"))
-        case .input, .resize: return .forward
+        case .input, .resize, .sequencedInput, .closeInput: return .forward
         default: return .refuse(.error("not a client frame"))
         }
     }

@@ -23,13 +23,27 @@ public struct BelfryServer: Sendable {
         /// Nil serves cleartext; only for tests and loopback development.
         public var identity: TLSIdentity?
         public var info: ServerInfo
+        /// WebSocket ping/pong on terminal streams: a peer silent for `interval` is pinged, and
+        /// dropped when nothing arrives within `timeout`, so a dead controller doesn't linger.
+        public var streamKeepalive: WebSocketConfiguration.Keepalive?
 
-        public init(host: String = "127.0.0.1", port: UInt16 = 0, identity: TLSIdentity? = nil, info: ServerInfo) {
+        public init(host: String = "127.0.0.1", port: UInt16 = 0, identity: TLSIdentity? = nil, info: ServerInfo,
+                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive) {
             self.host = host
             self.port = port
             self.identity = identity
             self.info = info
+            self.streamKeepalive = streamKeepalive
         }
+    }
+
+    /// Ping after 20 s of silence, drop 10 s later: a vanished peer is gone within about 30 s.
+    public static let defaultStreamKeepalive = WebSocketConfiguration.Keepalive(interval: .seconds(20), timeout: .seconds(10))
+
+    /// The WebSocket settings for terminal streams with `keepalive`. Shared with the browser UI.
+    public static func streamConfiguration(keepalive: WebSocketConfiguration.Keepalive? = defaultStreamKeepalive,
+                                           maxMessageSize: Int = 16 * 1024 * 1024) -> WebSocketConfiguration {
+        WebSocketConfiguration(maxFrameSize: maxMessageSize, maxMessageSize: maxMessageSize, keepalive: keepalive)
     }
 
     public let configuration: Configuration
@@ -142,10 +156,15 @@ public struct BelfryServer: Sendable {
                     return try Self.failure(error)
                 }
             }
-            GET(BelfryPaths.terminals) { _, context in
+            GET(BelfryPaths.terminals) { request, context in
+                guard let filter = Self.labelFilter(request.string(of: request.query)) else {
+                    return try Self.json(ErrorBody(error: "label filters are key=value"), status: .badRequest)
+                }
                 do {
                     let caller = try caller(context)
-                    return try Self.json(await provider.terminals().filter(caller.canSee))
+                    return try Self.json(await provider.terminals().filter {
+                        caller.canSee($0) && TerminalLabels.matches($0.labels, filter)
+                    })
                 } catch {
                     return try Self.failure(error)
                 }
@@ -159,6 +178,7 @@ public struct BelfryServer: Sendable {
                 do {
                     let caller = try caller(context)
                     try caller.checkCreate()
+                    try Self.validate(create)
                     return try Self.json(try await provider.create(create, for: caller.identity), status: .created)
                 } catch {
                     return try Self.failure(error)
@@ -242,7 +262,8 @@ public struct BelfryServer: Sendable {
         let liveStreams = self.liveStreams
         let devices = self.devices
         let identify = self.identify
-        return WebSocketUpgrade(path: BelfryPaths.stream) { socket, request in
+        return WebSocketUpgrade(path: BelfryPaths.stream,
+                                configuration: Self.streamConfiguration(keepalive: configuration.streamKeepalive)) { socket, request in
             let query = Self.queryItems(request.query)
             let caller: Caller
             do throws(PTYProviderError) {
@@ -275,13 +296,23 @@ public struct BelfryServer: Sendable {
     /// Runs one terminal stream on an accepted WebSocket: attach with the `terminal` and `role`
     /// query items, send the opening frames, then relay live frames out and checked client
     /// frames in until either side ends. Shared with the browser UI. With `liveStreams`, the
-    /// stream is registered under the client's key so unpairing can drop it.
+    /// stream is registered under the client's key so unpairing can drop it. A controller attach
+    /// to a `creatorOnly` process is checked with `ProcessAccess.checkControl` and `secret`.
     public static func serveStream(socket: WebSocket, query: String, provider: any PTYProvider,
-                                   client: ClientIdentity, liveStreams: LiveStreams? = nil) async throws {
+                                   client: ClientIdentity, liveStreams: LiveStreams? = nil,
+                                   secret: String? = nil) async throws {
         let query = queryItems(query)
         guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
             try await socket.close(code: .policyViolation, reason: "terminal and role required")
             return
+        }
+        if role == .controller {
+            do throws(PTYProviderError) {
+                try await ProcessAccess(provider: provider).checkControl(id, by: client, secret: secret)
+            } catch {
+                try await refuse(socket, error)
+                return
+            }
         }
         let attachment: any TerminalAttachment
         do {
@@ -363,6 +394,7 @@ public struct BelfryServer: Sendable {
         }
         frames.append(.replayEnd)
         frames.append(.geometry(attachment.grid))
+        if let report = attachment.statusReport { frames.append(.status(report)) }
         return frames
     }
 
@@ -384,6 +416,7 @@ public struct BelfryServer: Sendable {
         // as NSURLErrorClientCertificateRequired (-1206) and drops the body.
         case .notPermitted, .conflict: 409
         case .spawnFailed: 500
+        case .invalidRequest: 400
         }
         return try json(ErrorBody(error: message(for: error)), status: HTTPStatus(code: status))
     }
@@ -392,7 +425,31 @@ public struct BelfryServer: Sendable {
         switch error {
         case .notFound(let id): "no terminal \(id)"
         case .notPermitted(let why): "not permitted: \(why)"
-        case .conflict(let why), .spawnFailed(let why): why
+        case .conflict(let why), .spawnFailed(let why), .invalidRequest(let why): why
+        }
+    }
+
+    /// Checks what a create request asks for before the provider sees it.
+    public static func validate(_ request: CreateTerminalRequest) throws(PTYProviderError) {
+        if let problem = TerminalLabels.problem(with: request.labels) { throw .invalidRequest(problem) }
+    }
+
+    /// The `label=key=value` filters in a query, or nil when one is malformed.
+    static func labelFilter(_ query: String) -> [String: String]? {
+        var filter: [String: String] = [:]
+        for (key, value) in queryPairs(query) where key == "label" {
+            guard let pair = TerminalLabels.parse(value) else { return nil }
+            filter[pair.key] = pair.value
+        }
+        return filter
+    }
+
+    /// Every `key=value` pair in order, repeats kept.
+    static func queryPairs(_ query: String) -> [(String, String)] {
+        query.split(separator: "&").compactMap { pair in
+            let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            guard let key = parts.first?.removingPercentEncoding else { return nil }
+            return (key, parts.count > 1 ? (parts[1].removingPercentEncoding ?? "") : "")
         }
     }
 

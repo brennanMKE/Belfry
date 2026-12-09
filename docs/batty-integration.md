@@ -95,9 +95,9 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
 
 | Terminal | Listed and observable | Control, `DELETE`, forget |
 |---|---|---|
-| created by this device (`owner.keyHash` is its pin) | always | with `controlOwn` |
+| created by this device (`creator` is `.device` with its pin) | always | with `controlOwn` |
 | created by another device | with `observeOthers` | never |
-| opened by the server's own user (`owner == nil`) | with `observeLocal` | never (observe only) |
+| created on this Mac (`creator` is `.local(client)` or nil) | with `observeLocal` | never (observe only) |
 
 - `POST /v1/terminals` needs `controlOwn`. `mcp` is reserved for `/mcp` (not built).
 - New devices get `.standard` (`controlOwn`, `observeOthers`). `observeLocal` is the opt-in for
@@ -157,29 +157,40 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 |---|---|
 | `GET /v1/info` | `ServerInfo`: name, version, protocol range, server key hash |
 | `GET /v1/device` | `DeviceInfo`: the calling device's name, key hash and permission names |
-| `GET /v1/terminals` | `[TerminalInfo]` the calling device may see |
-| `POST /v1/terminals` with `CreateTerminalRequest` | `201 TerminalInfo` |
+| `GET /v1/terminals[?label=k=v...]` | `[TerminalInfo]` the calling device may see; repeated `label` filters AND together (`400` if one isn't `key=value` with a valid key) |
+| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
 
-Errors: JSON `ErrorBody { error }` with `404` (no such terminal, or one this device may not see),
+Errors: JSON `ErrorBody { error }` with `400` (invalid body, labels or filter;
+`PTYProviderError.invalidRequest`), `404` (no such terminal, or one this device may not see),
 `409` (not permitted, or the terminal's state doesn't allow it) or `500`. **Belfry never sends `403`**: over a
 client-certificate connection, Apple's URL loading reports any 403 as
 `NSURLErrorClientCertificateRequired` (-1206) and drops the body.
 
 `CreateTerminalRequest`: `workingDirectory`, `command`, `columns`, `rows`, `pixelWidth`,
-`pixelHeight`. Remote clients never send argv or environment: the server builds the spawn
-environment (see "Local tier").
+`pixelHeight`, `labels` (default empty), `kind` (`terminal` default, `pipe`), `controllerPolicy`
+(`any` default, `creatorOnly`), `exportSecrets` (`[status]` default; see "Agent processes").
+Every new field may be omitted. Remote clients never send argv or environment: the server builds
+the spawn environment (see "Local tier").
 
 `TerminalInfo`: `id`, `title`, `workingDirectory`, `command`, `pid`, `createdAt`, `lastOutputAt`,
 `columns`, `rows`, `pixelWidth`, `pixelHeight`, `controller` (display name, nil when none), `observerCount`, `state`
-(`running` / `exited(code)`), `owner`.
+(`running` / `exited(code)`), `creator`, `labels`, `kind`, `controllerPolicy`, `attention`,
+`status`, and the legacy `owner`. Decoding fills defaults for any of the new fields that are
+missing, so older servers still decode.
 
-`owner` (`TerminalOwner`: `deviceName`, `keyHash`) is the device that created the terminal
-through Belfry; nil means the server's own user opened it locally. Batty keeps terminals with an
-owner out of its local-restore reaping. Providers fill it from `ClientIdentity.owner`; the server
-passes the calling paired device's name and pin, and permissions depend on it, so a provider
-must record it faithfully.
+`creator` (`TerminalCreator`) replaces `owner`. JSON is flat: `{"type":"device","deviceName",
+"keyHash"}` for a paired device (from its TLS pin) or `{"type":"local","client":"kolo"}` for a
+same-user client on this Mac (self-declared on the local tier: a label, not a credential). Nil
+means unknown (the server's own user, from before creators). Providers fill it from
+`ClientIdentity.creator`; permissions depend on it, so a provider must record it faithfully.
+**Compatibility:** for a `.device` creator the server still writes `owner` (`TerminalOwner {
+deviceName, keyHash }`), and a decoder reads `owner` when `creator` is missing. Swift's
+`TerminalInfo.owner` and `ClientIdentity.owner` remain as deprecated read-only views; the
+`TerminalInfo` init takes `creator:` instead of `owner:`. Batty should key its restore reaping on
+`creator == .local(client: "batty")` (its own processes only) instead of `owner == nil`, so it
+never reaps kolo's.
 
 ## Stream
 
@@ -194,26 +205,90 @@ Server to client, always in this order:
    live path at `replayEnd`.**
 3. `geometry(TerminalGrid)`: the PTY grid at attach. `TerminalGrid` is columns, rows, pixel
    width and pixel height (UInt16 each; pixels 0 when unknown).
-4. Live frames: `output(Data)`, `geometry` (on every controller resize; observers render that
-   exact grid), `metadata(TerminalMetadata)` (title and/or working directory changed; JSON, nil
-   fields unchanged), `role(TerminalRole)` (this client's role changed),
+4. `status(TerminalStatusReport)`, only when the terminal has attention or a status.
+5. Live frames: `output(Data)`, `geometry` (on every controller resize; observers render that
+   exact grid), `metadata(TerminalMetadata)` (title, working directory and/or the full new
+   `labels` changed; JSON, nil fields unchanged), `status(TerminalStatusReport)` (attention or
+   status changed; JSON `{attention, status}`, the full current values), `inputAck(seq)` (to the
+   sender only), `role(TerminalRole)` (this client's role changed),
    `exited(code, runtimeMilliseconds)`, `error(String)`.
 
-The server builds 1 to 3 itself from the attachment's `replay` and `grid`, and drops
+Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 5, `role` 6,
+`error` 7, `replay` 8, `replayEnd` 9, `metadata` 10, `sequencedInput` 11, `inputAck` 12,
+`closeInput` 13, `status` 14. Kinds are only ever added, never renumbered; **a client skips a kind
+it doesn't know** (`BelfryStream` does; the web UI does). Integers are big-endian.
+
+The server builds 1 to 4 itself from the attachment's `replay`, `grid` and `statusReport`, and drops
 replay frames a provider puts in its live `frames`, so the ordering holds whatever the provider
 does. The provider must take the replay snapshot and the live subscription atomically.
 
 A stream the device isn't permitted to open (see "Permissions") gets a single `error` frame and
-a 1008 close instead of 1 to 3.
+a 1008 close instead of 1 to 4. So does a controller attach to a `creatorOnly` process by anyone
+but its creator (see "Agent processes").
 
-Client to server: `input(Data)` and `resize(TerminalGrid)`, from the controller only.
-`StreamGate` refuses them from observers with an `error` frame even if a provider forgets to.
+Client to server, from the controller only: `input(Data)`; `sequencedInput(seq: UInt64, Data)`
+(8-byte seq, then the bytes), answered by `inputAck(seq)` once the bytes are written to the PTY
+master or pipe (written, not acted on; never sent if the process ends first); `resize(TerminalGrid)`;
+`closeInput` (EOF on a pipe's stdin; a terminal answers with an `error` frame). `StreamGate`
+refuses them from observers with an `error` frame even if a provider forgets to.
+
+Liveness is WebSocket ping/pong, not a frame: the server pings a stream that has been silent for
+20 s and drops it if nothing arrives within 10 s (`Configuration.streamKeepalive`,
+`BelfryServer.defaultStreamKeepalive`), so a dead controller is detached within about 30 s.
+URLSession and browsers answer pings themselves; `BelfryStream.ping()` checks the server.
 
 Roles: one controller per terminal. A second controller attaching demotes the first, which
 receives `role(.observer)`; its later input is refused.
 
 Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
 clients receive `exited(code)` and the stream finishes.
+
+## Agent processes
+
+Built and tested (issue 0010), from `../Batty/docs/design/agent-ptys-agora-belfry.md` and
+`docs/agent-cli.md`. Belfry stays agent-agnostic: it stores and relays these fields and never
+reads output, screens or the status body.
+
+- **Labels:** `[String: String]` set at create, read in `TerminalInfo`, filtered with
+  `?label=k=v`. Keys `[a-z0-9._-]` 1 to 64 bytes, values up to 256 bytes, at most 32
+  (`TerminalLabels`). Updated only on the local tier, with the control secret.
+- **`kind`:** `terminal` or `pipe`. Providers that can't host pipes refuse at create with
+  `conflict` (409); `ShellProvider` does. Pipe hosting itself, and how pipe output carries its
+  stdout/stderr tag, come later as added frame kinds.
+- **`controllerPolicy: creatorOnly`:** only the creator may attach as controller (and so send
+  input or resize); everyone else, Batty and the browser included, observes. A device creator is
+  recognised by its pin; a local creator by its client name plus the control secret. A creator's
+  controller attach always takes control, demoting the current controller as usual. Ending a
+  process is not gated: the server's user may end any process.
+- **`attention`** `{ level: none|question|approval|review, reason }` (reason one line, at most
+  256 bytes) and opaque **`status`** `{ schema, body }` (schema 1 to 64 bytes, body up to 16 KiB,
+  usually JSON, never parsed). Read in `TerminalInfo` and `status` frames; posted only on the
+  local tier, never by a stream frame.
+- **Per-process secrets:** the provider generates a control and a status secret per process
+  (`ProcessSecrets.generate()`, 32 random bytes, base64url). They go to the creator only, in the
+  create response's `secrets { control, status }`, and never appear in `TerminalInfo`, frames or
+  logs (`ProcessSecret`'s description is redacted). The process gets `BELFRY_TERMINAL_ID` and the
+  secrets named in `exportSecrets` in its environment: `BELFRY_STATUS_SECRET` by default,
+  `BELFRY_CONTROL_SECRET` only when asked (`BelfryEnvironment`). The control secret allows input,
+  signals, labels and controller attach on a `creatorOnly` process, and everything the status
+  secret allows; the status secret allows attention and status for that one process. Compared in
+  constant time; a refusal (`409 not permitted: this needs the process's <scope> secret`) never
+  says which secret was wrong. On the local tier a secret travels in the `Belfry-Secret` header
+  (`BelfryHeaders.secret`), never a query string. Same-user processes can read each other's
+  environment, so secrets stop mistakes and confused agents, not malware running as the user.
+- **Server API for the local tier (0011):** `ProcessAccess(provider:)` checks and applies:
+  `setAttention(_:_:secret:)`, `setStatus(_:_:secret:)`, `updateLabels(_:set:remove:secret:)`,
+  `checkControl(_:by:secret:)` (for input and signals), `authorize(_:secret:needs:)`.
+  `BelfryServer.serveStream(..., secret:)` runs `checkControl` on controller attach.
+- **Provider seam changes:** `create` returns `CreatedTerminal` (reads through to its
+  `TerminalInfo` with `created.id` etc.); new `annotate(_:_:)` (`TerminalAnnotation`: `.labels`,
+  `.attention`, `.status`; the provider sends `metadata` / `status` frames) and
+  `secrets(for:)`; `TerminalAttachment.statusReport` (default nil; return
+  `info.statusReportIfSet`); answer `sequencedInput` with `inputAck` once written; `ClientIdentity`
+  gains `localClient`, `creator`, `isCreator(of:)` and `.local(_:)`; `PTYProviderError` gains
+  `invalidRequest` (400).
+- **Restore:** `restoreComplete` (local tier) reaps only unclaimed processes whose creator is the
+  caller's own local client, so a Batty relaunch never kills kolo's processes.
 
 ## Local tier (decided, not built)
 
@@ -237,9 +312,9 @@ never routed on TCP:
 | kill(signal) | local: `POST /v1/local/terminals/{id}/signal`; remote has only `DELETE` |
 | close (HUP, TERM, KILL escalation, reap) | `DELETE /v1/terminals/{id}` (provider escalates) |
 | forget | `POST /v1/terminals/{id}/forget` (public, owner-scoped) |
-| restoreComplete(claimed) | local: `POST /v1/local/restore-complete`; reaps only unclaimed terminals with `owner == nil` |
+| restoreComplete(claimed) | local: `POST /v1/local/restore-complete`; reaps only unclaimed terminals whose `creator` is the caller's local client |
 | title/cwd changes | `metadata` frame (public) |
-| heartbeat | WebSocket ping/pong |
+| heartbeat | WebSocket ping/pong (server keepalive, 20 s + 10 s) |
 | shutdown | local only, host-specific |
 | error | `ErrorBody` / `error` frame |
 
@@ -286,6 +361,19 @@ revision of https://github.com/brennanMKE/Belfry.
 - 2026-12-08: discovery (issue 0012): `BelfryAdvertiser` (BelfryServer), `BelfryBrowser`,
   `DiscoveredServer`, `TailnetStatus` (BelfryClient), `BelfryDiscovery`, `BelfryServiceTXT`,
   `DNSTXTRecord`, `DiscoveryScope` (BelfryProtocol). See "Discovery". No wire change.
+- 2026-12-08: agent-PTY protocol items (issue 0010), see "Agent processes" and "Stream":
+  `TerminalInfo` gains `creator` (replacing `owner`, which is still written for device creators
+  and read when `creator` is missing), `labels`, `kind`, `controllerPolicy`, `attention`,
+  `status`; `CreateTerminalRequest` gains `labels`, `kind`, `controllerPolicy`, `exportSecrets`;
+  `POST /v1/terminals` returns `CreatedTerminal` (`TerminalInfo` fields + `secrets`) and validates
+  labels (400); `GET /v1/terminals?label=k=v`; frames `sequencedInput` 11, `inputAck` 12,
+  `closeInput` 13, `status` 14, and `labels` in `metadata`; status frame after `geometry` on
+  attach when set; clients skip unknown frame kinds; WebSocket keepalive configurable
+  (`streamKeepalive`); `ProcessAccess`, `ProcessSecret(s)`, `SecretScope`, `BelfryEnvironment`,
+  `BelfryHeaders`; provider seam: `create` → `CreatedTerminal`, `annotate`, `secrets(for:)`,
+  `TerminalAttachment.statusReport`, `ClientIdentity.localClient`/`creator`;
+  `PTYProviderError.invalidRequest`; `BelfryClient.create` returns `CreatedTerminal`,
+  `terminals(labels:)`, `BelfryStream.ping()`. The browser's creator is `.local("browser")`.
 
 ## Later: multiplexed connection
 

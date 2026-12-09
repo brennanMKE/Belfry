@@ -9,6 +9,7 @@ import Foundation
 actor EchoProvider: PTYProvider {
     private struct Terminal {
         var info: TerminalInfo
+        var secrets: ProcessSecrets
         var scrollback = Data()
         var attachments: [UUID: EchoAttachment] = [:]
         var controller: UUID?
@@ -21,16 +22,39 @@ actor EchoProvider: PTYProvider {
         terminals.values.map(\.info).sorted { $0.id < $1.id }
     }
 
-    func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> TerminalInfo {
+    func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
+        guard request.kind == .terminal else { throw PTYProviderError.conflict("no pipes here") }
         let id = "t\(nextID)"
         nextID += 1
         let info = TerminalInfo(id: id, title: request.command ?? "echo", workingDirectory: request.workingDirectory,
                                 command: request.command, createdAt: Date(), columns: request.columns,
                                 rows: request.rows, pixelWidth: request.pixelWidth, pixelHeight: request.pixelHeight,
-                                owner: client.owner)
-        terminals[id] = Terminal(info: info)
-        return info
+                                creator: client.creator, labels: request.labels, kind: request.kind,
+                                controllerPolicy: request.controllerPolicy)
+        let secrets = ProcessSecrets.generate()
+        terminals[id] = Terminal(info: info, secrets: secrets)
+        return CreatedTerminal(terminal: info, secrets: secrets)
     }
+
+    func annotate(_ id: String, _ annotation: TerminalAnnotation) async throws {
+        guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
+        let frame: StreamFrame
+        switch annotation {
+        case .labels(let labels):
+            terminal.info.labels = labels
+            frame = .metadata(TerminalMetadata(labels: labels))
+        case .attention(let attention):
+            terminal.info.attention = attention
+            frame = .status(terminal.info.statusReport)
+        case .status(let status):
+            terminal.info.status = status
+            frame = .status(terminal.info.statusReport)
+        }
+        for attachment in terminal.attachments.values { attachment.continuation.yield(frame) }
+        terminals[id] = terminal
+    }
+
+    func secrets(for id: String) async -> ProcessSecrets? { terminals[id]?.secrets }
 
     func terminate(_ id: String, by client: ClientIdentity) async throws {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
@@ -55,7 +79,8 @@ actor EchoProvider: PTYProvider {
         guard terminal.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
         let grid = TerminalGrid(columns: UInt16(terminal.info.columns), rows: UInt16(terminal.info.rows),
                                 pixelWidth: UInt16(terminal.info.pixelWidth), pixelHeight: UInt16(terminal.info.pixelHeight))
-        let attachment = EchoAttachment(provider: self, terminal: id, role: role, replay: terminal.scrollback, grid: grid)
+        let attachment = EchoAttachment(provider: self, terminal: id, role: role, replay: terminal.scrollback, grid: grid,
+                                        statusReport: terminal.info.statusReportIfSet)
         if role == .controller {
             if let previous = terminal.controller, let demoted = terminal.attachments[previous] {
                 demoted.setRole(.observer)
@@ -81,6 +106,10 @@ actor EchoProvider: PTYProvider {
             terminal.scrollback.append(bytes)
             terminal.info.lastOutputAt = Date()
             for other in terminal.attachments.values { other.continuation.yield(.output(bytes)) }
+        case .sequencedInput(let seq, let bytes):
+            terminal.scrollback.append(bytes)
+            for other in terminal.attachments.values { other.continuation.yield(.output(bytes)) }
+            terminal.attachments[attachment]?.continuation.yield(.inputAck(seq: seq))
         case .resize(let grid):
             terminal.info.columns = Int(grid.columns)
             terminal.info.rows = Int(grid.rows)
@@ -113,17 +142,20 @@ final class EchoAttachment: TerminalAttachment, @unchecked Sendable {
     let terminal: String
     let replay: Data
     let grid: TerminalGrid
+    let statusReport: TerminalStatusReport?
     let frames: AsyncStream<StreamFrame>
     let continuation: AsyncStream<StreamFrame>.Continuation
     private let lock = NSLock()
     private var currentRole: TerminalRole
 
-    init(provider: EchoProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid) {
+    init(provider: EchoProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid,
+         statusReport: TerminalStatusReport?) {
         self.provider = provider
         self.terminal = terminal
         self.currentRole = role
         self.replay = replay
         self.grid = grid
+        self.statusReport = statusReport
         (frames, continuation) = AsyncStream.makeStream()
     }
 

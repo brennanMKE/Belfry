@@ -22,15 +22,20 @@ public struct TerminalGrid: Sendable, Hashable, Codable {
 public struct TerminalMetadata: Sendable, Hashable, Codable {
     public var title: String?
     public var workingDirectory: String?
+    /// The full new label set, when labels changed.
+    public var labels: [String: String]?
 
-    public init(title: String? = nil, workingDirectory: String? = nil) {
+    public init(title: String? = nil, workingDirectory: String? = nil, labels: [String: String]? = nil) {
         self.title = title
         self.workingDirectory = workingDirectory
+        self.labels = labels
     }
 }
 
 /// One binary WebSocket message on a terminal stream: a 1-byte type, then the payload.
 /// WebSocket already delimits messages, so there is no length prefix. Integers are big-endian.
+/// Kinds are only ever added; a client skips a kind it doesn't know (`DecodeError.unknownType`).
+/// Liveness is WebSocket ping/pong, not a frame.
 public enum StreamFrame: Sendable, Equatable {
     /// Server → client: scrollback captured before this client attached. Sent first, then
     /// `.replayEnd`. Clients must not answer terminal queries (DA, DSR) found in replay.
@@ -54,9 +59,20 @@ public enum StreamFrame: Sendable, Equatable {
     case error(String)
     /// Server → client: the title or working directory changed. JSON payload.
     case metadata(TerminalMetadata)
+    /// Client → server: input with a client-chosen sequence number, answered by `.inputAck`.
+    /// Refused from observers.
+    case sequencedInput(seq: UInt64, Data)
+    /// Server → client: the input with this sequence number was written to the PTY or pipe.
+    /// It acknowledges the write, not the program acting on it.
+    case inputAck(seq: UInt64)
+    /// Client → server: end of file on a pipe process's stdin. Refused from observers.
+    case closeInput
+    /// Server → client: attention or status changed (and on attach, when either is set). JSON.
+    case status(TerminalStatusReport)
 
     enum Kind: UInt8 {
         case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd, metadata
+        case sequencedInput, inputAck, closeInput, status
     }
 
     public enum DecodeError: Error, Equatable {
@@ -98,6 +114,18 @@ public enum StreamFrame: Sendable, Equatable {
         case .metadata(let metadata):
             data.append(Kind.metadata.rawValue)
             data.append((try? BelfryJSON.encoder().encode(metadata)) ?? Data("{}".utf8))
+        case .sequencedInput(let seq, let bytes):
+            data.append(Kind.sequencedInput.rawValue)
+            data.appendBigEndian(seq)
+            data.append(bytes)
+        case .inputAck(let seq):
+            data.append(Kind.inputAck.rawValue)
+            data.appendBigEndian(seq)
+        case .closeInput:
+            data.append(Kind.closeInput.rawValue)
+        case .status(let report):
+            data.append(Kind.status.rawValue)
+            data.append((try? BelfryJSON.encoder().encode(report)) ?? Data("{}".utf8))
         }
         return data
     }
@@ -137,13 +165,27 @@ public enum StreamFrame: Sendable, Equatable {
                 throw .malformed(first)
             }
             self = .metadata(metadata)
+        case .sequencedInput:
+            guard payload.count >= 8 else { throw .malformed(first) }
+            self = .sequencedInput(seq: payload.bigEndian(at: 0), Data(payload.dropFirst(8)))
+        case .inputAck:
+            guard payload.count == 8 else { throw .malformed(first) }
+            self = .inputAck(seq: payload.bigEndian(at: 0))
+        case .closeInput:
+            guard payload.isEmpty else { throw .malformed(first) }
+            self = .closeInput
+        case .status:
+            guard let report = try? BelfryJSON.decoder().decode(TerminalStatusReport.self, from: payload) else {
+                throw .malformed(first)
+            }
+            self = .status(report)
         }
     }
 
     /// Whether only a controller may send this frame.
     public var requiresController: Bool {
         switch self {
-        case .input, .resize: true
+        case .input, .resize, .sequencedInput, .closeInput: true
         default: false
         }
     }

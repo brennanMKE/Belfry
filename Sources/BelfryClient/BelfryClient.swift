@@ -36,9 +36,15 @@ public final class BelfryClient: Sendable {
         return info
     }
 
-    /// The terminals this device may see: its own, and others' as its permissions allow.
-    public func terminals() async throws -> [TerminalInfo] {
-        try await get(BelfryPaths.terminals)
+    /// The terminals this device may see: its own, and others' as its permissions allow. With
+    /// `labels`, only those carrying every pair.
+    public func terminals(labels: [String: String] = [:]) async throws -> [TerminalInfo] {
+        guard !labels.isEmpty else { return try await get(BelfryPaths.terminals) }
+        var components = URLComponents(url: url(BelfryPaths.terminals), resolvingAgainstBaseURL: false)!
+        components.percentEncodedQuery = labels.sorted { $0.key < $1.key }.map { key, value in
+            "label=" + Self.queryEncoded("\(key)=\(value)")
+        }.joined(separator: "&")
+        return try await send(URLRequest(url: components.url!))
     }
 
     /// This device as the server knows it, with the permissions the server's user gave it.
@@ -46,7 +52,9 @@ public final class BelfryClient: Sendable {
         try await get(BelfryPaths.device)
     }
 
-    public func create(_ request: CreateTerminalRequest) async throws -> TerminalInfo {
+    /// Creates a terminal. The result reads like its `TerminalInfo` and carries the process's
+    /// secrets, which only the creator ever gets.
+    public func create(_ request: CreateTerminalRequest) async throws -> CreatedTerminal {
         var urlRequest = URLRequest(url: url(BelfryPaths.terminals))
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -83,6 +91,12 @@ public final class BelfryClient: Sendable {
         baseURL.appending(path: path)
     }
 
+    private static func queryEncoded(_ text: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+?#")
+        return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
+    }
+
     private func get<T: Decodable>(_ path: String) async throws -> T {
         try await send(URLRequest(url: url(path)))
     }
@@ -114,7 +128,13 @@ public final class BelfryStream: Sendable {
                 do {
                     while !Task.isCancelled {
                         switch try await task.receive() {
-                        case .data(let data): continuation.yield(try StreamFrame(decoding: data))
+                        case .data(let data):
+                            do {
+                                continuation.yield(try StreamFrame(decoding: data))
+                            } catch StreamFrame.DecodeError.unknownType {
+                                // A kind added after this build; skipping it is the protocol's rule.
+                                continue
+                            }
                         case .string: continue
                         @unknown default: continue
                         }
@@ -130,6 +150,16 @@ public final class BelfryStream: Sendable {
 
     public func send(_ frame: StreamFrame) async throws {
         try await task.send(.data(frame.encoded()))
+    }
+
+    /// Sends a WebSocket ping and returns when the server's pong arrives. The server pings this
+    /// client the same way; URLSession answers those itself.
+    public func ping() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            task.sendPing { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
     }
 
     /// Detaches. The terminal keeps running on the server.

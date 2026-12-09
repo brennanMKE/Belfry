@@ -109,6 +109,9 @@ session, awaiting the user's decision):
 With 2 to 4, `BelfryClient` drops URLSession, which also removes the 403 quirk.
 
 Protocol v1 freezes only after the pairing endpoints and the owner/permission fields are in.
+Those (0008, 0009) and the agent-PTY items (0010: labels, `creator` replacing `owner`, `kind`,
+`creatorOnly`, attention and status, sequenced input with acks, per-process secrets) are built;
+frame kinds are only added after the freeze, and clients skip kinds they don't know.
 
 ## Phases
 

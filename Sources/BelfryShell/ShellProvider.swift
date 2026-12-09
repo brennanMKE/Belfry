@@ -23,7 +23,7 @@ public actor ShellProvider: PTYProvider {
         public var outputLimits: FrameOutlet.Limits
         /// Running terminals at once; each holds a PTY, and the system has a few hundred.
         public var maxTerminals: Int
-        /// Called with every terminal when one starts, exits, is forgotten or changes its title.
+        /// Called with every terminal when one starts, exits, is forgotten, changes its title or is annotated.
         /// Runs on the provider's actor, so calls arrive in order; keep it quick.
         public var onChange: (@Sendable ([TerminalInfo]) -> Void)?
 
@@ -68,6 +68,7 @@ public actor ShellProvider: PTYProvider {
     private struct Session {
         var info: TerminalInfo
         let process: PTYProcess
+        let secrets: ProcessSecrets
         var scrollback = Data()
         var attachments: [UUID: ShellAttachment] = [:]
         var controller: UUID?
@@ -87,7 +88,10 @@ public actor ShellProvider: PTYProvider {
         sessions.values.map(\.info).sorted { $0.createdAt < $1.createdAt }
     }
 
-    public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> TerminalInfo {
+    public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
+        guard request.kind == .terminal else {
+            throw PTYProviderError.conflict("this server can't host \(request.kind.rawValue) processes")
+        }
         guard sessions.values.count(where: { $0.info.state == .running }) < configuration.maxTerminals else {
             throw PTYProviderError.conflict("too many terminals (\(configuration.maxTerminals)); end one first")
         }
@@ -102,8 +106,12 @@ public actor ShellProvider: PTYProvider {
         } else {
             arguments = [configuration.loginShell ? "-" + shellName : shellName]
         }
+        let secrets = ProcessSecrets.generate()
         var environment = configuration.environment
-        environment["BELFRY_TERMINAL_ID"] = id
+        environment[BelfryEnvironment.terminalID] = id
+        for scope in Set(request.exportSecrets) {
+            environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
+        }
         let directory = request.workingDirectory.flatMap { Self.isDirectory($0) ? $0 : nil } ?? configuration.homeDirectory
         let process: PTYProcess
         do {
@@ -118,13 +126,37 @@ public actor ShellProvider: PTYProvider {
         let info = TerminalInfo(id: id, title: request.command ?? shellName, workingDirectory: directory,
                                 command: request.command ?? shellName, pid: process.pid, createdAt: Date(),
                                 columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
-                                pixelHeight: Int(grid.pixelHeight), owner: client.owner)
-        sessions[id] = Session(info: info, process: process, grid: grid)
+                                pixelHeight: Int(grid.pixelHeight), creator: client.creator, labels: request.labels,
+                                kind: request.kind, controllerPolicy: request.controllerPolicy)
+        sessions[id] = Session(info: info, process: process, secrets: secrets, grid: grid)
         changed()
         Task { [process] in
             for await event in process.events { self.handle(event, terminal: id) }
         }
-        return info
+        return CreatedTerminal(terminal: info, secrets: secrets)
+    }
+
+    public func annotate(_ id: String, _ annotation: TerminalAnnotation) async throws {
+        guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        let frame: StreamFrame
+        switch annotation {
+        case .labels(let labels):
+            session.info.labels = labels
+            frame = .metadata(TerminalMetadata(labels: labels))
+        case .attention(let attention):
+            session.info.attention = attention
+            frame = .status(session.info.statusReport)
+        case .status(let status):
+            session.info.status = status
+            frame = .status(session.info.statusReport)
+        }
+        send(frame, to: Array(session.attachments.keys), in: &session)
+        sessions[id] = session
+        changed()
+    }
+
+    public func secrets(for id: String) async -> ProcessSecrets? {
+        sessions[id]?.secrets
     }
 
     public func terminate(_ id: String, by client: ClientIdentity) async throws {
@@ -154,7 +186,7 @@ public actor ShellProvider: PTYProvider {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
         let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback, grid: session.grid,
-                                         limits: configuration.outputLimits)
+                                         statusReport: session.info.statusReportIfSet, limits: configuration.outputLimits)
         if role == .controller {
             if let previous = session.controller, let demoted = session.attachments[previous] {
                 demoted.setRole(.observer)
@@ -176,6 +208,11 @@ public actor ShellProvider: PTYProvider {
         switch frame {
         case .input(let bytes):
             session.process.write(bytes)
+        case .sequencedInput(let seq, let bytes):
+            guard let outlet = session.attachments[attachment]?.outlet else { return }
+            session.process.write(bytes) { outlet.yield(.inputAck(seq: seq)) }
+        case .closeInput:
+            session.attachments[attachment]?.outlet.yield(.error("closeInput applies only to pipe processes"))
         case .resize(let grid):
             guard grid.columns > 0, grid.rows > 0 else { return }
             session.process.resize(grid)
@@ -281,17 +318,19 @@ final class ShellAttachment: TerminalAttachment, @unchecked Sendable {
     let terminal: String
     let replay: Data
     let grid: TerminalGrid
+    let statusReport: TerminalStatusReport?
     let outlet: FrameOutlet
     private let lock = NSLock()
     private var currentRole: TerminalRole
 
     init(provider: ShellProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid,
-         limits: FrameOutlet.Limits) {
+         statusReport: TerminalStatusReport?, limits: FrameOutlet.Limits) {
         self.provider = provider
         self.terminal = terminal
         self.currentRole = role
         self.replay = replay
         self.grid = grid
+        self.statusReport = statusReport
         self.outlet = FrameOutlet(limits: limits)
     }
 

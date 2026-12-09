@@ -1,7 +1,11 @@
 'use strict';
 
-// Frame kinds, as in BelfryProtocol's StreamFrame.
-const Frame = { output: 1, input: 2, resize: 3, geometry: 4, exited: 5, role: 6, error: 7, replay: 8, replayEnd: 9, metadata: 10 };
+// Frame kinds, as in BelfryProtocol's StreamFrame. Kinds are only added; receive() ignores any
+// it doesn't handle (inputAck, status and later ones).
+const Frame = {
+  output: 1, input: 2, resize: 3, geometry: 4, exited: 5, role: 6, error: 7, replay: 8, replayEnd: 9, metadata: 10,
+  sequencedInput: 11, inputAck: 12, closeInput: 13, status: 14,
+};
 
 const $ = (id) => document.getElementById(id);
 const utf8 = new TextEncoder();
