@@ -279,7 +279,10 @@ function sendResize(state) {
   send(state, Frame.resize, payload);
 }
 
-function openTerminal(id, role) {
+// A host restarting in place (an update) ends streams with this reason; the terminal survives.
+const restartingReason = 'server restarting';
+
+function openTerminal(id, role, attempt = 0) {
   closeTerminal();
   const element = $('term');
   element.replaceChildren();
@@ -304,8 +307,15 @@ function openTerminal(id, role) {
   setStatus(role === 'controller' ? 'Connecting' : 'Watching');
 
   ws.onmessage = (event) => receive(state, new Uint8Array(event.data));
+  ws.onopen = () => { state.opened = true; };
   ws.onclose = (event) => {
     if (view !== state || state.ended) return;
+    const next = state.opened ? 1 : attempt + 1;
+    if (event.reason === restartingReason || (attempt > 0 && !state.opened && attempt < 40)) {
+      setStatus('Server restarting; reconnecting');
+      setTimeout(() => { if (view === state) openTerminal(id, state.requestedRole, next); }, Math.min(250 * next, 2000));
+      return;
+    }
     setStatus(event.reason ? `Disconnected: ${event.reason}` : 'Disconnected');
   };
   // While replaying, the terminal answers queries found in old output; those answers are dropped.

@@ -11,14 +11,21 @@ final class PTYProcess: @unchecked Sendable {
     enum Event: Sendable {
         case output(Data)
         case exited(Int32)
+        /// After `pause()`: every event before it has been delivered and no other follows until
+        /// `resume()`.
+        case paused
     }
 
     let pid: pid_t
     let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
     private let master: Int32
-    /// A kqueue holding `NOTE_EXIT` for `pid`, registered before the child could run.
+    /// A kqueue holding `NOTE_EXIT` for `pid`, registered before the child could run; -1 for an
+    /// adopted child that had already exited.
     private let exitQueue: Int32
+    /// An adopted child's wait status, when it had already exited by adoption.
+    private let adoptedStatus: Int32?
+    private var paused = false
     private let queue = DispatchQueue(label: "Belfry.PTYProcess")
     private let sources = DispatchGroup()
     private var readSource: (any DispatchSourceRead)?
@@ -33,6 +40,15 @@ final class PTYProcess: @unchecked Sendable {
 
     enum SpawnError: Error {
         case failed(Int32)
+    }
+
+    enum AdoptError: Error, Equatable {
+        /// The fd isn't an open terminal.
+        case badMaster
+        /// The pid isn't this process's child (or was already reaped).
+        case notAChild
+        /// Its exit can't be watched; an errno.
+        case watch(Int32)
     }
 
     init(path: String, arguments: [String], environment: [String], workingDirectory: String,
@@ -57,8 +73,69 @@ final class PTYProcess: @unchecked Sendable {
         self.master = master
         self.pid = pid
         self.exitQueue = exitQueue
+        adoptedStatus = nil
         (events, continuation) = AsyncStream.makeStream()
         queue.async { self.start() }
+    }
+
+    /// Takes over a child this process already has, on its PTY master: one inherited across an
+    /// exec hand-off. The exit watch is registered before the non-blocking wait, so an exit is
+    /// never missed; a child that exited during the hand-off reports its real status.
+    init(adopting master: Int32, pid: pid_t) throws(AdoptError) {
+        guard fcntl(master, F_GETFD) >= 0, isatty(master) == 1 else { throw .badMaster }
+        var exitQueue: Int32 = -1
+        let watch = belfry_pty_watch_exit(pid, &exitQueue)
+        var status: Int32 = 0
+        var waited: pid_t
+        repeat {
+            waited = waitpid(pid, &status, WNOHANG)
+        } while waited < 0 && errno == EINTR
+        if waited < 0 {
+            if exitQueue >= 0 { close(exitQueue) }
+            throw .notAChild
+        }
+        if waited == 0, watch != 0 { throw .watch(watch) }
+        _ = fcntl(master, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        self.master = master
+        self.pid = pid
+        if waited == pid, exitQueue >= 0 {
+            close(exitQueue)
+            exitQueue = -1
+        }
+        self.exitQueue = exitQueue
+        adoptedStatus = waited == pid ? status : nil
+        (events, continuation) = AsyncStream.makeStream()
+        queue.async { self.start() }
+    }
+
+    /// The PTY master, for a hand-off; valid only while the process runs and is paused.
+    var masterDescriptor: Int32 { master }
+
+    /// Stops reading output and watching for exit, then delivers `.paused`. Nothing is lost:
+    /// unread output stays in the PTY and an exit stays to be reaped (by the next image, after a
+    /// hand-off).
+    func pause() {
+        queue.async {
+            if !self.paused, !self.finished {
+                self.paused = true
+                self.readSource?.suspend()
+                self.writeSource?.suspend()
+                self.exitSource?.suspend()
+            }
+            self.continuation.yield(.paused)
+        }
+    }
+
+    /// Undoes `pause()`, when a hand-off didn't happen.
+    func resume() {
+        queue.async {
+            guard self.paused else { return }
+            self.paused = false
+            self.readSource?.resume()
+            self.writeSource?.resume()
+            self.exitSource?.resume()
+        }
     }
 
     /// Queues `data` for the PTY; `onWritten` runs on the process queue once all of it has been
@@ -98,17 +175,20 @@ final class PTYProcess: @unchecked Sendable {
         readSource = read
         read.resume()
 
-        let exit = DispatchSource.makeReadSource(fileDescriptor: exitQueue, queue: queue)
-        exit.setEventHandler { [weak self] in self?.exitEvent() }
-        track(exit)
-        exitSource = exit
-        exit.resume()
+        if exitQueue >= 0 {
+            let exit = DispatchSource.makeReadSource(fileDescriptor: exitQueue, queue: queue)
+            exit.setEventHandler { [weak self] in self?.exitEvent() }
+            track(exit)
+            exitSource = exit
+            exit.resume()
+        }
         // The stream ends only once both fds are closed.
         sources.notify(queue: queue) { [master, exitQueue, continuation] in
             close(master)
-            close(exitQueue)
+            if exitQueue >= 0 { close(exitQueue) }
             continuation.finish()
         }
+        if let adoptedStatus { finish(adoptedStatus) }
     }
 
     private func exitEvent() {
@@ -183,6 +263,11 @@ final class PTYProcess: @unchecked Sendable {
         while waitpid(pid, &status, 0) < 0 {
             guard errno == EINTR else { status = 0; break }
         }
+        finish(status)
+    }
+
+    private func finish(_ status: Int32) {
+        guard !finished else { return }
         _ = drain()
         finished = true
         pending.removeAll()

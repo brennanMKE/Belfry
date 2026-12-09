@@ -26,6 +26,8 @@ public struct HostOptions: Sendable, Equatable {
     public var pair = false
     public var oidcIssuer: String?
     public var oidcAudience: String?
+    /// Set only by a hand-off's exec (issue 0025): the fd of the previous image's state.
+    public var adoptFD: Int32?
 
     public init(variant: BelfryVariant) {
         self.variant = variant
@@ -81,6 +83,10 @@ public struct HostOptions: Sendable, Equatable {
             case "--pair": options.pair = true
             case "--oidc-issuer": options.oidcIssuer = try value(argument)
             case "--oidc-audience": options.oidcAudience = try value(argument)
+            case Handoff.adoptFlag:
+                let text = try value(argument)
+                guard let fd = Int32(text), fd > 2 else { throw .badValue(argument, text) }
+                options.adoptFD = fd
             case "-h", "--help": throw .help
             default: throw .unknown(argument)
             }
@@ -90,6 +96,20 @@ public struct HostOptions: Sendable, Equatable {
     }
 
     public var socketPath: String { socket ?? BelfryVariant.socketPath(in: data) }
+
+    /// `arguments` without `--adopt-fd` and its value: what a hand-off passes on.
+    public static func withoutAdoption(_ arguments: [String]) -> [String] {
+        var kept: [String] = []
+        var remaining = arguments[...]
+        while let argument = remaining.popFirst() {
+            if argument == Handoff.adoptFlag {
+                _ = remaining.popFirst()
+            } else {
+                kept.append(argument)
+            }
+        }
+        return kept
+    }
 
     public static func usage(_ variant: BelfryVariant) -> String {
         let name = variant.hostExecutableName
@@ -118,6 +138,9 @@ public struct HostOptions: Sendable, Equatable {
               --pair            open a pairing window at startup; confirm codes on stdin when it is a terminal
               --oidc-issuer URL, --oidc-audience ID
                                 bind the API to the owner's account (off by default; owner kept in <data>/account.json)
+
+            `\(variant.cliExecutableName) handoff` (or SIGUSR1) restarts it in place, keeping every shell: after an update it
+            execs the new binary with the same pid.
             """
     }
 }
@@ -126,17 +149,21 @@ public enum BelfryHostMain {
     /// The whole executable: parse flags, start every server for `variant`, print where they
     /// are, run until SIGINT or SIGTERM.
     public static func run(variant: BelfryVariant) async -> Never {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == Handoff.checkFlag { answerHandoffCheck(arguments, variant: variant) }
         BelfryLogging.configure(subsystem: variant.logSubsystem)
         setvbuf(stdout, nil, _IOLBF, 0)
         let options: HostOptions
         do {
-            options = try HostOptions.parse(Array(CommandLine.arguments.dropFirst()), variant: variant)
+            options = try HostOptions.parse(arguments, variant: variant)
         } catch .help {
             print(HostOptions.usage(variant))
             exit(0)
         } catch {
             fail(variant, "\(error)\n\(HostOptions.usage(variant))")
         }
+        // First, so the state file is closed whatever happens next.
+        let handedOff = options.adoptFD.map { Handoff.readState(fd: $0) }
         let serverName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
 
         let owner: String?
@@ -184,19 +211,54 @@ public enum BelfryHostMain {
             fail(variant, "\(error)")
         }
 
-        let (stopSignals, stop) = AsyncStream.makeStream(of: Void.self)
+        if let handedOff {
+            let adoption = await host.adopt(handedOff)
+            print("\(variant.hostExecutableName): handed off: \(adoption.running.count) running and \(adoption.ended.count) ended terminals adopted"
+                + (adoption.failed.isEmpty ? "" : "; \(adoption.failed.count) failed: \(adoption.failed.joined(separator: "; "))"))
+        }
+
+        let stop = StopSignal()
         signal(SIGINT, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
-        let signalSources = [SIGINT, SIGTERM].map { number in
+        signal(SIGUSR1, SIG_IGN)
+        var signalSources = [SIGINT, SIGTERM].map { number in
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { stop.yield() }
+            source.setEventHandler { stop.fire() }
             source.resume()
             return source
         }
+        let usr1 = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        usr1.setEventHandler {
+            Task {
+                do {
+                    let accepted = try await host.requestHandoff(LocalHandoffRequest())
+                    print("\(variant.hostExecutableName): SIGUSR1: handing off to \(accepted.executable)")
+                } catch {
+                    print("\(variant.hostExecutableName): SIGUSR1: no hand-off: \(error)")
+                }
+            }
+        }
+        usr1.resume()
+        signalSources.append(usr1)
 
         let setupCode = await host.authenticator.currentSetupCode
         let passkeys = await host.authenticator.status(cookieHeader: nil).passkeyCount
         let prompt = options.pair && isatty(STDIN_FILENO) == 1 ? PairingPrompt(host: host) : nil
+        while true {
+            await serve(host, options: options, variant: variant, setupCode: setupCode, passkeys: passkeys, prompt: prompt,
+                        stop: stop)
+            guard let executable = host.pendingHandoff else { break }
+            print("\(variant.hostExecutableName): handing off to \(executable)")
+            let failure = await host.execHandoff(arguments: arguments)
+            print("\(variant.hostExecutableName): hand-off failed: \(failure); serving on")
+            await host.provider.republish()
+        }
+        withExtendedLifetime(signalSources) {}
+        exit(0)
+    }
+
+    static func serve(_ host: BelfryHost, options: HostOptions, variant: BelfryVariant, setupCode: String?, passkeys: Int,
+                      prompt: PairingPrompt?, stop: StopSignal) async {
         do {
             try await host.run(onEvent: { event in
                 switch event {
@@ -210,15 +272,23 @@ public enum BelfryHostMain {
                     printPairing(event, prompt: prompt, variant: variant)
                 }
             }, until: {
-                var iterator = stopSignals.makeAsyncIterator()
-                _ = await iterator.next()
+                await stop.wait()
                 let running = await host.provider.terminals().filter { $0.state == .running }.count
                 print("\(variant.hostExecutableName): stopping, ending \(running) shell\(running == 1 ? "" : "s")")
             })
         } catch {
             fail(variant, "\(error)")
         }
-        withExtendedLifetime(signalSources) {}
+    }
+
+    /// `--handoff-check <format>`: answers before anything else, so a running host can tell
+    /// whether this binary can adopt its state before it execs it.
+    static func answerHandoffCheck(_ arguments: [String], variant: BelfryVariant) -> Never {
+        guard arguments.count == 2, let format = UInt32(arguments[1]), Handoff.readableVersions.contains(format) else {
+            print("belfry-host handoff-check unsupported")
+            exit(3)
+        }
+        print(Handoff.checkAnswer(variant: variant.rawValue))
         exit(0)
     }
 

@@ -31,6 +31,8 @@ public protocol LocalTierClient: Sendable {
     func devices() async throws -> [LocalDevice]
     func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice
     func unpairDevice(_ keyHash: String) async throws
+    /// `POST /v1/local/admin/handoff` (issue 0025): the host execs `request`'s binary in place.
+    func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse
 }
 
 /// Clients that predate a route answer it as unsupported.
@@ -44,6 +46,7 @@ extension LocalTierClient {
     public func devices() async throws -> [LocalDevice] { throw Self.unsupported }
     public func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice { throw Self.unsupported }
     public func unpairDevice(_ keyHash: String) async throws { throw Self.unsupported }
+    public func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse { throw Self.unsupported }
 
     private static var unsupported: LocalTierError { .failed("this client can't do that") }
 }

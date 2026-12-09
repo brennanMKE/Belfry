@@ -6,12 +6,15 @@
 # runs it as a launchd agent (starts at login, restarts if it exits) and shares it on the tailnet
 # with tailscale serve. Run again to upgrade; pass --uninstall to remove the agent and the share.
 #
-# Stopping belfry-host ends every shell it serves, so when the agent is running this lists its
-# terminals (from the 0600 status.json belfry-host keeps in its data folder, never over HTTP) and
-# asks first. --yes skips the question; without a terminal to ask on it refuses unless given.
-# --check only lists them.
+# Upgrading a running agent keeps its shells: the new binaries are installed beside it and
+# `belfry handoff` has the running belfry-host exec the new one in place (same pid, so launchd
+# and every shell carry on; issue 0025). When that can't happen (an agent older than hand-off,
+# changed ports, a refused binary, or --restart), the agent has to be stopped, which ends every
+# shell it serves; then this lists its terminals (from the 0600 status.json belfry-host keeps in
+# its data folder, never over HTTP) and asks first. --yes skips the question; without a terminal
+# to ask on it refuses unless given. --check only lists them.
 #
-#   scripts/install-agent.sh [--port 7621] [--tailnet-port 7620] [--yes] [--check] [--uninstall]
+#   scripts/install-agent.sh [--port 7621] [--tailnet-port 7620] [--yes] [--restart] [--check] [--uninstall]
 #
 # For testing the check: BELFRY_STATUS_FILE and BELFRY_AGENT_PID stand in for the status file
 # and the agent's pid from launchctl.
@@ -24,6 +27,7 @@ tailnet_port=7620
 uninstall=0
 assume_yes=0
 check_only=0
+force_restart=0
 while (( $# )); do
   case $1 in
     --port) port=$2; shift 2 ;;
@@ -31,6 +35,7 @@ while (( $# )); do
     --uninstall) uninstall=1; shift ;;
     --yes|--force) assume_yes=1; shift ;;
     --check) check_only=1; shift ;;
+    --restart) force_restart=1; shift ;;
     *) print -u2 "unknown option: $1"; exit 64 ;;
   esac
 done
@@ -121,21 +126,20 @@ if (( uninstall )); then
   exit 0
 fi
 
-confirm_stop "restart" || { print "Left belfry-host running."; exit 1; }
-
 swift build --package-path "$root" -c release --product belfry-host
 swift build --package-path "$root" -c release --product belfry
 release="$root/.build/release"
 
-launchctl bootout "$domain/$label" 2>/dev/null || true
+install_binaries() {
+  umask 077
+  mkdir -p "$bin" "$logs" "${plist:h}"
+  rm -rf "$bin/belfry-host" "$bin/belfry" "$bin/Belfry_BelfryWeb.bundle"
+  cp "$release/belfry-host" "$release/belfry" "$bin/"
+  cp -R "$release/Belfry_BelfryWeb.bundle" "$bin/"
+}
 
-umask 077
-mkdir -p "$bin" "$logs" "${plist:h}"
-rm -rf "$bin/belfry-host" "$bin/belfry" "$bin/Belfry_BelfryWeb.bundle"
-cp "$release/belfry-host" "$release/belfry" "$bin/"
-cp -R "$release/Belfry_BelfryWeb.bundle" "$bin/"
-
-cat > "$plist" <<EOF
+write_plist() {
+  cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -158,6 +162,29 @@ cat > "$plist" <<EOF
 </dict>
 </plist>
 EOF
+}
+
+# A running agent whose plist wouldn't change can take the new build without stopping: the
+# hand-off checks the new binary first and leaves the agent as it was if it can't adopt.
+agent_pid=${BELFRY_AGENT_PID-$(launchctl print "$domain/$label" 2>/dev/null | awk '$1 == "pid" && $2 == "=" { print $3; exit }')}
+if (( ! force_restart )) && [[ -n $agent_pid && -r $plist ]] && [[ "$(write_plist)" == "$(<$plist)" ]]; then
+  install_binaries
+  if "$bin/belfry" handoff --socket "$support/run/belfry.sock" --timeout 30; then
+    print
+    print "belfry-host (pid $agent_pid) now runs the new build; its shells kept running."
+    print "Agent:  launchctl print $domain/$label"
+    print "Log:    $logs/belfry-host.log"
+    exit 0
+  fi
+  print "The hand-off didn't happen (above); restarting belfry-host instead."
+fi
+
+confirm_stop "restart" || { print "Left belfry-host running (it picks up the new build at its next restart)."; exit 1; }
+
+launchctl bootout "$domain/$label" 2>/dev/null || true
+
+install_binaries
+write_plist > "$plist"
 chmod 644 "$plist"
 
 : > "$logs/belfry-host.log"

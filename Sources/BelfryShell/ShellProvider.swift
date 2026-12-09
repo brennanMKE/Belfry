@@ -73,7 +73,8 @@ public actor ShellProvider: LocalPTYProvider {
 
     private struct Session {
         var info: TerminalInfo
-        let process: PTYProcess
+        /// Nil for a record restored from a hand-off after its process had ended.
+        let process: PTYProcess?
         let secrets: ProcessSecrets
         var clientMetadata: String?
         var scrollback = Data()
@@ -90,6 +91,11 @@ public actor ShellProvider: LocalPTYProvider {
     private let configuration: Configuration
     private var sessions: [String: Session] = [:]
     private var exits = 0
+    /// Set from `prepareHandoff()` until `cancelHandoff()`: no creates or attaches.
+    private var handingOff = false
+    /// Terminals whose `.paused` (or end of events) has been handled, and who waits for it.
+    private var quiet: Set<String> = []
+    private var quietWaiters: [String: CheckedContinuation<Void, Never>] = [:]
     private var logger: Logger { BelfryLogging.logger("ShellProvider") }
 
     public init(configuration: Configuration = .currentUser()) {
@@ -104,6 +110,7 @@ public actor ShellProvider: LocalPTYProvider {
         guard request.kind == .terminal else {
             throw PTYProviderError.conflict("this server can't host \(request.kind.rawValue) processes")
         }
+        try checkHandingOff()
         try checkCapacity()
         let id = Self.makeID()
         let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80), rows: Self.clamp(request.rows, default: 24),
@@ -138,6 +145,10 @@ public actor ShellProvider: LocalPTYProvider {
         return CreatedTerminal(terminal: info, secrets: secrets)
     }
 
+    private func checkHandingOff() throws(PTYProviderError) {
+        if handingOff { throw .conflict(ShellProvider.restartingReason) }
+    }
+
     private func checkCapacity() throws(BelfryLimitRefusal) {
         guard sessions.values.count(where: { $0.info.state == .running }) < configuration.maxTerminals else {
             throw .atCapacity
@@ -159,11 +170,12 @@ public actor ShellProvider: LocalPTYProvider {
 
     private func start(_ session: Session) {
         let id = session.info.id
-        let process = session.process
         sessions[id] = session
         changed()
+        guard let process = session.process else { return }
         Task { [process] in
             for await event in process.events { self.handle(event, terminal: id) }
+            self.quiesced(id)
         }
     }
 
@@ -175,6 +187,7 @@ public actor ShellProvider: LocalPTYProvider {
         guard request.kind == .terminal else {
             throw PTYProviderError.conflict("this server can't host \(request.kind.rawValue) processes")
         }
+        try checkHandingOff()
         try checkCapacity()
         let id: String
         if let wanted = request.id {
@@ -217,7 +230,7 @@ public actor ShellProvider: LocalPTYProvider {
     public func signal(_ id: String, _ signal: Int32, by client: ClientIdentity) async throws {
         guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
-        session.process.signal(signal)
+        session.process?.signal(signal)
     }
 
     public func clientMetadata(for id: String) async throws -> String? {
@@ -263,18 +276,22 @@ public actor ShellProvider: LocalPTYProvider {
 
     public func terminate(_ id: String, by client: ClientIdentity) async throws {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
-        guard session.info.state == .running, session.ending == nil else { return }
-        let process = session.process
-        let grace = configuration.terminateGrace
+        guard session.info.state == .running, session.ending == nil, let process = session.process else { return }
         process.signal(SIGHUP)
-        session.ending = Task {
+        session.ending = escalate(process)
+        sessions[id] = session
+    }
+
+    /// SIGTERM, then SIGKILL, each after the grace period.
+    private func escalate(_ process: PTYProcess) -> Task<Void, Never> {
+        let grace = configuration.terminateGrace
+        return Task {
             for signal in [SIGTERM, SIGKILL] {
                 try? await Task.sleep(for: grace)
                 if Task.isCancelled { return }
                 process.signal(signal)
             }
         }
-        sessions[id] = session
     }
 
     public func forget(_ id: String, by client: ClientIdentity) async throws {
@@ -288,6 +305,7 @@ public actor ShellProvider: LocalPTYProvider {
     public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        try checkHandingOff()
         let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback, grid: session.grid,
                                          statusReport: session.info.statusReportIfSet, limits: configuration.outputLimits)
         if role == .controller {
@@ -304,25 +322,208 @@ public actor ShellProvider: LocalPTYProvider {
         return attachment
     }
 
+    // MARK: - Hand-off
+
+    /// Why streams end and creates are refused while the host hands off to its next image.
+    public static let restartingReason = "server restarting"
+
+    /// Everything a new image of the host needs to carry on serving this provider's terminals,
+    /// including their secrets and scrollback: it must only ever travel in an unlinked file.
+    public struct HandoffState: Codable, Sendable {
+        public struct Terminal: Codable, Sendable {
+            public var info: TerminalInfo
+            /// The PTY master, kept open across exec; nil once the process has ended.
+            public var masterFD: Int32?
+            public var secrets: ProcessSecrets
+            public var clientMetadata: String?
+            public var scrollback: Data
+            public var trimmed: Bool
+            public var grid: TerminalGrid
+            public var endedOrder: Int?
+            /// It was being ended (SIGHUP sent, SIGTERM and SIGKILL to follow).
+            public var terminating: Bool
+        }
+
+        public var exits: Int
+        public var terminals: [Terminal]
+
+        /// The running terminals' pids and masters: what a new image needs even if it can't read
+        /// the rest.
+        public var orphans: [HandoffOrphan] {
+            terminals.compactMap { terminal in
+                guard terminal.info.state == .running, let fd = terminal.masterFD, let pid = terminal.info.pid else { return nil }
+                return HandoffOrphan(pid: pid, masterFD: fd)
+            }
+        }
+    }
+
+    public struct HandoffAdoption: Sendable, Equatable {
+        /// Running terminals now served by this image.
+        public var running: [String] = []
+        /// Records of ended terminals, including any that ended during the hand-off.
+        public var ended: [String] = []
+        /// Terminals that couldn't be adopted, and why; their PTYs are closed.
+        public var failed: [String] = []
+
+        public init(running: [String] = [], ended: [String] = [], failed: [String] = []) {
+            self.running = running
+            self.ended = ended
+            self.failed = failed
+        }
+    }
+
+    /// Stops reading every PTY (unread output stays in the kernel), ends every stream with
+    /// `restartingReason`, refuses creates and attaches, and returns the state to hand off. The
+    /// masters stay open; `cancelHandoff()` undoes it all but the ended streams.
+    public func prepareHandoff() async -> HandoffState {
+        handingOff = true
+        quiet.removeAll()
+        let running = sessions.values.compactMap { session -> (String, PTYProcess)? in
+            guard session.info.state == .running, let process = session.process else { return nil }
+            return (session.info.id, process)
+        }
+        for (_, process) in running { process.pause() }
+        for (id, _) in running where !quiet.contains(id) {
+            await withCheckedContinuation { quietWaiters[id] = $0 }
+        }
+        for id in Array(sessions.keys) {
+            guard var session = sessions[id] else { continue }
+            for attachment in session.attachments.values {
+                attachment.outlet.yield(.error(Self.restartingReason))
+                attachment.outlet.finish()
+            }
+            session.attachments = [:]
+            session.controller = nil
+            session.info.controller = nil
+            Self.updateCounts(&session)
+            sessions[id] = session
+        }
+        let terminals = sessions.values.sorted { $0.info.createdAt < $1.info.createdAt }.map { session in
+            let running = session.info.state == .running
+            return HandoffState.Terminal(info: session.info, masterFD: running ? session.process?.masterDescriptor : nil,
+                                         secrets: session.secrets, clientMetadata: session.clientMetadata,
+                                         scrollback: session.scrollback, trimmed: session.trimmed, grid: session.grid,
+                                         endedOrder: session.endedOrder, terminating: running && session.ending != nil)
+        }
+        return HandoffState(exits: exits, terminals: terminals)
+    }
+
+    /// After a hand-off that didn't happen: reads the PTYs again and lets clients back in.
+    public func cancelHandoff() {
+        handingOff = false
+        for session in sessions.values where session.info.state == .running { session.process?.resume() }
+    }
+
+    /// Serves the terminals of a previous image of this process. A terminal that can't be
+    /// adopted is logged, its master closed and its record kept as ended (code 129, as for the
+    /// SIGHUP its shell gets); the rest are adopted regardless.
+    public func adopt(_ state: HandoffState) -> HandoffAdoption {
+        var report = HandoffAdoption()
+        exits = max(exits, state.exits)
+        for terminal in state.terminals {
+            var info = terminal.info
+            info.controller = nil
+            info.observerCount = 0
+            guard sessions[info.id] == nil else {
+                if let fd = terminal.masterFD { close(fd) }
+                report.failed.append("\(info.id): already exists")
+                continue
+            }
+            var process: PTYProcess?
+            var endedOrder = terminal.endedOrder
+            if info.state == .running {
+                do {
+                    guard let fd = terminal.masterFD, let pid = info.pid else { throw PTYProcess.AdoptError.badMaster }
+                    do {
+                        process = try PTYProcess(adopting: fd, pid: pid)
+                    } catch {
+                        close(fd)
+                        throw error
+                    }
+                } catch {
+                    logger.error("can't adopt terminal \(info.id, privacy: .public) (pid \(info.pid ?? 0, privacy: .public)): \(String(describing: error), privacy: .public); its PTY is closed")
+                    report.failed.append("\(info.id): \(error)")
+                    info.state = .exited(code: 129)
+                    exits += 1
+                    endedOrder = exits
+                }
+            }
+            var session = Session(info: info, process: process, secrets: terminal.secrets,
+                                  clientMetadata: terminal.clientMetadata, grid: terminal.grid)
+            session.scrollback = terminal.scrollback
+            session.trimmed = terminal.trimmed
+            session.endedOrder = endedOrder
+            start(session)
+            if let process {
+                if terminal.terminating { sessions[info.id]?.ending = escalate(process) }
+                report.running.append(info.id)
+            } else if info.state != .running {
+                report.ended.append(info.id)
+            }
+        }
+        logger.notice("adopted \(report.running.count, privacy: .public) running and \(report.ended.count, privacy: .public) ended terminals from a hand-off; \(report.failed.count, privacy: .public) failed")
+        return report
+    }
+
+    /// When a hand-off's state can't be read: serves each inherited PTY as a new interactive
+    /// terminal (new id and secrets, no scrollback), so no shell is lost.
+    public func adoptOrphans(_ orphans: [HandoffOrphan]) -> HandoffAdoption {
+        var report = HandoffAdoption()
+        for orphan in orphans {
+            let id = "pid\(orphan.pid)"
+            let process: PTYProcess
+            do {
+                guard sessions[id] == nil else { throw PTYProcess.AdoptError.badMaster }
+                process = try PTYProcess(adopting: orphan.masterFD, pid: orphan.pid)
+            } catch {
+                close(orphan.masterFD)
+                logger.error("can't adopt pid \(orphan.pid, privacy: .public): \(String(describing: error), privacy: .public); its PTY is closed")
+                report.failed.append("\(id): \(error)")
+                continue
+            }
+            var size = winsize()
+            let grid = ioctl(orphan.masterFD, TIOCGWINSZ, &size) == 0 && size.ws_col > 0 && size.ws_row > 0
+                ? TerminalGrid(columns: size.ws_col, rows: size.ws_row, pixelWidth: size.ws_xpixel, pixelHeight: size.ws_ypixel)
+                : TerminalGrid(columns: 80, rows: 24, pixelWidth: 0, pixelHeight: 0)
+            let info = TerminalInfo(id: id, title: "restored shell", pid: orphan.pid, createdAt: Date(),
+                                    columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
+                                    pixelHeight: Int(grid.pixelHeight))
+            start(Session(info: info, process: process, secrets: ProcessSecrets.generate(), grid: grid))
+            report.running.append(id)
+        }
+        logger.notice("adopted \(report.running.count, privacy: .public) terminals without their state; \(report.failed.count, privacy: .public) failed")
+        return report
+    }
+
+    /// Calls `onChange` with every terminal, as after a change.
+    public func republish() {
+        changed()
+    }
+
+    private func quiesced(_ id: String) {
+        quiet.insert(id)
+        quietWaiters.removeValue(forKey: id)?.resume()
+    }
+
     // MARK: - Internal
 
     func receive(_ frame: StreamFrame, from attachment: UUID, terminal id: String) {
         guard var session = sessions[id], session.controller == attachment, session.info.state == .running else { return }
         switch frame {
         case .input(let bytes):
-            session.process.write(bytes)
+            session.process?.write(bytes)
             session.info.lastInputAt = Date()
             sessions[id] = session
         case .sequencedInput(let seq, let bytes):
             guard let outlet = session.attachments[attachment]?.outlet else { return }
-            session.process.write(bytes) { outlet.yield(.inputAck(seq: seq)) }
+            session.process?.write(bytes) { outlet.yield(.inputAck(seq: seq)) }
             session.info.lastInputAt = Date()
             sessions[id] = session
         case .closeInput:
             session.attachments[attachment]?.outlet.yield(.error("closeInput applies only to pipe processes"))
         case .resize(let grid):
             guard grid.columns > 0, grid.rows > 0 else { return }
-            session.process.resize(grid)
+            session.process?.resize(grid)
             session.grid = grid
             session.info.columns = Int(grid.columns)
             session.info.rows = Int(grid.rows)
@@ -347,6 +548,7 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     private func handle(_ event: PTYProcess.Event, terminal id: String) {
+        if case .paused = event { return quiesced(id) }
         guard var session = sessions[id] else { return }
         var notify = false
         switch event {
@@ -385,6 +587,8 @@ public actor ShellProvider: LocalPTYProvider {
             session.endedOrder = exits
             logger.notice("\(LogText.terminalExited(id, code: code, seconds: Int(runtime / 1000)), privacy: .public)")
             notify = true
+        case .paused:
+            return
         }
         sessions[id] = session
         if case .exited = event { evictEnded() }
@@ -456,6 +660,17 @@ public actor ShellProvider: LocalPTYProvider {
     private static func isDirectory(_ path: String) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+}
+
+/// A child and its PTY master inherited across an exec hand-off.
+public struct HandoffOrphan: Sendable, Equatable {
+    public var pid: Int32
+    public var masterFD: Int32
+
+    public init(pid: Int32, masterFD: Int32) {
+        self.pid = pid
+        self.masterFD = masterFD
     }
 }
 

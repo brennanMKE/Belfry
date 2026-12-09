@@ -30,6 +30,7 @@ struct Command {
         case "diagnostics": try await diagnostics()
         case "pair": try await pair()
         case "devices": try await devices()
+        case "handoff": try await handoff()
         default: throw UsageError("unknown verb \(verb)")
         }
     }
@@ -43,6 +44,30 @@ struct Command {
             throw UsageError("no id: pass one or set BELFRY_TERMINAL_ID")
         }
         return id
+    }
+
+    /// Asks for the hand-off, then waits until the same pid answers as a newer image.
+    func handoff() async throws -> String {
+        try noExtraPositionals(0)
+        let limit = try timeout()
+        let executable = parsed.value("executable").map { ($0 as NSString).expandingTildeInPath }
+        let accepted = try await client.handoff(LocalHandoffRequest(executable: executable))
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: limit)
+        while true {
+            if let report = try? await client.serverStatus(), (report.handoffs ?? 0) > accepted.handoffs {
+                guard report.pid == accepted.pid else {
+                    throw CLIFailure(code: .failed, message: "a new server (pid \(report.pid)) answers, not pid \(accepted.pid): its processes ended")
+                }
+                break
+            }
+            guard clock.now < deadline else {
+                throw CLIFailure(code: .timedOut, message: "the server didn't come back within \(Format.seconds(limit))")
+            }
+            try await context.sleep(.milliseconds(100))
+        }
+        if json { return try BelfryCLI.encode(accepted) }
+        return "handed off to \(accepted.executable): pid \(accepted.pid) kept, \(accepted.running) running\n"
     }
 
     func noExtraPositionals(_ allowed: Int) throws {

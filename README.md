@@ -64,13 +64,19 @@ To keep it running, install it as a launchd agent: it starts at login, restarts 
 is shared on the tailnet at port 7620 (local port 7621, since Tailscale Serve holds 7620):
 
 ```bash
-scripts/install-agent.sh              # build, install, start; run again to upgrade
+scripts/install-agent.sh              # build, install, start; run again to upgrade (keeps shells)
 cat ~/Library/Logs/Belfry/belfry-host.log   # URL and setup code
 scripts/install-agent.sh --check      # list the terminals a restart would end
 scripts/install-agent.sh --uninstall
 ```
 
-Upgrading or uninstalling stops belfry-host, which ends its shells. When the agent is serving
+Upgrading keeps every shell: when the agent is running, the script installs the new binaries and
+runs `belfry handoff`, which has the running belfry-host check the new binary and then exec it in
+place (same pid, so launchd and every shell carry on; browsers and clients reconnect and get a
+replay). `belfry handoff` (or `kill -USR1 <pid>`) does the same any time, and
+`belfry handoff --executable <path>` runs another build. When a hand-off can't happen (an agent
+older than hand-off, changed ports, or `--restart`), and when uninstalling, the script stops
+belfry-host, which ends its shells. When the agent is serving
 terminals, the script lists them (id, how long they have run, title and command) and asks
 `Restart anyway? [y/N]` before it stops anything. Pass `--yes` (or `--force`) to skip the
 question; without a terminal to ask on, it refuses unless given. It learns the terminals from

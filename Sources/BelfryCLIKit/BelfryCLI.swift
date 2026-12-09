@@ -182,6 +182,7 @@ public enum BelfryCLI {
             }
             clientName = BelfryLocalAdmin.client
         }
+        if verb.name == "handoff" { clientName = BelfryLocalAdmin.client }
         guard TerminalCreator.isValidLocalClient(clientName) else {
             throw UsageError("BELFRY_CLIENT must be 1 to 64 bytes of [a-z0-9._-]")
         }

@@ -18,4 +18,9 @@ int belfry_pty_spawn(const char *path, char *const argv[], char *const envp[], c
 int belfry_pty_set_size(int master, unsigned short cols, unsigned short rows,
                         unsigned short xpixel, unsigned short ypixel);
 
+/// A close-on-exec kqueue with a one-shot `EVFILT_PROC`/`NOTE_EXIT` for `pid`, for a child this
+/// process already has (one adopted across an exec hand-off). Returns 0 and sets the kqueue, or an
+/// errno (ESRCH when the pid has already exited); on failure nothing is left open.
+int belfry_pty_watch_exit(pid_t pid, int *out_exit_queue);
+
 #endif

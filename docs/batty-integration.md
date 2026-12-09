@@ -674,6 +674,40 @@ log stream --level info --predicate 'subsystem == "co.sstools.Belfry.beta"'     
 log show --last 1h --info --predicate 'subsystem == "co.sstools.Belfry.beta"'   # after the fact
 ```
 
+### Restarts that keep every terminal (issue 0025)
+
+belfry-host restarts in place by **exec hand-off**: `POST /v1/local/admin/handoff`
+(`LocalHandoffRequest`, an optional absolute `executable`; default the host's own path, which
+after an update holds the new build) → 202 `LocalHandoffResponse` (pid, executable, running
+count, `startedAt`, `handoffs` so far). `belfry handoff [--executable path]` calls it and waits
+until the same pid answers `GET /v1/local/status` with `handoffs` one higher; SIGUSR1 does the
+same with the default binary. It is an admin route (same rules as pairing: `belfry-admin`, no
+secret, not from an agent's process tree), but the CLI doesn't need a terminal for it.
+
+1. The host runs `<binary> --handoff-check 1` and goes on only if it answers
+   `belfry-host handoff-check ok variant=<its variant>`; an older build, another variant or any
+   other binary is refused (409) and the host keeps running untouched.
+2. `ShellProvider.prepareHandoff()` stops reading every PTY (unread output stays in the kernel;
+   an exit stays to be reaped), ends every stream (local, web, TLS) with an `error` frame and close
+   reason **"server restarting"** (WebSocket 1013), and refuses creates and attaches with 409
+   "server restarting". The servers stop listening.
+3. The state (per terminal: `TerminalInfo` with ids, pids, creators, labels, purpose, kind, policy,
+   attention, status, title, cwd, grid and dates; secrets; client metadata; scrollback; ended
+   records too; plus browser sign-in sessions) goes to a 0600 file in the data folder that is
+   unlinked as soon as it is created, so its secrets never sit in a named file. Its header lists
+   each running terminal's pid and master fd, so a later build that can't read the rest still
+   serves those shells (as new `pid<N>` terminals).
+4. Every other fd is marked close-on-exec and the host `execv`s the binary with its own arguments
+   plus `--adopt-fd N`. Same pid: the shells stay its children, launchd sees no exit.
+5. The new image reads the state, adopts each PTY (a fresh exit watch, then `waitpid(WNOHANG)`, so
+   a shell that exited meanwhile is reported with its real code), then listens. A terminal that
+   can't be adopted is logged and kept as an ended record (code 129). If exec fails, the host
+   undoes it all and serves on.
+
+Clients reconnect and get the replay. Not carried: rate-limit buckets (a hand-off resets them), an
+open pairing window, the setup code. **Batty:** treat close reason "server restarting" as
+"reconnect", like a dropped connection; ids, secrets and labels are unchanged.
+
 ## Builds
 
 Universal (arm64 + x86_64) Release at `-O`, Swift 6 language mode, macOS 15. Batty pins a pushed
@@ -827,6 +861,18 @@ revision of https://github.com/brennanMKE/Belfry.
   throw); `CLIContext.isInteractive`, `write`, `readLine`; CLI verbs `pair` and `devices`. TLS wire
   unchanged. **Batty changes:** none. BattyHost's own local server may pass its gateway's
   `BelfryServer` as `api:` to get the same routes.
+- 2026-12-09: exec hand-off (issue 0025), see "Restarts that keep every terminal":
+  `BelfryLocalAdmin.handoff`, `LocalHandoffRequest`, `LocalHandoffResponse`,
+  `BelfryStatusReport.handoffs` (optional) (BelfryProtocol); `BelfryLocalServer.Configuration.handoff`
+  and its `init(...handoff:)` (BelfryServer); `ShellProvider.prepareHandoff()`, `cancelHandoff()`,
+  `adopt(_:)`, `adoptOrphans(_:)`, `republish()`, `ShellProvider.HandoffState`, `HandoffAdoption`,
+  `restartingReason`, `HandoffOrphan`, `Handoff` (BelfryShell); `WebAuthenticator.exportSessions()`
+  and `importSessions(_:)` (BelfryWeb); `BelfryHost.requestHandoff(_:)`, `pendingHandoff`,
+  `execHandoff(arguments:)`, `adopt(_:)`, `executablePath`, `HostConfiguration.executablePath`,
+  `HostOptions.adoptFD` and `withoutAdoption(_:)` (BelfryHost); `LocalTierClient.handoff(_:)`
+  (default implementation throws) and the CLI verb `handoff`. Wire: the new local route, the
+  status field, and streams that may end with reason "server restarting". **Batty changes:** none
+  required; reconnect on that close reason.
 
 ## Later: multiplexed connection
 

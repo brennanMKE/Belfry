@@ -58,6 +58,9 @@ public struct HostConfiguration: Sendable {
     public var limits: TerminalLimits
     /// `onChange` is set by the host (it writes `status.json`); `BELFRY_SOCKET` is added.
     public var shell: ShellProvider.Configuration
+    /// What a hand-off execs when it names no binary: the path this process was started from,
+    /// which after an update holds the new build. Nil reads it from the process.
+    public var executablePath: String?
 
     public init(variant: BelfryVariant, serverName: String, data: URL, socketPath: String? = nil, webPort: UInt16,
                 tailnetPort: UInt16? = nil, relyingParty: WebAuthnRelyingParty, owner: String?, api: API?,
@@ -111,9 +114,23 @@ public final class BelfryHost: Sendable {
     public let devices: (any PairedDeviceStore)?
     public let statusFile: TerminalStatusFile
     public let startedAt = Date()
+    /// What a hand-off execs when the request names no binary.
+    public let executablePath: String
 
     private let logger: Logger
     private let reporter: StatusReporter
+    private let handoff = Mutex<HandoffPhase>(.idle)
+    /// Exec hand-offs this pid has been through, carried from image to image.
+    let handoffs = HandoffCounter()
+    /// Fired by an accepted hand-off; a new one for each `run`.
+    private let handoffRequested = Mutex(StopSignal())
+
+    private enum HandoffPhase {
+        case idle
+        case checking
+        /// Checked; `state` is set once the provider has stopped and the streams have ended.
+        case accepted(executable: String, state: HostHandoffState?)
+    }
 
     public init(configuration: HostConfiguration) throws {
         self.configuration = configuration
@@ -171,15 +188,135 @@ public final class BelfryHost: Sendable {
             devices = nil
         }
 
+        let relay = HandoffRelay()
         let report = StatusReporter(configuration: configuration, startedAt: startedAt, provider: provider, limiter: limiter,
-                                    api: api, identity: identity, keyProtection: keyProtection)
+                                    api: api, identity: identity, keyProtection: keyProtection, handoffs: handoffs)
         reporter = report
         local = BelfryLocalServer(
             configuration: .init(socketPath: configuration.socketPath,
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
                                                   keyHash: identity?.pin.hex ?? ""),
-                                 limits: configuration.limits, status: { await report.report() }),
+                                 limits: configuration.limits, status: { await report.report() },
+                                 handoff: { try await relay.request($0) }),
             provider: provider, limiter: limiter, api: api)
+        executablePath = configuration.executablePath ?? Self.ownExecutablePath()
+        relay.host.withLock { $0.host = self }
+    }
+
+    // MARK: - Hand-off
+
+    /// Checks `request`'s binary (`--handoff-check`), then has `run` end every stream with
+    /// "server restarting", stop the provider reading its PTYs and stop the servers; the caller
+    /// then calls `execHandoff(arguments:)`. Throws 409s: one already under way, or a binary that
+    /// can't adopt this host's state (this host keeps running as it was).
+    public func requestHandoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse {
+        let executable = request.executable ?? executablePath
+        let claimed = handoff.withLock { phase -> Bool in
+            guard case .idle = phase else { return false }
+            phase = .checking
+            return true
+        }
+        guard claimed else { throw PTYProviderError.conflict("a hand-off is already under way") }
+        let variant = configuration.variant.rawValue
+        let check = await Task.detached { () -> Result<Void, Handoff.Failure> in
+            Result { () throws(Handoff.Failure) in try Handoff.checkCandidate(executable, variant: variant) }
+        }.value
+        if case .failure(let failure) = check {
+            handoff.withLock { $0 = .idle }
+            logger.error("hand-off to \(executable, privacy: .public) refused: \(failure.description, privacy: .public)")
+            throw PTYProviderError.conflict(failure.description)
+        }
+        handoff.withLock { $0 = .accepted(executable: executable, state: nil) }
+        let running = await provider.terminals().count { $0.state == .running }
+        logger.notice("hand-off to \(executable, privacy: .public) accepted with \(running, privacy: .public) running terminals")
+        handoffRequested.withLock { $0 }.fire()
+        return LocalHandoffResponse(pid: getpid(), executable: executable, running: running, startedAt: startedAt,
+                                    handoffs: handoffs.count.withLock { $0 })
+    }
+
+    /// The binary an accepted hand-off will exec, once `run` has returned for it.
+    public var pendingHandoff: String? {
+        handoff.withLock { phase in
+            if case .accepted(let executable, .some) = phase { executable } else { nil }
+        }
+    }
+
+    private func prepareHandoff() async {
+        let shell = await provider.prepareHandoff()
+        let sessions = await authenticator.exportSessions()
+        let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
+                                     handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions)
+        handoff.withLock { phase in
+            if case .accepted(let executable, _) = phase { phase = .accepted(executable: executable, state: state) }
+        }
+    }
+
+    /// After `run` returned for an accepted hand-off: writes the state to an unlinked file, keeps
+    /// it and the PTY masters across exec, and execs the binary with `arguments` (this process's,
+    /// without argv[0]) plus `--adopt-fd`. Returns only when that fails, after undoing it all, so
+    /// the caller can run again.
+    public func execHandoff(arguments: [String]) async -> String {
+        let accepted = handoff.withLock { phase -> (String, HostHandoffState)? in
+            if case .accepted(let executable, .some(let state)) = phase { (executable, state) } else { nil }
+        }
+        guard let (executable, state) = accepted else { return "no hand-off was accepted" }
+        let failure: String
+        do {
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            let payload = try encoder.encode(state)
+            let orphans = state.shell.orphans
+            let fd = try Handoff.writeState(payload, orphans: orphans, in: configuration.data)
+            let keep = Set(orphans.map(\.masterFD) + [fd])
+            Handoff.prepareDescriptors(keeping: keep)
+            logger.notice("handing off to \(executable, privacy: .public): \(orphans.count, privacy: .public) running terminals")
+            let code = Handoff.exec(executable, arguments: HostOptions.withoutAdoption(arguments) + [Handoff.adoptFlag, String(fd)])
+            Handoff.restoreCloseOnExec(keep)
+            close(fd)
+            failure = "exec \(executable) failed: \(String(cString: strerror(code)))"
+        } catch {
+            failure = "can't write the hand-off state: \(error)"
+        }
+        logger.error("hand-off failed: \(failure, privacy: .public); serving on")
+        await provider.cancelHandoff()
+        handoff.withLock { $0 = .idle }
+        return failure
+    }
+
+    /// Serves the terminals (and browser sessions) of the image that exec'd this one.
+    public func adopt(_ result: Handoff.ReadResult) async -> ShellProvider.HandoffAdoption {
+        switch result {
+        case .state(let payload, let orphans):
+            do {
+                let state = try PropertyListDecoder().decode(HostHandoffState.self, from: payload)
+                guard state.hostPID == getpid() else { throw HostHandoffError.otherProcess(state.hostPID) }
+                guard state.variant == configuration.variant.rawValue else { throw HostHandoffError.otherVariant(state.variant) }
+                await authenticator.importSessions(state.webSessions)
+                handoffs.count.withLock { $0 = state.handoffs }
+                return await provider.adopt(state.shell)
+            } catch {
+                handoffs.count.withLock { $0 = max($0, 1) }
+                logger.error("can't read the hand-off state: \(String(describing: error), privacy: .public); adopting its terminals without it")
+                return await provider.adoptOrphans(orphans.filter { $0.masterFD > 2 })
+            }
+        case .orphansOnly(let orphans, let why):
+            handoffs.count.withLock { $0 = max($0, 1) }
+            logger.error("can't read the hand-off state: \(why, privacy: .public); adopting its terminals without it")
+            return await provider.adoptOrphans(orphans.filter { $0.masterFD > 2 })
+        case .unreadable(let why):
+            logger.error("can't read the hand-off file: \(why, privacy: .public); no terminals adopted")
+            return ShellProvider.HandoffAdoption(failed: [why])
+        }
+    }
+
+    static func ownExecutablePath() -> String {
+        var size: UInt32 = 0
+        _ = _NSGetExecutablePath(nil, &size)
+        var buffer = [CChar](repeating: 0, count: Int(size) + 1)
+        guard _NSGetExecutablePath(&buffer, &size) == 0 else { return CommandLine.arguments[0] }
+        let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        guard !path.hasPrefix("/") else { return (path as NSString).standardizingPath }
+        return (FileManager.default.currentDirectoryPath + "/" + path as NSString).standardizingPath
     }
 
     /// What `GET /v1/local/status` answers.
@@ -194,6 +331,14 @@ public final class BelfryHost: Sendable {
         let stop = StopSignal()
         let watcher = Task {
             await shutdown()
+            stop.fire()
+        }
+        let requested = StopSignal()
+        handoffRequested.withLock { $0 = requested }
+        let handoffWatcher = Task {
+            await requested.wait()
+            guard !Task.isCancelled else { return }
+            await prepareHandoff()
             stop.fire()
         }
         var pairingEvents: Task<Void, Never>?
@@ -215,6 +360,7 @@ public final class BelfryHost: Sendable {
         }
         defer {
             watcher.cancel()
+            handoffWatcher.cancel()
             pairingEvents?.cancel()
             advertiser.withLock { $0?.stop() }
             statusFile.remove()
@@ -284,10 +430,12 @@ final class StatusReporter: Sendable {
     let api: BelfryServer?
     let identity: DeviceIdentity?
     let keyProtection: DeviceKeyProtection?
+    let handoffs: HandoffCounter
     let listening = Mutex<BelfryHost.Ready?>(nil)
 
     init(configuration: HostConfiguration, startedAt: Date, provider: ShellProvider, limiter: TerminalLimiter, api: BelfryServer?,
-         identity: DeviceIdentity?, keyProtection: DeviceKeyProtection?) {
+         identity: DeviceIdentity?, keyProtection: DeviceKeyProtection?, handoffs: HandoffCounter = HandoffCounter()) {
+        self.handoffs = handoffs
         self.configuration = configuration
         self.startedAt = startedAt
         self.provider = provider
@@ -326,7 +474,7 @@ final class StatusReporter: Sendable {
                           activePerCreator: limits.activePerCreator, agentPerCreator: limits.agentPerCreator,
                           createsPerMinute: limits.createRate.perMinute, serverCreatesPerMinute: limits.serverCreateRate.perMinute,
                           observersPerTerminal: limits.maxObservers),
-            devices: devices, pairing: pairing, account: account)
+            devices: devices, pairing: pairing, account: account, handoffs: handoffs.count.withLock { $0 })
     }
 }
 
@@ -387,5 +535,48 @@ final class ReadyCollector: Sendable {
             return BelfryHost.Ready(webAddresses: web, socketPath: socketPath, apiPort: state.api)
         }
         if let ready { onReady(ready) }
+    }
+}
+
+/// What one image of the host hands the next (issue 0025). Holds secrets (process secrets,
+/// browser session tokens) and scrollback: it only ever travels in an unlinked file.
+struct HostHandoffState: Codable, Sendable {
+    var variant: String
+    var hostPID: Int32
+    var writtenAt: Date
+    /// Counting this one.
+    var handoffs: Int
+    var shell: ShellProvider.HandoffState
+    /// Browser session tokens and the seconds each has left.
+    var webSessions: [String: Double]
+}
+
+enum HostHandoffError: Error, CustomStringConvertible {
+    case otherProcess(Int32)
+    case otherVariant(String)
+
+    var description: String {
+        switch self {
+        case .otherProcess(let pid): "written by pid \(pid), not this process"
+        case .otherVariant(let variant): "written by the \(variant) variant"
+        }
+    }
+}
+
+final class HandoffCounter: Sendable {
+    let count = Mutex(0)
+}
+
+/// Lets the local tier's hand-off route reach the host built around it.
+final class HandoffRelay: Sendable {
+    struct Weak {
+        weak var host: BelfryHost?
+    }
+
+    let host = Mutex(Weak())
+
+    func request(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse {
+        guard let host = host.withLock({ $0.host }) else { throw PTYProviderError.conflict("this server can't hand off") }
+        return try await host.requestHandoff(request)
     }
 }

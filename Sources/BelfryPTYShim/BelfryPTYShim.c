@@ -144,3 +144,19 @@ int belfry_pty_set_size(int master, unsigned short cols, unsigned short rows,
     size.ws_ypixel = ypixel;
     return ioctl(master, TIOCSWINSZ, &size) == 0 ? 0 : errno;
 }
+
+int belfry_pty_watch_exit(pid_t pid, int *out_exit_queue) {
+    if (out_exit_queue == NULL) return EINVAL;
+    int exit_queue = kqueue();
+    if (exit_queue < 0) return errno;
+    fcntl(exit_queue, F_SETFD, FD_CLOEXEC);
+    struct kevent change;
+    EV_SET(&change, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    if (kevent(exit_queue, &change, 1, NULL, 0, NULL) != 0) {
+        int error = errno;
+        close(exit_queue);
+        return error;
+    }
+    *out_exit_queue = exit_queue;
+    return 0;
+}

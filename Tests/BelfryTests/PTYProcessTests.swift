@@ -22,6 +22,7 @@ struct PTYProcessTests {
             switch event {
             case .output(let data): output.append(data)
             case .exited(let exit): code = exit; exits += 1
+            case .paused: break
             }
         }
         return exits == 1 ? (String(decoding: output, as: UTF8.self), code) : ("", nil)

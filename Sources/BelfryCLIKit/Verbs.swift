@@ -125,6 +125,12 @@ public enum Verbs {
                  examples: ["belfry devices", "belfry devices permissions 30d36a80 +observeLocal -mcp",
                             "belfry devices unpair 30d36a80"],
                  changes: true, needsServer: true),
+        VerbSpec(name: "handoff", summary: "restart the server in place (same pid), keeping every process; after an update, runs the new build",
+                 usage: "belfry handoff [--executable path] [--timeout s]",
+                 flags: [FlagSpec("executable", value: "path", "the server binary to run (default: the server's own path)"),
+                         timeout],
+                 examples: ["belfry handoff", "belfry handoff --executable ~/bin/belfry-host --json"],
+                 changes: true, needsServer: true),
         VerbSpec(name: "close", summary: "end a process", usage: "belfry close [id]", flags: [],
                  examples: ["belfry close t3"], changes: true, needsServer: true),
         VerbSpec(name: "forget", summary: "remove an exited process's record", usage: "belfry forget [id]", flags: [],
@@ -162,12 +168,16 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices"].contains(verb.name) {
+        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices", "handoff"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
         }
         if verb.name == "pair" || verb.name == "devices" {
             lines.append("Pairing and device changes need stdin and stdout to be a terminal; the server refuses them from")
             lines.append("agent processes. <pin> is the start of a device's key pin (at least 4 hex digits), from `devices`.")
+        }
+        if verb.name == "handoff" {
+            lines.append("The server checks the binary first and keeps running as it was if it can't take over; streams end")
+            lines.append("with \"server restarting\" and clients reconnect. Refused from agent processes.")
         }
         if verb.name == "status" {
             lines.append("With no id, no $BELFRY_TERMINAL_ID and no --set/--clear it reports the server, as diagnostics.")

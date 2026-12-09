@@ -133,10 +133,13 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
     public var devices: [Device]?
     public var pairing: Pairing?
     public var account: Account
+    /// How many exec hand-offs (issue 0025) this pid has been through; nil from older servers.
+    /// `startedAt` is the current image's start.
+    public var handoffs: Int?
 
     public init(version: String = BelfryVersion.string, variant: String, name: String, pid: Int32, startedAt: Date,
                 uptimeSeconds: Int, ports: Ports, key: Key?, terminals: Terminals, limits: Limits, devices: [Device]?,
-                pairing: Pairing?, account: Account) {
+                pairing: Pairing?, account: Account, handoffs: Int? = nil) {
         self.version = version
         self.variant = variant
         self.name = name
@@ -150,5 +153,6 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
         self.devices = devices
         self.pairing = pairing
         self.account = account
+        self.handoffs = handoffs
     }
 }

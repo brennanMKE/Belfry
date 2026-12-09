@@ -1,0 +1,418 @@
+// HandoffTests.swift
+
+import BelfryCLIKit
+@testable import BelfryHost
+import BelfryProtocol
+import BelfryServer
+@testable import BelfryShell
+import Darwin
+import Foundation
+import Testing
+
+@Suite struct HandoffFileTests {
+    func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bh-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return folder
+    }
+
+    @Test func roundTripsThroughAnUnlinkedPrivateFile() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let orphans = [HandoffOrphan(pid: 41, masterFD: 12), HandoffOrphan(pid: 42, masterFD: 14)]
+        let payload = Data("secret state".utf8)
+        let fd = try Handoff.writeState(payload, orphans: orphans, in: folder)
+        var info = stat()
+        #expect(fstat(fd, &info) == 0)
+        #expect(info.st_nlink == 0)
+        #expect(info.st_mode & 0o777 == 0o600)
+        #expect(fcntl(fd, F_GETFD) & FD_CLOEXEC != 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        #expect(Handoff.readState(fd: fd) == .state(payload, orphans: orphans))
+    }
+
+    @Test func aNewerFormatStillYieldsTheOrphans() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let orphans = [HandoffOrphan(pid: 7, masterFD: 9)]
+        let fd = try Handoff.writeState(Data("x".utf8), orphans: orphans, in: folder, version: 99)
+        #expect(Handoff.readState(fd: fd) == .orphansOnly(orphans, "unknown hand-off format 99"))
+    }
+
+    @Test func refusesAnythingElse() throws {
+        var pipe: [Int32] = [0, 0]
+        #expect(Darwin.pipe(&pipe) == 0)
+        _ = Darwin.write(pipe[1], "hello", 5)
+        close(pipe[1])
+        guard case .unreadable = Handoff.readState(fd: pipe[0]) else {
+            Issue.record("a pipe of junk was read as a hand-off")
+            return
+        }
+    }
+
+    @Test func parsesTheAdoptionFlagAndDropsItWhenPassingArgumentsOn() throws {
+        let options = try HostOptions.parse(["--local-only", "--adopt-fd", "7"], variant: .beta)
+        #expect(options.adoptFD == 7)
+        #expect(throws: HostOptions.ParseError.badValue("--adopt-fd", "1")) { try HostOptions.parse(["--adopt-fd", "1"], variant: .beta) }
+        #expect(HostOptions.withoutAdoption(["--port", "1", "--adopt-fd", "5", "--local-only"]) == ["--port", "1", "--local-only"])
+    }
+
+    @Test func adoptionRefusesWhatIsNotAChildOnAPTY() throws {
+        var pipe: [Int32] = [0, 0]
+        #expect(Darwin.pipe(&pipe) == 0)
+        defer { close(pipe[0]); close(pipe[1]) }
+        #expect(throws: PTYProcess.AdoptError.badMaster) { try PTYProcess(adopting: pipe[0], pid: 1) }
+        let master = posix_openpt(O_RDWR | O_NOCTTY)
+        #expect(master >= 0)
+        defer { close(master) }
+        #expect(throws: PTYProcess.AdoptError.notAChild) { try PTYProcess(adopting: master, pid: 1) }
+    }
+}
+
+@Suite(.timeLimit(.minutes(1)))
+struct ShellProviderHandoffTests {
+    let client = ClientIdentity.local("test")
+
+    func makeProvider() -> ShellProvider {
+        ShellProvider(configuration: .init(shell: "/bin/sh", loginShell: false,
+                                           environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"],
+                                           homeDirectory: NSTemporaryDirectory(), terminateGrace: .milliseconds(200)))
+    }
+
+    func output(_ attachment: any TerminalAttachment, until done: (StreamFrame, String) -> Bool) async -> String {
+        var text = ""
+        for await frame in attachment.frames {
+            if case .output(let bytes) = frame { text += String(decoding: bytes, as: UTF8.self) }
+            if done(frame, text) { break }
+        }
+        return text
+    }
+
+    @Test func preparingEndsStreamsAndRefusesNewWorkUntilCancelled() async throws {
+        let provider = makeProvider()
+        let created = try await provider.createLocal(LocalCreateRequest(arguments: ["/bin/cat"], labels: ["k": "v"]), for: client)
+        let id = created.terminal.id
+        let attachment = try await provider.attach(id, role: .controller, for: client)
+        await attachment.receive(.input(Data("one\n".utf8)))
+        _ = await output(attachment) { _, text in text.components(separatedBy: "one").count > 2 }
+
+        let state = await provider.prepareHandoff()
+        var last: StreamFrame?
+        for await frame in attachment.frames { last = frame }
+        #expect(last == .error(ShellProvider.restartingReason))
+        let terminal = try #require(state.terminals.first)
+        #expect(terminal.info.id == id && terminal.info.labels == ["k": "v"] && terminal.secrets == created.secrets)
+        #expect(terminal.masterFD != nil && state.orphans == [HandoffOrphan(pid: created.terminal.pid!, masterFD: terminal.masterFD!)])
+        #expect(String(decoding: terminal.scrollback, as: UTF8.self).contains("one"))
+        await #expect(throws: PTYProviderError.conflict(ShellProvider.restartingReason)) {
+            _ = try await provider.createLocal(LocalCreateRequest(arguments: ["/bin/cat"]), for: client)
+        }
+        await #expect(throws: PTYProviderError.conflict(ShellProvider.restartingReason)) {
+            _ = try await provider.attach(id, role: .observer, for: client)
+        }
+
+        await provider.cancelHandoff()
+        let again = try await provider.attach(id, role: .controller, for: client)
+        await again.receive(.input(Data("two\n".utf8)))
+        _ = await output(again) { _, text in text.components(separatedBy: "two").count > 2 }
+        try await provider.terminate(id, by: client)
+        _ = await output(again) { frame, _ in if case .exited = frame { true } else { false } }
+    }
+
+    @Test func aStateRoundTripsThroughAPropertyList() async throws {
+        let provider = makeProvider()
+        let created = try await provider.createLocal(LocalCreateRequest(arguments: ["/bin/sh", "-c", "read x; exit 3"]), for: client)
+        let attachment = try await provider.attach(created.terminal.id, role: .controller, for: client)
+        await attachment.receive(.input(Data("\n".utf8)))
+        _ = await output(attachment) { frame, _ in if case .exited = frame { true } else { false } }
+        let state = await provider.prepareHandoff()
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let decoded = try PropertyListDecoder().decode(ShellProvider.HandoffState.self, from: try encoder.encode(state))
+        #expect(decoded.terminals.map(\.info) == state.terminals.map(\.info))
+        #expect(decoded.terminals.first?.masterFD == nil && decoded.terminals.first?.info.state == .exited(code: 3))
+        #expect(decoded.orphans.isEmpty && decoded.exits == state.exits)
+
+        let restored = makeProvider()
+        let adoption = await restored.adopt(decoded)
+        #expect(adoption == ShellProvider.HandoffAdoption(ended: [created.terminal.id]))
+        #expect(await restored.terminals().map(\.id) == [created.terminal.id])
+        #expect(await restored.secrets(for: created.terminal.id) == created.secrets)
+        await provider.cancelHandoff()
+    }
+}
+
+/// Runs the real `belfry-host-beta` built by `swift build`, so its exec replaces a real process.
+final class HostUnderTest: @unchecked Sendable {
+    static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    static let host = root.appendingPathComponent(".build/debug/belfry-host-beta").path
+    static let cli = root.appendingPathComponent(".build/debug/belfry-beta").path
+
+    let folder: URL
+    let process = Process()
+    let lines = Lines()
+    var socket: String { folder.appendingPathComponent("run/belfry.sock").path }
+    var pid: Int32 { process.processIdentifier }
+
+    actor Lines {
+        private var all: [String] = []
+        private var waiters: [(([String]) -> Bool, CheckedContinuation<Void, Never>)] = []
+
+        func append(_ line: String) {
+            all.append(line)
+            let ready = waiters.filter { $0.0(all) }
+            waiters.removeAll { $0.0(all) }
+            ready.forEach { $0.1.resume() }
+        }
+
+        func wait(until condition: @escaping @Sendable ([String]) -> Bool) async {
+            if condition(all) { return }
+            await withCheckedContinuation { waiters.append((condition, $0)) }
+        }
+
+        var text: String { all.joined(separator: "\n") }
+    }
+
+    init() throws {
+        guard FileManager.default.isExecutableFile(atPath: Self.host), FileManager.default.isExecutableFile(atPath: Self.cli) else {
+            throw HostUnderTestError.notBuilt
+        }
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("bh-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        process.executableURL = URL(fileURLWithPath: Self.host)
+        process.arguments = ["--local-only", "--no-advertise", "--api-off", "--port", String(try Self.freePort()),
+                             "--data", folder.path]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let lines = self.lines
+        Task.detached {
+            do {
+                for try await line in output.fileHandleForReading.bytes.lines { await lines.append(line) }
+            } catch {}
+        }
+    }
+
+    /// Until the host has printed its "listening" line `count` times (once per image).
+    func ready(_ count: Int) async {
+        await lines.wait { $0.count { $0.hasPrefix("  listening") } >= count }
+    }
+
+    func stop() {
+        if process.isRunning {
+            process.terminate()
+            process.waitUntilExit()
+        }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func client(_ name: String = "test") -> UnixSocketLocalTierClient {
+        UnixSocketLocalTierClient(socketPath: socket, client: name)
+    }
+
+    func cli(_ arguments: [String]) async -> CLIOutput {
+        await BelfryCLI.run(arguments + ["--socket", socket], context: CLIContext(environment: [:], variant: .beta))
+    }
+
+    static func freePort() throws -> UInt16 {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer in
+                Darwin.bind(fd, pointer, length) == 0 && getsockname(fd, pointer, &length) == 0
+            }
+        }
+        guard bound else { throw HostUnderTestError.noPort }
+        return UInt16(bigEndian: address.sin_port)
+    }
+
+    /// The host's open fds by kind, sockets left out (clients come and go).
+    func descriptors() -> [String: Int] {
+        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard size > 0 else { return [:] }
+        var infos = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + 16)
+        let used = infos.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+        var counts: [String: Int] = [:]
+        for info in infos.prefix(Int(used) / MemoryLayout<proc_fdinfo>.stride) where info.proc_fdtype != UInt32(PROX_FDTYPE_SOCKET) {
+            counts["\(info.proc_fdtype)", default: 0] += 1
+        }
+        return counts
+    }
+}
+
+enum HostUnderTestError: Error {
+    case notBuilt
+    case noPort
+}
+
+/// Output frames until `done`, through the local tier's stream.
+func collect(_ stream: any LocalTierStream, until done: (StreamFrame, String) -> Bool) async throws -> (String, StreamFrame?) {
+    var text = ""
+    var last: StreamFrame?
+    for try await frame in stream.frames {
+        if case .output(let bytes) = frame { text += String(decoding: bytes, as: UTF8.self) }
+        if case .replay(let bytes) = frame { text += String(decoding: bytes, as: UTF8.self) }
+        last = frame
+        if done(frame, text) { break }
+    }
+    return (text, last)
+}
+
+func isExit(_ frame: StreamFrame) -> Bool {
+    if case .exited = frame { true } else { false }
+}
+
+@Suite(.timeLimit(.minutes(2)), .serialized)
+struct HostHandoffTests {
+    @Test func aHandOffKeepsEveryTerminalAndItsSecrets() async throws {
+        let host = try HostUnderTest()
+        defer { host.stop() }
+        await host.ready(1)
+        let client = host.client()
+        let pid = host.pid
+
+        let cat = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"], labels: ["role": "cat"]))
+        let ended = try await client.create(LocalCreateRequest(arguments: ["/bin/sh", "-c", "read x; echo bye; exit 3"]))
+        let waiter = try await client.create(LocalCreateRequest(arguments: ["/bin/sh", "-c", "read x; echo got-$x; exit 5"],
+                                                                labels: ["role": "waiter"]))
+
+        let catStream = try await client.attach(cat.terminal.id, role: .controller, secret: nil)
+        try await catStream.send(.input(Data("before\n".utf8)))
+        _ = try await collect(catStream) { _, text in text.components(separatedBy: "before").count > 2 }
+        let endedStream = try await client.attach(ended.terminal.id, role: .controller, secret: nil)
+        try await endedStream.send(.input(Data("\n".utf8)))
+        let (_, exit) = try await collect(endedStream) { frame, _ in isExit(frame) }
+        #expect(exit.map(isExit) == true)
+        await endedStream.close()
+        let before = try await client.terminals(labels: [:])
+
+        let handoff = await host.cli(["handoff", "--json"])
+        #expect(handoff.exitCode == .ok, "\(handoff.stderr)")
+        let accepted = try BelfryJSON.decoder().decode(LocalHandoffResponse.self, from: handoff.stdoutData)
+        #expect(accepted.pid == pid && accepted.running == 2 && accepted.handoffs == 0)
+        #expect(accepted.executable == HostUnderTest.host)
+        await host.ready(2)
+
+        // The open stream was told why it ended.
+        let (_, closing) = try await collect(catStream) { frame, _ in frame == .error(ShellProvider.restartingReason) }
+        #expect(closing == .error(ShellProvider.restartingReason))
+        await catStream.close()
+
+        let status = try await client.serverStatus()
+        #expect(status.pid == pid && status.handoffs == 1 && host.process.isRunning)
+        let after = try await client.terminals(labels: [:])
+        #expect(after.map(\.id) == before.map(\.id))
+        #expect(after.map(\.labels) == before.map(\.labels) && after.map(\.creator) == before.map(\.creator))
+        #expect(after.map(\.state) == [.running, .exited(code: 3), .running])
+        #expect(after.map(\.pid) == before.map(\.pid))
+
+        // Scrollback replays and input still echoes.
+        let again = try await client.attach(cat.terminal.id, role: .controller, secret: nil)
+        let (replayed, _) = try await collect(again) { frame, _ in frame == .replayEnd }
+        #expect(replayed.contains("before"))
+        try await again.send(.input(Data("after\n".utf8)))
+        _ = try await collect(again) { _, text in text.components(separatedBy: "after").count > 2 }
+        await again.close()
+        guard case .text(let endedOutput) = try await client.output(ended.terminal.id, TerminalOutputRequest()) else {
+            Issue.record("no text output")
+            return
+        }
+        #expect(endedOutput.text.contains("bye"))
+
+        // The status secret handed out before still works; another doesn't.
+        let report = TerminalStatus(schema: "test/1", body: "{\"ok\":true}")
+        try await client.setStatus(waiter.terminal.id, report, secret: waiter.secrets.status.value)
+        await #expect(throws: (any Error).self) {
+            try await client.setStatus(waiter.terminal.id, report, secret: ended.secrets.status.value)
+        }
+        #expect(try await client.terminals(labels: ["role": "waiter"]).first?.status == report)
+
+        // A child that exits after the hand-off is still reaped and reported.
+        let waiterStream = try await client.attach(waiter.terminal.id, role: .controller, secret: nil)
+        try await waiterStream.send(.input(Data("go\n".utf8)))
+        let (text, last) = try await collect(waiterStream) { frame, _ in isExit(frame) }
+        #expect(text.contains("got-go"))
+        guard case .exited(let code, _) = last else { Issue.record("no exit after the hand-off"); return }
+        #expect(code == 5)
+        await waiterStream.close()
+
+        // A second hand-off, by signal, keeps the same set of fds: nothing leaks from image to image.
+        let descriptors = host.descriptors()
+        #expect(descriptors["\(PROX_FDTYPE_VNODE)", default: 0] >= 2 && descriptors["\(PROX_FDTYPE_KQUEUE)", default: 0] >= 1)
+        #expect(kill(pid, SIGUSR1) == 0)
+        await host.ready(3)
+        #expect(try await client.serverStatus().handoffs == 2)
+        #expect(host.descriptors() == descriptors)
+        #expect(try await client.terminals(labels: [:]).map(\.state) == [.running, .exited(code: 3), .exited(code: 5)])
+        #expect(host.process.isRunning && host.pid == pid)
+    }
+
+    @Test func aBinaryThatCantAdoptLeavesTheHostAsItWas() async throws {
+        let host = try HostUnderTest()
+        defer { host.stop() }
+        await host.ready(1)
+        let client = host.client()
+        let cat = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"]))
+
+        let echo = await host.cli(["handoff", "--executable", "/bin/echo"])
+        #expect(echo.exitCode == .failed && echo.stderr.contains("can't adopt"), "\(echo.stderr)")
+        let missing = await host.cli(["handoff", "--executable", "/nonexistent/belfry-host"])
+        #expect(missing.exitCode == .failed && missing.stderr.contains("not an executable"), "\(missing.stderr)")
+
+        // An agent's process is refused before any check.
+        let agent = try await client.create(LocalCreateRequest(
+            arguments: ["/bin/sh", "-c", "read x; exec \"$0\" handoff --socket \"$1\"", HostUnderTest.cli, host.socket]))
+        let agentStream = try await client.attach(agent.terminal.id, role: .controller, secret: nil)
+        try await agentStream.send(.input(Data("\n".utf8)))
+        let (refusal, last) = try await collect(agentStream) { frame, _ in isExit(frame) }
+        #expect(refusal.contains("can't pair, change devices or hand off"), "\(refusal)")
+        guard case .exited(let code, _) = last else { Issue.record("the agent's CLI didn't exit"); return }
+        #expect(code == 1)
+
+        let status = try await client.serverStatus()
+        #expect(status.pid == host.pid && (status.handoffs ?? 0) == 0)
+        let stream = try await client.attach(cat.terminal.id, role: .controller, secret: nil)
+        try await stream.send(.input(Data("still\n".utf8)))
+        _ = try await collect(stream) { _, text in text.components(separatedBy: "still").count > 2 }
+        await stream.close()
+        #expect(await host.lines.text.components(separatedBy: "  listening").count == 2)
+    }
+
+    /// A binary that passes the check but is gone when exec runs: the host undoes the hand-off
+    /// and serves on, with every terminal.
+    @Test func aFailedExecServesOnAsBefore() async throws {
+        let host = try HostUnderTest()
+        defer { host.stop() }
+        await host.ready(1)
+        let client = host.client()
+        let cat = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"]))
+        let vanishing = host.folder.appendingPathComponent("vanishing-host").path
+        let script = "#!/bin/sh\necho '\(Handoff.checkAnswer(variant: "beta"))'\nrm -f \"$0\"\n"
+        #expect(FileManager.default.createFile(atPath: vanishing, contents: Data(script.utf8), attributes: [.posixPermissions: 0o700]))
+
+        let admin = host.client(BelfryLocalAdmin.client)
+        let accepted = try await admin.handoff(LocalHandoffRequest(executable: vanishing))
+        #expect(accepted.executable == vanishing && accepted.running == 1)
+        await host.ready(2)
+        await host.lines.wait { $0.contains { $0.contains("hand-off failed: exec") } }
+
+        let status = try await client.serverStatus()
+        #expect(status.pid == host.pid && (status.handoffs ?? 0) == 0)
+        let stream = try await client.attach(cat.terminal.id, role: .controller, secret: nil)
+        try await stream.send(.input(Data("again\n".utf8)))
+        _ = try await collect(stream) { _, text in text.components(separatedBy: "again").count > 2 }
+        await stream.close()
+
+        // And a later hand-off still works.
+        let handoff = await host.cli(["handoff"])
+        #expect(handoff.exitCode == .ok, "\(handoff.stderr)")
+        #expect(try await client.serverStatus().handoffs == 1)
+        #expect(try await client.terminals(labels: [:]).map(\.state) == [.running])
+    }
+}

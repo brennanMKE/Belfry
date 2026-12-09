@@ -110,6 +110,10 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try Self.decode(try await send(.post, BelfryLocalAdmin.confirm(Self.escape(id))))
     }
 
+    public func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse {
+        try Self.decode(try await send(.post, BelfryLocalAdmin.handoff, body: request))
+    }
+
     public func rejectPairing(_ id: String) async throws {
         _ = try await send(.post, BelfryLocalAdmin.reject(Self.escape(id)))
     }

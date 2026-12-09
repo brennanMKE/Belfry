@@ -25,6 +25,12 @@ public enum BelfryLocalAdmin {
     /// GET → `[LocalDevice]`. Not an admin route.
     public static let devices = "/v1/local/devices"
 
+    /// POST `LocalHandoffRequest` → 202 `LocalHandoffResponse` (issue 0025): the host checks the
+    /// binary (`--handoff-check`), answers, then ends every stream with "server restarting" and
+    /// execs it in place with the same pid, keeping every terminal. 409 when the binary can't
+    /// adopt this host's state, a hand-off is already under way, or the server can't hand off.
+    public static let handoff = "/v1/local/admin/handoff"
+
     /// POST → `LocalPairingConfirmResponse`.
     public static func confirm(_ id: String) -> String { "\(pairing)/\(id)/confirm" }
     /// POST → 204.
@@ -103,5 +109,34 @@ public struct LocalDevicePermissionsRequest: Codable, Sendable, Equatable {
 
     public init(permissions: [String]) {
         self.permissions = permissions
+    }
+}
+
+public struct LocalHandoffRequest: Codable, Sendable, Equatable {
+    /// An absolute path; nil is the host's own executable path (after an update, the new binary).
+    public var executable: String?
+
+    public init(executable: String? = nil) {
+        self.executable = executable
+    }
+}
+
+public struct LocalHandoffResponse: Codable, Sendable, Equatable {
+    /// The host's pid, which the new image keeps.
+    public var pid: Int32
+    public var executable: String
+    /// Running terminals handed over.
+    public var running: Int
+    /// When the current image started.
+    public var startedAt: Date
+    /// The status report's `handoffs` before this one; the new image reports one more.
+    public var handoffs: Int
+
+    public init(pid: Int32, executable: String, running: Int, startedAt: Date, handoffs: Int) {
+        self.pid = pid
+        self.executable = executable
+        self.running = running
+        self.startedAt = startedAt
+        self.handoffs = handoffs
     }
 }

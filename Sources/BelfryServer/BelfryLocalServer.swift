@@ -28,15 +28,19 @@ public struct BelfryLocalServer: Sendable {
         public var limits: TerminalLimits
         /// Answers `GET /v1/local/status`; nil answers 404.
         public var status: (@Sendable () async -> BelfryStatusReport)?
+        /// Answers the admin route `BelfryLocalAdmin.handoff` (issue 0025); nil answers 409.
+        public var handoff: (@Sendable (LocalHandoffRequest) async throws -> LocalHandoffResponse)?
 
         public init(socketPath: String, info: ServerInfo,
                     streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
-                    limits: TerminalLimits = TerminalLimits(), status: (@Sendable () async -> BelfryStatusReport)? = nil) {
+                    limits: TerminalLimits = TerminalLimits(), status: (@Sendable () async -> BelfryStatusReport)? = nil,
+                    handoff: (@Sendable (LocalHandoffRequest) async throws -> LocalHandoffResponse)? = nil) {
             self.socketPath = socketPath
             self.info = info
             self.streamKeepalive = streamKeepalive
             self.limits = limits
             self.status = status
+            self.handoff = handoff
         }
     }
 
@@ -135,15 +139,27 @@ public struct BelfryLocalServer: Sendable {
         let tier = self.tier
         let info = configuration.info
         let status = configuration.status
+        let handoff = configuration.handoff
         let api = self.api
         let provider = tier.provider
-        @Sendable func admin(_ request: HTTPRequest, _ context: RouteContext) async throws -> PairingCoordinator {
+        @Sendable func checkAdmin(_ request: HTTPRequest, _ context: RouteContext) async throws {
             try await LocalAdmin.check(client: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) },
                                        secret: Self.secret(request), peerPID: context.connection.peerCredentials?.pid,
                                        provider: provider)
+        }
+        @Sendable func admin(_ request: HTTPRequest, _ context: RouteContext) async throws -> PairingCoordinator {
+            try await checkAdmin(request, context)
             return try LocalAdmin.pairing(api)
         }
         return try Router {
+            POST(BelfryLocalAdmin.handoff) { request, context in
+                try await Self.respond {
+                    try await checkAdmin(request, context)
+                    guard let handoff else { throw PTYProviderError.conflict("this server can't hand off") }
+                    let body: LocalHandoffRequest = try await Self.body(request)
+                    return try BelfryServer.json(try await handoff(body), status: HTTPStatus(code: 202))
+                }
+            }
             GET(BelfryLocalAdmin.pairing) { request, context in
                 try await Self.respond {
                     let pairing = try await admin(request, context)

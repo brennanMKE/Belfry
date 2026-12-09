@@ -94,7 +94,8 @@ enum Format {
         let variant = BelfryVariant(rawValue: report.variant)
         var lines = [
             "\(variant?.displayName ?? "Belfry") \(report.version) on \(oneLine(report.name)) (variant \(report.variant)), "
-                + "pid \(report.pid), up \(uptime(report.uptimeSeconds))",
+                + "pid \(report.pid), up \(uptime(report.uptimeSeconds))"
+                + ((report.handoffs ?? 0) > 0 ? " since its last hand-off (\(report.handoffs ?? 0) so far)" : ""),
         ]
         func row(_ label: String, _ value: String) {
             lines.append("  " + label.padding(toLength: 10, withPad: " ", startingAt: 0) + " " + value)

@@ -81,6 +81,27 @@ public actor WebAuthenticator {
         self.setupCode = Self.makeSetupCode()
     }
 
+    /// The live sign-in sessions and the seconds each has left, for an exec hand-off (issue 0025).
+    /// The tokens are secrets: they must only travel in the hand-off's unlinked file.
+    public func exportSessions() -> [String: Double] {
+        let now = clock.now
+        var exported: [String: Double] = [:]
+        for (token, expiry) in sessions where expiry > now {
+            let left = now.duration(to: expiry).components
+            exported[token] = Double(left.seconds) + Double(left.attoseconds) / 1e18
+        }
+        return exported
+    }
+
+    /// Takes the sessions of a previous image of this host, each capped at the session lifetime.
+    public func importSessions(_ imported: [String: Double]) {
+        let now = clock.now
+        let lifetime = configuration.sessionLifetime
+        for (token, seconds) in imported where seconds > 0 && !token.isEmpty {
+            sessions[token] = now.advanced(by: min(.milliseconds(Int64(seconds * 1000)), lifetime))
+        }
+    }
+
     /// The code to show on the server Mac; nil once used or after too many wrong tries.
     public var currentSetupCode: String? { setupCode }
 
