@@ -20,6 +20,8 @@ public enum BelfryPaths {
     public static let terminals = "/v1/terminals"
     /// WebSocket; query `terminal=<id>&role=controller|observer`.
     public static let stream = "/v1/stream"
+    /// GET: the calling device as the server sees it, with its permissions (`DeviceInfo`).
+    public static let device = "/v1/device"
 
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
     /// POST: drop an exited terminal's record once the client has shown it.
@@ -44,6 +46,23 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     }
 
     public var protocolRange: ClosedRange<Int> { protocolMin...max(protocolMin, protocolMax) }
+}
+
+/// The calling device as the server knows it. Only the server's user changes permissions.
+public struct DeviceInfo: Codable, Sendable, Equatable {
+    public var deviceName: String
+    /// The device's `KeyPin`, hex.
+    public var keyHash: String
+    /// Permission names: `controlOwn` (create terminals; control, end and forget the ones it
+    /// created), `observeOthers` (observe terminals other devices created), `observeLocal`
+    /// (observe terminals the server's own user opened), `mcp`. Ignore names you don't know.
+    public var permissions: [String]
+
+    public init(deviceName: String, keyHash: String, permissions: [String]) {
+        self.deviceName = deviceName
+        self.keyHash = keyHash
+        self.permissions = permissions
+    }
 }
 
 public enum TerminalRole: String, Codable, Sendable, CaseIterable {

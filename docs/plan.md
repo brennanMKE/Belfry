@@ -62,15 +62,16 @@ is the tower where bats live: Batty's terminals live in it.
 |---|---|---|
 | `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths | done, tested |
 | `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
-| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams) | runs end to end over mTLS; caller identity is a placeholder until PhotonHTTP exposes the peer certificate; pairing a new device over TLS waits for that too (0007) |
+| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009) | runs end to end over mTLS with an injected caller pin in tests; until PhotonHTTP exposes the peer certificate (0007) the server can't identify the caller, so terminal routes and streams refuse everyone, and pairing a new device over TLS waits for it too |
 | `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream` | runs end to end over mTLS |
 | `BelfryWebUI` (to add) | static dashboard assets served by the server | not started |
 
 API, as scaffolded:
 
 - `GET /v1/info` → `ServerInfo` (name, version, protocol range, key hash)
-- `GET /v1/terminals` → `[TerminalInfo]` (id, title, cwd, command, pid, created, last output,
-  grid, controller, observer count, running/exited)
+- `GET /v1/device` → `DeviceInfo` (the caller's name, key hash, permission names)
+- `GET /v1/terminals` → `[TerminalInfo]` the caller may see (id, title, cwd, command, pid,
+  created, last output, grid, controller, observer count, running/exited, owner)
 - `POST /v1/terminals` `CreateTerminalRequest` → `201 TerminalInfo`
 - `DELETE /v1/terminals/{id}` → `204` (ends the process)
 - `GET /v1/stream?terminal=<id>&role=controller|observer` → WebSocket of binary `StreamFrame`s:
@@ -153,7 +154,13 @@ brings the web UI forward from phase 4, with browser control included; its secur
 ## Security notes
 
 - Accepting input from a paired device is remote code execution as the server's user. Every
-  device has explicit permissions (`DevicePermissions`), enforced server-side.
+  device has explicit permissions (`DevicePermissions`), enforced server-side (0009): create and
+  control its own terminals (`controlOwn`), observe other devices' (`observeOthers`), observe the
+  server user's local terminals (`observeLocal`, opt-in, observe only; decision 3 of
+  docs/background/remote-terminals-prototype.md). Nobody controls or ends a terminal another
+  device or the local user opened. Hidden terminals answer 404, refusals 409. A caller the server
+  can't identify is refused, never guessed. Rules and wire details: docs/batty-integration.md,
+  "Permissions".
 - Nothing listens until the host app turns it on (Batty: Settings opt-in, progressive
   disclosure). Bind to LAN and tailnet addresses, never all interfaces by default.
 - TLS 1.3 only. Unpaired peers never reach the HTTP parser.

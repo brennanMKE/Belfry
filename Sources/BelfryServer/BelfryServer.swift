@@ -13,8 +13,9 @@ import WebSockets
 /// The Belfry HTTP server: a REST API for listing, creating and ending terminals, and a
 /// WebSocket stream per attached client. Over TLS, every connection must present a client
 /// certificate whose key is in `devices`; the handshake fails otherwise, before any HTTP is
-/// parsed. With a `PairingCoordinator`, the server also serves the pairing exchange
-/// (`/v1/pairing`).
+/// parsed. Every terminal route and stream is checked against the calling device's
+/// `DevicePermissions` (see `Caller`). With a `PairingCoordinator`, the server also serves the
+/// pairing exchange (`/v1/pairing`).
 public struct BelfryServer: Sendable {
     public struct Configuration: Sendable {
         public var host: String
@@ -38,22 +39,45 @@ public struct BelfryServer: Sendable {
     /// Open terminal streams, so unpairing a device can drop them.
     public let liveStreams = LiveStreams()
 
+    /// The pin of a connection's client certificate. Tests inject one; see `connectionPin`.
+    let identify: @Sendable (ConnectionInfo) -> KeyPin?
+
     public init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
                 pairing: PairingCoordinator? = nil) {
+        self.init(configuration: configuration, provider: provider, devices: devices, pairing: pairing,
+                  identify: Self.connectionPin)
+    }
+
+    init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
+         pairing: PairingCoordinator?, identify: @escaping @Sendable (ConnectionInfo) -> KeyPin?) {
         self.configuration = configuration
         self.provider = provider
         self.devices = devices
         self.pairing = pairing
+        self.identify = identify
     }
 
-    /// Removes a paired device and drops its open terminal streams; its next handshake fails.
-    /// Until the server can tell connections apart (issue 0007), streams from unidentified
-    /// clients are dropped too, so every attached client reconnects. Returns how many streams
-    /// were dropped.
+    /// Changes a paired device's permissions and saves them. When a permission is taken away,
+    /// the device's open streams are dropped (close code 1008) and checked again when it
+    /// reconnects; REST requests are checked against the store every time. Returns the updated
+    /// device, or nil when `pin` isn't paired.
+    @discardableResult
+    public func setPermissions(_ permissions: DevicePermissions, for pin: KeyPin) -> PairedDevice? {
+        guard var device = devices.device(for: pin) else { return nil }
+        let removed = !device.permissions.subtracting(permissions).isEmpty
+        device.permissions = permissions
+        devices.save(device)
+        if removed { liveStreams.drop(pin, reason: "device permissions changed") }
+        return device
+    }
+
+    /// Removes a paired device and drops its open terminal streams; its next handshake fails,
+    /// and its requests on a connection already open are refused. Returns how many streams were
+    /// dropped.
     @discardableResult
     public func unpair(_ pin: KeyPin) -> Int {
         devices.remove(pin)
-        return liveStreams.drop(pin)
+        return liveStreams.drop(pin, reason: "device unpaired")
     }
 
     /// Runs until `shutdown` resolves, then drains. `onListening` gets the bound addresses.
@@ -101,24 +125,41 @@ public struct BelfryServer: Sendable {
     func makeRouter() throws -> Router {
         let provider = self.provider
         let info = configuration.info
-        // Replaced by the device the TLS layer authenticated once PhotonHTTP exposes it.
-        let client = ClientIdentity(deviceName: "paired device")
         let pairing = self.pairing
+        let devices = self.devices
+        let identify = self.identify
+        @Sendable func caller(_ context: RouteContext) throws(PTYProviderError) -> Caller {
+            try Caller.resolve(identify(context.connection), in: devices)
+        }
         return try Router {
             GET(BelfryPaths.info) { _, _ in
                 try Self.json(info)
             }
-            GET(BelfryPaths.terminals) { _, _ in
-                try Self.json(await provider.terminals())
+            GET(BelfryPaths.device) { _, context in
+                do {
+                    return try Self.json(try caller(context).info)
+                } catch {
+                    return try Self.failure(error)
+                }
             }
-            POST(BelfryPaths.terminals) { request, _ in
+            GET(BelfryPaths.terminals) { _, context in
+                do {
+                    let caller = try caller(context)
+                    return try Self.json(await provider.terminals().filter(caller.canSee))
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
+            POST(BelfryPaths.terminals) { request, context in
                 let body = try await request.body.collect(upTo: 64 * 1024)
                 let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
                 guard let create = try? BelfryJSON.decoder().decode(CreateTerminalRequest.self, from: Data(bytes)) else {
                     return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
                 }
                 do {
-                    return try Self.json(try await provider.create(create, for: client), status: .created)
+                    let caller = try caller(context)
+                    try caller.checkCreate()
+                    return try Self.json(try await provider.create(create, for: caller.identity), status: .created)
                 } catch {
                     return try Self.failure(error)
                 }
@@ -128,19 +169,21 @@ public struct BelfryServer: Sendable {
                     return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
                 }
                 do {
-                    try await provider.forget(id, by: client)
+                    let caller = try caller(context)
+                    try caller.check(.forget, on: try await Self.terminal(id, in: provider))
+                    try await provider.forget(id, by: caller.identity)
                     return HTTPResponse(status: .noContent)
                 } catch {
                     return try Self.failure(error)
                 }
             }
-            POST(BelfryPaths.pairing) { request, _ in
+            POST(BelfryPaths.pairing) { request, context in
                 guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
                 guard let start: PairingStartRequest = try await Self.decode(request) else {
                     return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
                 }
                 do {
-                    return try Self.json(try await pairing.start(start, connectionPin: Self.connectionPin()), status: .created)
+                    return try Self.json(try await pairing.start(start, connectionPin: identify(context.connection)), status: .created)
                 } catch {
                     return try Self.pairingFailure(error)
                 }
@@ -181,7 +224,9 @@ public struct BelfryServer: Sendable {
                     return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
                 }
                 do {
-                    try await provider.terminate(id, by: client)
+                    let caller = try caller(context)
+                    try caller.check(.terminate, on: try await Self.terminal(id, in: provider))
+                    try await provider.terminate(id, by: caller.identity)
                     return HTTPResponse(status: .noContent)
                 } catch {
                     return try Self.failure(error)
@@ -194,12 +239,37 @@ public struct BelfryServer: Sendable {
 
     func makeStreamUpgrade() -> WebSocketUpgrade {
         let provider = self.provider
-        let client = ClientIdentity(deviceName: "paired device")
         let liveStreams = self.liveStreams
+        let devices = self.devices
+        let identify = self.identify
         return WebSocketUpgrade(path: BelfryPaths.stream) { socket, request in
-            try await Self.serveStream(socket: socket, query: request.query, provider: provider, client: client,
+            let query = Self.queryItems(request.query)
+            let caller: Caller
+            do throws(PTYProviderError) {
+                caller = try Caller.resolve(identify(request.connection), in: devices)
+                if let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") {
+                    try caller.check(role == .controller ? .control : .observe, on: try await Self.terminal(id, in: provider))
+                }
+            } catch {
+                try await Self.refuse(socket, error)
+                return
+            }
+            try await Self.serveStream(socket: socket, query: request.query, provider: provider, client: caller.identity,
                                        liveStreams: liveStreams)
         }
+    }
+
+    /// Tells the client why in an `error` frame, then closes the stream (1008).
+    static func refuse(_ socket: WebSocket, _ error: PTYProviderError) async throws {
+        let message = message(for: error)
+        try await socket.send(binary: ByteBuffer(bytes: StreamFrame.error(message).encoded()))
+        try await socket.close(code: .policyViolation, reason: closeReason(message))
+    }
+
+    /// The terminal with `id` as the provider lists it.
+    static func terminal(_ id: String, in provider: any PTYProvider) async throws(PTYProviderError) -> TerminalInfo {
+        guard let terminal = await provider.terminals().first(where: { $0.id == id }) else { throw .notFound(id) }
+        return terminal
     }
 
     /// Runs one terminal stream on an accepted WebSocket: attach with the `terminal` and `role`
@@ -220,8 +290,8 @@ public struct BelfryServer: Sendable {
             try await socket.close(code: .policyViolation, reason: closeReason("\(error)"))
             return
         }
-        let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:))) {
-            Task { try? await socket.close(code: .policyViolation, reason: "device unpaired") }
+        let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:))) { reason in
+            Task { try? await socket.close(code: .policyViolation, reason: closeReason(reason)) }
         }
         defer { registration.map { liveStreams?.unregister($0) } }
         do {
@@ -305,20 +375,32 @@ public struct BelfryServer: Sendable {
 
     /// The HTTP response for a provider error. Never 403 (see the comment inside).
     public static func failure(_ error: any Error) throws -> HTTPResponse {
-        switch error as? PTYProviderError {
-        case .notFound(let id): try json(ErrorBody(error: "no terminal \(id)"), status: HTTPStatus(code: 404))
+        guard let error = error as? PTYProviderError else {
+            return try json(ErrorBody(error: "\(error)"), status: HTTPStatus(code: 500))
+        }
+        let status = switch error {
+        case .notFound: 404
         // Never 403: over a client-certificate connection, Apple's URL loading reports any 403
         // as NSURLErrorClientCertificateRequired (-1206) and drops the body.
-        case .notPermitted(let why): try json(ErrorBody(error: "not permitted: \(why)"), status: HTTPStatus(code: 409))
-        case .conflict(let why): try json(ErrorBody(error: why), status: HTTPStatus(code: 409))
-        case .spawnFailed(let why): try json(ErrorBody(error: why), status: HTTPStatus(code: 500))
-        case nil: try json(ErrorBody(error: "\(error)"), status: HTTPStatus(code: 500))
+        case .notPermitted, .conflict: 409
+        case .spawnFailed: 500
+        }
+        return try json(ErrorBody(error: message(for: error)), status: HTTPStatus(code: status))
+    }
+
+    static func message(for error: PTYProviderError) -> String {
+        switch error {
+        case .notFound(let id): "no terminal \(id)"
+        case .notPermitted(let why): "not permitted: \(why)"
+        case .conflict(let why), .spawnFailed(let why): why
         }
     }
 
-    /// The pin of the connection's client certificate.
-    // 0007: read it from `context.connection` once PhotonHTTP exposes the peer certificate.
-    static func connectionPin() -> KeyPin? { nil }
+    /// The pin of the connection's client certificate, which the TLS layer already checked is
+    /// paired. Nil until PhotonHTTP exposes the peer certificate to handlers, so every terminal
+    /// route and stream is refused until then; only `/v1/info` and pairing answer.
+    // 0007: return `KeyPin(certificateDER:)` of the connection's leaf certificate.
+    static func connectionPin(_ connection: ConnectionInfo) -> KeyPin? { nil }
 
     static func decode<T: Decodable>(_ request: HTTPRequest) async throws -> T? {
         let body = try await request.body.collect(upTo: 64 * 1024)

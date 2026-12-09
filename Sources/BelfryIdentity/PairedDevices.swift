@@ -17,6 +17,20 @@ public struct DevicePermissions: OptionSet, Codable, Sendable, Hashable {
     public static let mcp = DevicePermissions(rawValue: 1 << 3)
 
     public static let standard: DevicePermissions = [.controlOwn, .observeOthers]
+
+    /// Wire names, in bit order. Names a version doesn't know are ignored, so a newer server's
+    /// permissions don't make an older client fail.
+    public static let named: [(name: String, permission: DevicePermissions)] = [
+        ("controlOwn", .controlOwn), ("observeOthers", .observeOthers), ("observeLocal", .observeLocal), ("mcp", .mcp),
+    ]
+
+    public var names: [String] {
+        Self.named.filter { contains($0.permission) }.map(\.name)
+    }
+
+    public init(names: [String]) {
+        self = Self.named.filter { names.contains($0.name) }.reduce(into: []) { $0.formUnion($1.permission) }
+    }
 }
 
 public struct PairedDevice: Codable, Sendable, Hashable, Identifiable {

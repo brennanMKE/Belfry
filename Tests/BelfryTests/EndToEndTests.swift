@@ -3,30 +3,47 @@
 import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
-import BelfryServer
+@testable import BelfryServer
 import Foundation
 import NetworkTransport
+import Synchronization
 import Testing
+
+/// Which paired device the server takes the caller to be, standing in for the client-certificate
+/// pin the server can't read yet (issue 0007). The TLS handshake still admits only paired keys.
+final class CallerPin: Sendable {
+    private let pin: Mutex<KeyPin?>
+    init(_ pin: KeyPin?) { self.pin = Mutex(pin) }
+    func set(_ pin: KeyPin?) { self.pin.withLock { $0 = pin } }
+    func get() -> KeyPin? { pin.withLock { $0 } }
+}
 
 /// A BelfryServer on loopback with mutual TLS and real self-signed identities.
 struct LoopbackServer {
     let port: UInt16
     let serverIdentity: DeviceIdentity
     let provider: EchoProvider
+    let server: BelfryServer
+    let devices: InMemoryPairedDeviceStore
+    /// The caller is the first paired client until a test changes it.
+    let caller: CallerPin
     private let stop: AsyncStream<Void>.Continuation
     private let task: Task<Void, any Error>
 
-    static func start(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil) async throws -> LoopbackServer {
+    static func start(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
+                      permissions: DevicePermissions = .standard) async throws -> LoopbackServer {
         let serverIdentity = try serverIdentity ?? DeviceIdentity.ephemeral(name: "server")
-        let devices = InMemoryPairedDeviceStore(pairedClients.map {
-            PairedDevice(pin: $0.pin, name: "client", pairedAt: Date())
+        let devices = InMemoryPairedDeviceStore(pairedClients.enumerated().map { index, client in
+            PairedDevice(pin: client.pin, name: index == 0 ? "client" : "client \(index + 1)", pairedAt: Date(),
+                         permissions: permissions)
         })
         let provider = EchoProvider()
+        let caller = CallerPin(pairedClients.first?.pin)
         let server = BelfryServer(
             configuration: .init(host: "127.0.0.1", port: 0,
                                  identity: try TLSIdentity(secIdentity: serverIdentity.secIdentity),
                                  info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex)),
-            provider: provider, devices: devices)
+            provider: provider, devices: devices, pairing: nil, identify: { _ in caller.get() })
         let (listening, listeningContinuation) = AsyncStream<[String]>.makeStream()
         let (stopSignal, stop) = AsyncStream<Void>.makeStream()
         let task = Task {
@@ -40,13 +57,15 @@ struct LoopbackServer {
             task.cancel()
             throw LoopbackError.notListening
         }
-        return LoopbackServer(port: port, serverIdentity: serverIdentity, provider: provider, stop: stop, task: task)
+        return LoopbackServer(port: port, serverIdentity: serverIdentity, provider: provider, server: server,
+                              devices: devices, caller: caller, stop: stop, task: task)
     }
 
     /// Runs `body` against a fresh server and always shuts it down.
     static func with(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
+                     permissions: DevicePermissions = .standard,
                      _ body: (LoopbackServer) async throws -> Void) async throws {
-        let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity)
+        let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity, permissions: permissions)
         do {
             try await body(server)
             try await server.shutdown()

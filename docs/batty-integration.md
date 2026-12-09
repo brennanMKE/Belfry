@@ -70,10 +70,9 @@ Built and tested (issue 0008), except that pairing a *new* device over TLS waits
   `~/Library/Application Support/<bundle id>/Belfry/paired-devices.json` and
   `.../paired-servers.json`); it throws on an unreadable file rather than starting empty.
 - Unpair: `BelfryServer.unpair(pin)` removes the device and drops its open streams (close code
-  1008, "device unpaired"); its next handshake fails. Until 0007 the server can't tell streams
-  apart, so it drops every open stream and paired clients reconnect; a revoked device's
-  already-open keep-alive REST connection also lasts until it closes. Client-side unpair is
-  removing the server from the client's store.
+  1008, "device unpaired"); its next handshake fails, and requests on a connection it already
+  has open are refused (`409 not permitted: this device is not paired`), since every request is
+  checked against the store. Client-side unpair is removing the server from the client's store.
 - Wire (all JSON, `Data` as base64): `POST /v1/pairing` `PairingStartRequest { deviceName,
   publicKey (X9.63), nonceCommitment (SHA-256 of the nonce) }` → `201 PairingStartResponse {
   pairingID, serverName, serverKeyHash, serverNonce, expiresAt }`; `POST /v1/pairing/{id}/reveal`
@@ -89,18 +88,53 @@ Built and tested (issue 0008), except that pairing a *new* device over TLS waits
   and restrict those connections to the pairing routes (seams marked `0007` in
   `BelfryServer.swift`). Re-pairing an already paired device works over TLS today.
 
+## Permissions
+
+Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept in the
+`PairedDeviceStore` with the device and checked by the server on every terminal request and stream:
+
+| Terminal | Listed and observable | Control, `DELETE`, forget |
+|---|---|---|
+| created by this device (`owner.keyHash` is its pin) | always | with `controlOwn` |
+| created by another device | with `observeOthers` | never |
+| opened by the server's own user (`owner == nil`) | with `observeLocal` | never (observe only) |
+
+- `POST /v1/terminals` needs `controlOwn`. `mcp` is reserved for `/mcp` (not built).
+- New devices get `.standard` (`controlOwn`, `observeOthers`). `observeLocal` is the opt-in for
+  Batty's "Allow other Macs to observe terminals open here"; give it per device.
+- Refusals: a terminal the device may not see is `404 no terminal <id>` (so its existence doesn't
+  leak) and is left out of `GET /v1/terminals`; one it may see but not act on is `409 not
+  permitted: <why>`. On `/v1/stream` the server sends one `error(<same message>)` frame, then
+  closes with 1008. Never 403.
+- Server's user: `BelfryServer.setPermissions(_:for:)` saves the change and returns the updated
+  `PairedDevice` (nil if not paired). Taking a permission away drops that device's open streams
+  (1008, "device permissions changed"); they are checked again when it reconnects. REST requests
+  read the store every time. List devices with `devices.all()`. Writing the store directly also
+  works but leaves open streams alone.
+- Client: `BelfryClient.device()` (`GET /v1/device`) returns `DeviceInfo { deviceName, keyHash,
+  permissions: [String] }`; names are `controlOwn`, `observeOthers`, `observeLocal`, `mcp`
+  (`DevicePermissions(names:)` / `.names`); ignore names you don't know. Use it to hide actions
+  the device can't take. Only the server's user changes permissions; there is no remote API.
+- **Until 0007**: the server can't read the client certificate yet (`BelfryServer.connectionPin`
+  returns nil), so it can't tell which paired device is calling and **refuses every terminal
+  request and stream** with `409 not permitted: the server can't identify this device`. Only
+  `GET /v1/info` and the pairing routes answer. This fails closed on purpose: guessing would hand
+  one device another's permissions. 0007 makes `connectionPin` return the pin of the connection's
+  leaf certificate, and everything above applies with no other change.
+
 ## REST
 
 | Request | Response |
 |---|---|
 | `GET /v1/info` | `ServerInfo`: name, version, protocol range, server key hash |
-| `GET /v1/terminals` | `[TerminalInfo]` |
+| `GET /v1/device` | `DeviceInfo`: the calling device's name, key hash and permission names |
+| `GET /v1/terminals` | `[TerminalInfo]` the calling device may see |
 | `POST /v1/terminals` with `CreateTerminalRequest` | `201 TerminalInfo` |
-| `DELETE /v1/terminals/{id}` | `204`; ends the process |
-| `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record; `409` while running |
+| `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
+| `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
 
-Errors: JSON `ErrorBody { error }` with `404` (no such terminal), `409` (not permitted, or the
-terminal's state doesn't allow it) or `500`. **Belfry never sends `403`**: over a
+Errors: JSON `ErrorBody { error }` with `404` (no such terminal, or one this device may not see),
+`409` (not permitted, or the terminal's state doesn't allow it) or `500`. **Belfry never sends `403`**: over a
 client-certificate connection, Apple's URL loading reports any 403 as
 `NSURLErrorClientCertificateRequired` (-1206) and drops the body.
 
@@ -114,9 +148,9 @@ environment (see "Local tier").
 
 `owner` (`TerminalOwner`: `deviceName`, `keyHash`) is the device that created the terminal
 through Belfry; nil means the server's own user opened it locally. Batty keeps terminals with an
-owner out of its local-restore reaping. Providers fill it from `ClientIdentity.owner`. Until
-PhotonHTTP exposes the client certificate to handlers (in progress, see docs/plan.md), the server
-passes a placeholder `ClientIdentity` with no key hash, so `owner` is nil.
+owner out of its local-restore reaping. Providers fill it from `ClientIdentity.owner`; the server
+passes the calling paired device's name and pin, and permissions depend on it, so a provider
+must record it faithfully.
 
 ## Stream
 
@@ -139,6 +173,9 @@ Server to client, always in this order:
 The server builds 1 to 3 itself from the attachment's `replay` and `grid`, and drops
 replay frames a provider puts in its live `frames`, so the ordering holds whatever the provider
 does. The provider must take the replay snapshot and the live subscription atomically.
+
+A stream the device isn't permitted to open (see "Permissions") gets a single `error` frame and
+a 1008 close instead of 1 to 3.
 
 Client to server: `input(Data)` and `resize(TerminalGrid)`, from the controller only.
 `StreamGate` refuses them from observers with an `error` frame even if a provider forgets to.
@@ -170,7 +207,7 @@ never routed on TCP:
 | exited(status, runtimeMilliseconds) | `exited(code, runtimeMilliseconds)` frame (public) |
 | kill(signal) | local: `POST /v1/local/terminals/{id}/signal`; remote has only `DELETE` |
 | close (HUP, TERM, KILL escalation, reap) | `DELETE /v1/terminals/{id}` (provider escalates) |
-| forget | `POST /v1/terminals/{id}/forget` (public, owner-scoped once permissions land) |
+| forget | `POST /v1/terminals/{id}/forget` (public, owner-scoped) |
 | restoreComplete(claimed) | local: `POST /v1/local/restore-complete`; reaps only unclaimed terminals with `owner == nil` |
 | title/cwd changes | `metadata` frame (public) |
 | heartbeat | WebSocket ping/pong |
@@ -211,6 +248,12 @@ revision of https://github.com/brennanMKE/Belfry.
   `BelfryServer.unpair(_:)`, `LiveStreams`, `/v1/pairing` routes and models, `BelfryPairing`,
   `FilePairedDeviceStore`, `DeviceIdentity.publicKeyBytes`, `PairingCode.commitment/sign/verify`.
   `serveStream` takes an optional `liveStreams`.
+- 2026-12-08: per-device permissions (issue 0009): every terminal route and `/v1/stream` checked
+  against the caller's `DevicePermissions` (see "Permissions"); `GET /v1/terminals` filtered;
+  `GET /v1/device` / `DeviceInfo` / `BelfryClient.device()`; `BelfryServer.setPermissions(_:for:)`;
+  `Caller`; `DevicePermissions.names` / `init(names:)`; refused streams get an `error` frame before
+  the 1008 close; `LiveStreams.register` drop closures take a reason, `drop(_:reason:)`. Until 0007
+  terminal routes and streams refuse every caller (the server can't identify it).
 
 ## Later: multiplexed connection
 

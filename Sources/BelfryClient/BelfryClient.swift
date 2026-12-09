@@ -36,8 +36,14 @@ public final class BelfryClient: Sendable {
         return info
     }
 
+    /// The terminals this device may see: its own, and others' as its permissions allow.
     public func terminals() async throws -> [TerminalInfo] {
         try await get(BelfryPaths.terminals)
+    }
+
+    /// This device as the server knows it, with the permissions the server's user gave it.
+    public func device() async throws -> DeviceInfo {
+        try await get(BelfryPaths.device)
     }
 
     public func create(_ request: CreateTerminalRequest) async throws -> TerminalInfo {
@@ -55,7 +61,7 @@ public final class BelfryClient: Sendable {
         try Self.check(data, response)
     }
 
-    /// Drops an exited terminal's record; fails with 403 while it is still running.
+    /// Drops an exited terminal's record; fails with 409 while it is still running.
     public func forget(_ id: String) async throws {
         var urlRequest = URLRequest(url: url(BelfryPaths.forget(id)))
         urlRequest.httpMethod = "POST"

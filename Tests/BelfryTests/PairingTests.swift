@@ -3,7 +3,7 @@
 import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
-import BelfryServer
+@testable import BelfryServer
 import Foundation
 import NetworkTransport
 import Synchronization
@@ -277,10 +277,10 @@ struct PairingServer {
 
 @Suite(.timeLimit(.minutes(1))) struct PairingEndToEndTests {
     func makeServer(identity: DeviceIdentity, devices: any PairedDeviceStore, tls: Bool,
-                    pairing: PairingCoordinator?) throws -> BelfryServer {
+                    pairing: PairingCoordinator?, caller: KeyPin? = nil) throws -> BelfryServer {
         BelfryServer(configuration: .init(identity: tls ? try TLSIdentity(secIdentity: identity.secIdentity) : nil,
                                           info: ServerInfo(name: "mini", serverVersion: "test", keyHash: identity.pin.hex)),
-                     provider: EchoProvider(), devices: devices, pairing: pairing)
+                     provider: EchoProvider(), devices: devices, pairing: pairing, identify: { _ in caller })
     }
 
     /// Answers the next pairing request on the server, after checking its code is `expected`.
@@ -409,7 +409,8 @@ struct PairingServer {
         let clientIdentity = try DeviceIdentity.ephemeral(name: "book")
         let serverIdentity = try DeviceIdentity.ephemeral(name: "mini")
         let devices = InMemoryPairedDeviceStore([PairedDevice(pin: clientIdentity.pin, name: "MacBook", pairedAt: Date())])
-        let server = try makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: nil)
+        let server = try makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: nil,
+                                    caller: clientIdentity.pin)
         let running = try await PairingServer.start(server)
         do {
             let setup = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)
