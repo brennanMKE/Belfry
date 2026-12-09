@@ -1,0 +1,293 @@
+// ShellProvider.swift
+
+import BelfryProtocol
+import BelfryServer
+import Darwin
+import Foundation
+import os
+
+/// A `PTYProvider` that runs real processes on PTYs, as the user running it: their login shell,
+/// or a command through that shell. The one provider in this package that spawns processes;
+/// `belfry-host` uses it. Output is kept as scrollback for replay, never logged.
+public actor ShellProvider: PTYProvider {
+    public struct Configuration: Sendable {
+        public var shell: String
+        /// Start the shell as a login shell, so it reads the user's profile.
+        public var loginShell: Bool
+        public var environment: [String: String]
+        public var homeDirectory: String
+        public var scrollbackLimit: Int
+        /// Time between SIGHUP, SIGTERM and SIGKILL when a terminal is ended.
+        public var terminateGrace: Duration
+
+        public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
+                    scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2)) {
+            self.shell = shell
+            self.loginShell = loginShell
+            self.environment = environment
+            self.homeDirectory = homeDirectory
+            self.scrollbackLimit = scrollbackLimit
+            self.terminateGrace = terminateGrace
+        }
+
+        /// The current user's login shell with a minimal environment; the shell's profile fills
+        /// in the rest, as in a new Terminal window.
+        public static func currentUser() -> Configuration {
+            let process = ProcessInfo.processInfo.environment
+            var shell = process["SHELL"] ?? "/bin/zsh"
+            var home = NSHomeDirectory()
+            var user = NSUserName()
+            if let entry = getpwuid(getuid()) {
+                shell = String(cString: entry.pointee.pw_shell)
+                home = String(cString: entry.pointee.pw_dir)
+                user = String(cString: entry.pointee.pw_name)
+            }
+            var environment = [
+                "HOME": home, "USER": user, "LOGNAME": user, "SHELL": shell,
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Belfry",
+                "LANG": process["LANG"] ?? "en_US.UTF-8",
+            ]
+            if let tmp = process["TMPDIR"] { environment["TMPDIR"] = tmp }
+            return Configuration(shell: shell, loginShell: true, environment: environment, homeDirectory: home)
+        }
+    }
+
+    private struct Session {
+        var info: TerminalInfo
+        let process: PTYProcess
+        var scrollback = Data()
+        var attachments: [UUID: ShellAttachment] = [:]
+        var controller: UUID?
+        var grid: TerminalGrid
+        var ending: Task<Void, Never>?
+    }
+
+    private let configuration: Configuration
+    private var sessions: [String: Session] = [:]
+    private let logger = Logger(subsystem: "Belfry", category: "ShellProvider")
+
+    public init(configuration: Configuration = .currentUser()) {
+        self.configuration = configuration
+    }
+
+    public func terminals() async -> [TerminalInfo] {
+        sessions.values.map(\.info).sorted { $0.createdAt < $1.createdAt }
+    }
+
+    public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> TerminalInfo {
+        let id = Self.makeID()
+        let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80), rows: Self.clamp(request.rows, default: 24),
+                                pixelWidth: Self.clamp(request.pixelWidth, default: 0),
+                                pixelHeight: Self.clamp(request.pixelHeight, default: 0))
+        let shellName = (configuration.shell as NSString).lastPathComponent
+        var arguments: [String]
+        if let command = request.command, !command.isEmpty {
+            arguments = [shellName] + (configuration.loginShell ? ["-l"] : []) + ["-c", command]
+        } else {
+            arguments = [configuration.loginShell ? "-" + shellName : shellName]
+        }
+        var environment = configuration.environment
+        environment["BELFRY_TERMINAL_ID"] = id
+        let directory = request.workingDirectory.flatMap { Self.isDirectory($0) ? $0 : nil } ?? configuration.homeDirectory
+        let process: PTYProcess
+        do {
+            process = try PTYProcess(path: configuration.shell, arguments: arguments,
+                                     environment: environment.map { "\($0.key)=\($0.value)" }.sorted(),
+                                     workingDirectory: directory, grid: grid)
+        } catch {
+            let code = switch error { case .failed(let code): code }
+            logger.error("spawn failed: \(String(cString: strerror(code)), privacy: .public)")
+            throw PTYProviderError.spawnFailed(String(cString: strerror(code)))
+        }
+        let info = TerminalInfo(id: id, title: request.command ?? shellName, workingDirectory: directory,
+                                command: request.command ?? shellName, pid: process.pid, createdAt: Date(),
+                                columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
+                                pixelHeight: Int(grid.pixelHeight), owner: client.owner)
+        sessions[id] = Session(info: info, process: process, grid: grid)
+        Task { [process] in
+            for await event in process.events { self.handle(event, terminal: id) }
+        }
+        return info
+    }
+
+    public func terminate(_ id: String, by client: ClientIdentity) async throws {
+        guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        guard session.info.state == .running, session.ending == nil else { return }
+        let process = session.process
+        let grace = configuration.terminateGrace
+        process.signal(SIGHUP)
+        session.ending = Task {
+            for signal in [SIGTERM, SIGKILL] {
+                try? await Task.sleep(for: grace)
+                if Task.isCancelled { return }
+                process.signal(signal)
+            }
+        }
+        sessions[id] = session
+    }
+
+    public func forget(_ id: String, by client: ClientIdentity) async throws {
+        guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        guard session.info.state != .running else { throw PTYProviderError.conflict("terminal \(id) is running") }
+        sessions[id] = nil
+    }
+
+    public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
+        guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback, grid: session.grid)
+        if role == .controller {
+            if let previous = session.controller, let demoted = session.attachments[previous] {
+                demoted.setRole(.observer)
+                demoted.continuation.yield(.role(.observer))
+            }
+            session.controller = attachment.id
+            session.info.controller = client.deviceName
+        }
+        session.attachments[attachment.id] = attachment
+        Self.updateCounts(&session)
+        sessions[id] = session
+        return attachment
+    }
+
+    // MARK: - Internal
+
+    func receive(_ frame: StreamFrame, from attachment: UUID, terminal id: String) {
+        guard var session = sessions[id], session.controller == attachment, session.info.state == .running else { return }
+        switch frame {
+        case .input(let bytes):
+            session.process.write(bytes)
+        case .resize(let grid):
+            guard grid.columns > 0, grid.rows > 0 else { return }
+            session.process.resize(grid)
+            session.grid = grid
+            session.info.columns = Int(grid.columns)
+            session.info.rows = Int(grid.rows)
+            session.info.pixelWidth = Int(grid.pixelWidth)
+            session.info.pixelHeight = Int(grid.pixelHeight)
+            for other in session.attachments.values { other.continuation.yield(.geometry(grid)) }
+            sessions[id] = session
+        default:
+            return
+        }
+    }
+
+    func detach(_ attachment: UUID, terminal id: String) {
+        guard var session = sessions[id], let removed = session.attachments.removeValue(forKey: attachment) else { return }
+        removed.continuation.finish()
+        if session.controller == attachment {
+            session.controller = nil
+            session.info.controller = nil
+        }
+        Self.updateCounts(&session)
+        sessions[id] = session
+    }
+
+    private func handle(_ event: PTYProcess.Event, terminal id: String) {
+        guard var session = sessions[id] else { return }
+        switch event {
+        case .output(let bytes):
+            session.scrollback.append(bytes)
+            if session.scrollback.count > configuration.scrollbackLimit {
+                session.scrollback.removeFirst(session.scrollback.count - configuration.scrollbackLimit)
+            }
+            session.info.lastOutputAt = Date()
+            for attachment in session.attachments.values { attachment.continuation.yield(.output(bytes)) }
+            if let title = TitleScanner.lastTitle(in: bytes), title != session.info.title {
+                session.info.title = title
+                for attachment in session.attachments.values { attachment.continuation.yield(.metadata(TerminalMetadata(title: title))) }
+            }
+        case .exited(let code):
+            session.ending?.cancel()
+            session.ending = nil
+            session.info.state = .exited(code: code)
+            let runtime = UInt64(max(0, Date().timeIntervalSince(session.info.createdAt)) * 1000)
+            for attachment in session.attachments.values {
+                attachment.continuation.yield(.exited(code: code, runtimeMilliseconds: runtime))
+                attachment.continuation.finish()
+            }
+            session.attachments = [:]
+            session.controller = nil
+            session.info.controller = nil
+            Self.updateCounts(&session)
+        }
+        sessions[id] = session
+    }
+
+    private static func updateCounts(_ session: inout Session) {
+        session.info.observerCount = session.attachments.count - (session.controller == nil ? 0 : 1)
+    }
+
+    private static func makeID() -> String {
+        String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(12))
+    }
+
+    private static func clamp(_ value: Int, default fallback: UInt16) -> UInt16 {
+        value > 0 ? UInt16(min(value, Int(UInt16.max))) : fallback
+    }
+
+    private static func isDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+}
+
+final class ShellAttachment: TerminalAttachment, @unchecked Sendable {
+    let id = UUID()
+    let provider: ShellProvider
+    let terminal: String
+    let replay: Data
+    let grid: TerminalGrid
+    let frames: AsyncStream<StreamFrame>
+    let continuation: AsyncStream<StreamFrame>.Continuation
+    private let lock = NSLock()
+    private var currentRole: TerminalRole
+
+    init(provider: ShellProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid) {
+        self.provider = provider
+        self.terminal = terminal
+        self.currentRole = role
+        self.replay = replay
+        self.grid = grid
+        (frames, continuation) = AsyncStream.makeStream()
+    }
+
+    var role: TerminalRole { lock.withLock { currentRole } }
+
+    func setRole(_ role: TerminalRole) { lock.withLock { currentRole = role } }
+
+    func receive(_ frame: StreamFrame) async {
+        await provider.receive(frame, from: id, terminal: terminal)
+    }
+
+    func detach() async {
+        await provider.detach(id, terminal: terminal)
+    }
+}
+
+/// Finds the window title a program set with OSC 0 or OSC 2 in one chunk of output. A sequence
+/// split across chunks is missed; the next title change catches up.
+enum TitleScanner {
+    static func lastTitle(in bytes: Data) -> String? {
+        let data = [UInt8](bytes)
+        var title: String?
+        var index = 0
+        while index + 3 < data.count {
+            guard data[index] == 0x1b, data[index + 1] == 0x5d,
+                  data[index + 2] == 0x30 || data[index + 2] == 0x32, data[index + 3] == 0x3b else {
+                index += 1
+                continue
+            }
+            let start = index + 4
+            var end = start
+            while end < data.count, data[end] != 0x07, !(data[end] == 0x1b && end + 1 < data.count && data[end + 1] == 0x5c) {
+                end += 1
+            }
+            guard end < data.count else { break }
+            title = String(decoding: data[start..<end], as: UTF8.self)
+            index = end + 1
+        }
+        return title
+    }
+}

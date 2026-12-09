@@ -21,8 +21,12 @@ Run both before every commit. Swift 6 language mode, macOS 15+.
 
 ## Rules
 
-- **Belfry never spawns processes.** PTYs come from a `PTYProvider`; tests use an in-process
-  provider.
+- **The libraries never spawn processes.** PTYs come from a `PTYProvider`; tests use an in-process
+  provider. `BelfryShell` (used by `belfry-host`) is the one target that spawns, through the
+  `BelfryPTYShim` fork/exec shim; nothing else may.
+- **The web UI binds to loopback only** and sits behind Tailscale Serve. Every request needs the
+  owner's `Tailscale-User-Login`; everything but sign-in needs a passkey session; state-changing
+  requests and stream upgrades need our own `Origin`. Never log terminal input or output.
 - **Trust is key pinning.** Certificates are self-signed; only the peer's public-key hash
   (`KeyPin`) is trusted. Never add hostname, CA or expiry checks as a substitute, and never add a
   path that skips client-certificate verification outside tests.

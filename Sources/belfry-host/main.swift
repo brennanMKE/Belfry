@@ -1,0 +1,171 @@
+// main.swift
+
+import BelfryServer
+import BelfryShell
+import BelfryWeb
+import Darwin
+import Foundation
+
+let usage = """
+    usage: belfry-host [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--local-only]
+
+    Serves this Mac's shells to its owner's browser. Put Tailscale Serve in front:
+      tailscale serve --bg --https=8446 http://127.0.0.1:7620
+
+      --port N          loopback port for the web UI (default 7620)
+      --tailnet-port N  the HTTPS port Tailscale Serve listens on (default 8446)
+      --origin URL      the exact origin browsers use (default https://<this Mac's tailnet name>:<tailnet-port>)
+      --owner LOGIN     the tailnet login allowed in (default: the login this Mac's Tailscale is signed in as)
+      --data DIR        where passkeys are kept (default ~/Library/Application Support/Belfry)
+      --local-only      no Tailscale: http://localhost:<port> only, for trying it on this Mac
+    """
+
+struct Options {
+    var port: UInt16 = 7620
+    var tailnetPort: UInt16 = 8446
+    var origin: String?
+    var owner: String?
+    var data = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Belfry")
+    var localOnly = false
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("belfry-host: \(message)\n".utf8))
+    exit(2)
+}
+
+func port(_ text: String, _ flag: String) -> UInt16 {
+    guard let number = UInt16(text) else { fail("bad \(flag) \(text)") }
+    return number
+}
+
+func parseOptions() -> Options {
+    var options = Options()
+    var arguments = CommandLine.arguments.dropFirst()
+    func value(_ flag: String) -> String {
+        guard let value = arguments.popFirst() else { fail("\(flag) needs a value") }
+        return value
+    }
+    while let argument = arguments.popFirst() {
+        switch argument {
+        case "--port": options.port = port(value(argument), argument)
+        case "--tailnet-port": options.tailnetPort = port(value(argument), argument)
+        case "--origin": options.origin = value(argument)
+        case "--owner": options.owner = value(argument)
+        case "--data": options.data = URL(fileURLWithPath: value(argument))
+        case "--local-only": options.localOnly = true
+        case "-h", "--help":
+            print(usage)
+            exit(0)
+        default: fail("unknown option \(argument)\n\(usage)")
+        }
+    }
+    return options
+}
+
+struct TailnetSelf {
+    var dnsName: String
+    var login: String
+}
+
+/// What this Mac's Tailscale says about itself: its MagicDNS name and the signed-in login.
+func tailnetSelf() -> TailnetSelf? {
+    let candidates = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+                      "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+    guard let binary = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: binary)
+    process.arguments = ["status", "--json"]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return nil }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let me = json["Self"] as? [String: Any], let dnsName = me["DNSName"] as? String,
+          let userID = me["UserID"] as? NSNumber, let users = json["User"] as? [String: Any],
+          let user = users[userID.stringValue] as? [String: Any], let login = user["LoginName"] as? String else {
+        return nil
+    }
+    return TailnetSelf(dnsName: dnsName.hasSuffix(".") ? String(dnsName.dropLast()) : dnsName, login: login)
+}
+
+setvbuf(stdout, nil, _IOLBF, 0)
+let options = parseOptions()
+let serverName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+
+let owner: String?
+let relyingParty: WebAuthnRelyingParty
+if options.localOnly {
+    owner = nil
+    relyingParty = WebAuthnRelyingParty(id: "localhost", origin: options.origin ?? "http://localhost:\(options.port)")
+} else {
+    let tailnet = tailnetSelf()
+    guard let login = options.owner ?? tailnet?.login else {
+        fail("can't read Tailscale status; pass --owner and --origin, or --local-only")
+    }
+    let origin: String
+    if let explicit = options.origin {
+        origin = explicit
+    } else if let tailnet {
+        origin = "https://\(tailnet.dnsName)" + (options.tailnetPort == 443 ? "" : ":\(options.tailnetPort)")
+    } else {
+        fail("can't read Tailscale status; pass --origin")
+    }
+    guard let host = URL(string: origin)?.host else { fail("bad --origin \(origin)") }
+    owner = login
+    relyingParty = WebAuthnRelyingParty(id: host, origin: origin)
+}
+
+let authenticator: WebAuthenticator
+do {
+    authenticator = try WebAuthenticator(configuration: .init(
+        ownerLogin: owner, relyingParty: relyingParty, serverName: serverName,
+        credentialsFile: options.data.appendingPathComponent("passkeys.json")))
+} catch {
+    fail("\(error)")
+}
+
+let web: BelfryWebServer
+do {
+    web = try BelfryWebServer(configuration: .init(host: "127.0.0.1", port: options.port),
+                              provider: ShellProvider(), authenticator: authenticator)
+} catch {
+    fail("\(error)")
+}
+
+let (stopSignals, stop) = AsyncStream.makeStream(of: Void.self)
+signal(SIGINT, SIG_IGN)
+signal(SIGTERM, SIG_IGN)
+let signalSources = [SIGINT, SIGTERM].map { number in
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+    source.setEventHandler { stop.yield() }
+    source.resume()
+    return source
+}
+
+let setupCode = await authenticator.currentSetupCode
+let passkeys = await authenticator.status(cookieHeader: nil).passkeyCount
+do {
+    try await web.run(onListening: { addresses in
+        print("""
+            Belfry on \(serverName)
+              listening  \(addresses.joined(separator: ", ")) (loopback only)
+              open       \(relyingParty.origin)
+              owner      \(owner ?? "anyone on this Mac (--local-only)")
+              passkeys   \(passkeys)
+              setup code \(setupCode ?? "none") (enter it in the browser to add a passkey)
+            """)
+        if !options.localOnly {
+            print("  tailnet    tailscale serve --bg --https=\(options.tailnetPort) http://127.0.0.1:\(options.port)")
+        }
+    }, until: {
+        var iterator = stopSignals.makeAsyncIterator()
+        _ = await iterator.next()
+    })
+} catch {
+    fail("\(error)")
+}
+withExtendedLifetime(signalSources) {}

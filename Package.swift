@@ -11,6 +11,9 @@ let package = Package(
         .library(name: "BelfryIdentity", targets: ["BelfryIdentity"]),
         .library(name: "BelfryServer", targets: ["BelfryServer"]),
         .library(name: "BelfryClient", targets: ["BelfryClient"]),
+        .library(name: "BelfryShell", targets: ["BelfryShell"]),
+        .library(name: "BelfryWeb", targets: ["BelfryWeb"]),
+        .executable(name: "belfry-host", targets: ["belfry-host"]),
     ],
     dependencies: [
         // Move to the first published release tag once it is out.
@@ -32,10 +35,27 @@ let package = Package(
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ]),
         .target(name: "BelfryClient", dependencies: ["BelfryProtocol", "BelfryIdentity"]),
+        .target(name: "BelfryPTYShim"),
+        // The one target that spawns processes; only belfry-host and tests use it.
+        .target(name: "BelfryShell", dependencies: ["BelfryProtocol", "BelfryServer", "BelfryPTYShim"]),
+        .target(
+            name: "BelfryWeb",
+            dependencies: [
+                "BelfryProtocol",
+                "BelfryServer",
+                .product(name: "HTTPCore", package: "PhotonHTTP"),
+                .product(name: "HTTP1", package: "PhotonHTTP"),
+                .product(name: "HTTPServer", package: "PhotonHTTP"),
+                .product(name: "NetworkTransport", package: "PhotonHTTP"),
+                .product(name: "Router", package: "PhotonHTTP"),
+                .product(name: "WebSockets", package: "PhotonHTTP"),
+            ],
+            resources: [.copy("Resources/web")]),
+        .executableTarget(name: "belfry-host", dependencies: ["BelfryServer", "BelfryShell", "BelfryWeb"]),
         .testTarget(
             name: "BelfryTests",
             dependencies: [
-                "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient",
+                "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb",
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),
             ]),
     ]

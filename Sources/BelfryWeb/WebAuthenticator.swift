@@ -1,0 +1,320 @@
+// WebAuthenticator.swift
+
+import CryptoKit
+import Foundation
+import os
+
+public struct PasskeyCredential: Codable, Sendable, Equatable {
+    /// Base64url credential id.
+    public var id: String
+    /// The public key as SPKI DER.
+    public var publicKey: Data
+    public var name: String
+    public var createdAt: Date
+    public var signCount: UInt32
+    public var lastUsedAt: Date?
+}
+
+/// Who may use the web UI, and their signed-in browser sessions. Two layers:
+/// 1. the tailnet identity Tailscale Serve puts in `Tailscale-User-Login` must be the owner's;
+/// 2. the browser must hold a session from a passkey sign-in.
+///
+/// The first passkey needs the one-time setup code shown on the server Mac, so someone who only
+/// reaches the port (another local user forging the header on 127.0.0.1, say) can't enroll one.
+public actor WebAuthenticator {
+    public struct Configuration: Sendable {
+        /// The owner's tailnet login, e.g. `alice@github`. Nil turns the Tailscale check off,
+        /// which `BelfryWebServer` allows only on a loopback listener.
+        public var ownerLogin: String?
+        public var relyingParty: WebAuthnRelyingParty
+        public var serverName: String
+        /// Nil keeps passkeys in memory (tests).
+        public var credentialsFile: URL?
+        public var sessionLifetime: Duration
+
+        public init(ownerLogin: String?, relyingParty: WebAuthnRelyingParty, serverName: String,
+                    credentialsFile: URL?, sessionLifetime: Duration = .seconds(12 * 3600)) {
+            self.ownerLogin = ownerLogin
+            self.relyingParty = relyingParty
+            self.serverName = serverName
+            self.credentialsFile = credentialsFile
+            self.sessionLifetime = sessionLifetime
+        }
+    }
+
+    public enum Failure: Error, Equatable {
+        case notSignedIn
+        case badSetupCode
+        case unknownChallenge
+        case unknownCredential
+        case verification(String)
+        case storage(String)
+    }
+
+    public static let cookieName = "__Host-belfry"
+    static let maxSetupAttempts = 5
+
+    private struct Challenge {
+        var bytes: Data
+        var registration: Bool
+        var expires: ContinuousClock.Instant
+        var usedSetupCode: Bool
+    }
+
+    public let configuration: Configuration
+    private var credentials: [PasskeyCredential]
+    private var sessions: [String: ContinuousClock.Instant] = [:]
+    private var challenges: [String: Challenge] = [:]
+    private var setupCode: String?
+    private var setupFailures = 0
+    private let clock = ContinuousClock()
+    private let logger = Logger(subsystem: "Belfry", category: "WebAuth")
+
+    public init(configuration: Configuration) throws(Failure) {
+        self.configuration = configuration
+        self.credentials = try Self.load(configuration.credentialsFile)
+        self.setupCode = Self.makeSetupCode()
+    }
+
+    /// The code to show on the server Mac; nil once used or after too many wrong tries.
+    public var currentSetupCode: String? { setupCode }
+
+    public func isOwner(tailscaleLogin: String?) -> Bool {
+        guard let owner = configuration.ownerLogin else { return true }
+        guard let login = tailscaleLogin else { return false }
+        return login.caseInsensitiveCompare(owner) == .orderedSame
+    }
+
+    public func isSignedIn(cookieHeader: String?) -> Bool {
+        guard let token = Self.sessionToken(cookieHeader), let expiry = sessions[token] else { return false }
+        if expiry < clock.now {
+            sessions[token] = nil
+            return false
+        }
+        return true
+    }
+
+    public struct Status: Codable, Sendable {
+        public var serverName: String
+        public var owner: String?
+        public var signedIn: Bool
+        public var passkeyCount: Int
+        public var setupAvailable: Bool
+    }
+
+    public func status(cookieHeader: String?) -> Status {
+        Status(serverName: configuration.serverName, owner: configuration.ownerLogin,
+               signedIn: isSignedIn(cookieHeader: cookieHeader), passkeyCount: credentials.count,
+               setupAvailable: setupCode != nil)
+    }
+
+    // MARK: - Registration
+
+    public struct RegistrationOptions: Codable, Sendable {
+        public var challengeId: String
+        public var challenge: String
+        public var rpId: String
+        public var rpName: String
+        public var userId: String
+        public var userName: String
+        public var excludeCredentials: [String]
+    }
+
+    /// A signed-in browser may add passkeys; otherwise the setup code is required.
+    public func beginRegistration(cookieHeader: String?, setupCode code: String?) throws(Failure) -> RegistrationOptions {
+        var usedSetupCode = false
+        if !isSignedIn(cookieHeader: cookieHeader) {
+            guard let expected = setupCode, let code else { throw .badSetupCode }
+            guard Self.normalize(code) == Self.normalize(expected) else {
+                setupFailures += 1
+                if setupFailures >= Self.maxSetupAttempts {
+                    setupCode = nil
+                    logger.notice("setup code disabled after \(Self.maxSetupAttempts) wrong tries; restart belfry-host for a new one")
+                }
+                throw .badSetupCode
+            }
+            usedSetupCode = true
+        }
+        let (id, bytes) = newChallenge(registration: true, usedSetupCode: usedSetupCode)
+        let owner = configuration.ownerLogin ?? NSUserName()
+        return RegistrationOptions(challengeId: id, challenge: Base64URL.encode(bytes), rpId: configuration.relyingParty.id,
+                                   rpName: "Belfry on \(configuration.serverName)",
+                                   userId: Base64URL.encode(Data(SHA256.hash(data: Data(owner.utf8))).prefix(16)),
+                                   userName: owner, excludeCredentials: credentials.map(\.id))
+    }
+
+    public struct Registration: Codable, Sendable {
+        public var challengeId: String
+        public var credentialId: String
+        public var clientDataJSON: String
+        public var authenticatorData: String
+        public var publicKey: String
+        public var algorithm: Int
+        public var name: String?
+    }
+
+    /// Stores the passkey and returns a new session token.
+    public func finishRegistration(_ registration: Registration) throws(Failure) -> String {
+        guard let challenge = takeChallenge(registration.challengeId, registration: true) else { throw .unknownChallenge }
+        guard let credentialID = Base64URL.decode(registration.credentialId),
+              let clientData = Base64URL.decode(registration.clientDataJSON),
+              let authenticatorData = Base64URL.decode(registration.authenticatorData),
+              let publicKey = Base64URL.decode(registration.publicKey) else { throw .verification("malformed") }
+        let key: P256.Signing.PublicKey
+        do {
+            key = try configuration.relyingParty.verifyRegistration(
+                clientDataJSON: clientData, authenticatorData: authenticatorData, publicKeyDER: publicKey,
+                algorithm: registration.algorithm, credentialID: credentialID, challenge: challenge.bytes)
+        } catch {
+            throw .verification("\(error)")
+        }
+        let name = String((registration.name ?? "Passkey").prefix(64))
+        credentials.append(PasskeyCredential(id: Base64URL.encode(credentialID), publicKey: key.derRepresentation,
+                                             name: name, createdAt: Date(), signCount: 0))
+        try save()
+        if challenge.usedSetupCode { setupCode = nil }
+        logger.notice("passkey added: \(name, privacy: .public)")
+        return newSession()
+    }
+
+    // MARK: - Sign-in
+
+    public struct SignInOptions: Codable, Sendable {
+        public var challengeId: String
+        public var challenge: String
+        public var rpId: String
+        public var allowCredentials: [String]
+    }
+
+    public func beginSignIn() -> SignInOptions {
+        let (id, bytes) = newChallenge(registration: false, usedSetupCode: false)
+        return SignInOptions(challengeId: id, challenge: Base64URL.encode(bytes), rpId: configuration.relyingParty.id,
+                             allowCredentials: credentials.map(\.id))
+    }
+
+    public struct Assertion: Codable, Sendable {
+        public var challengeId: String
+        public var credentialId: String
+        public var clientDataJSON: String
+        public var authenticatorData: String
+        public var signature: String
+    }
+
+    public func finishSignIn(_ assertion: Assertion) throws(Failure) -> String {
+        guard let challenge = takeChallenge(assertion.challengeId, registration: false) else { throw .unknownChallenge }
+        guard let index = credentials.firstIndex(where: { $0.id == assertion.credentialId }) else { throw .unknownCredential }
+        guard let clientData = Base64URL.decode(assertion.clientDataJSON),
+              let authenticatorData = Base64URL.decode(assertion.authenticatorData),
+              let signature = Base64URL.decode(assertion.signature),
+              let key = try? P256.Signing.PublicKey(derRepresentation: credentials[index].publicKey) else {
+            throw .verification("malformed")
+        }
+        do {
+            credentials[index].signCount = try configuration.relyingParty.verifyAssertion(
+                clientDataJSON: clientData, authenticatorData: authenticatorData, signature: signature, publicKey: key,
+                challenge: challenge.bytes, storedSignCount: credentials[index].signCount)
+        } catch {
+            throw .verification("\(error)")
+        }
+        credentials[index].lastUsedAt = Date()
+        try? save()
+        return newSession()
+    }
+
+    public func signOut(cookieHeader: String?) {
+        if let token = Self.sessionToken(cookieHeader) { sessions[token] = nil }
+    }
+
+    public func sessionCookie(_ token: String) -> String {
+        "\(Self.cookieName)=\(token); Path=/; Max-Age=\(Int(configuration.sessionLifetime.components.seconds)); HttpOnly; Secure; SameSite=Strict"
+    }
+
+    public static let clearedCookie = "\(cookieName)=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+
+    // MARK: - Helpers
+
+    private func newSession() -> String {
+        let token = Base64URL.encode(Self.random(32))
+        sessions[token] = clock.now.advanced(by: configuration.sessionLifetime)
+        return token
+    }
+
+    private func newChallenge(registration: Bool, usedSetupCode: Bool) -> (String, Data) {
+        let now = clock.now
+        challenges = challenges.filter { $0.value.expires > now }
+        let id = Base64URL.encode(Self.random(16))
+        let bytes = Self.random(32)
+        challenges[id] = Challenge(bytes: bytes, registration: registration, expires: now.advanced(by: .seconds(300)),
+                                   usedSetupCode: usedSetupCode)
+        return (id, bytes)
+    }
+
+    private func takeChallenge(_ id: String, registration: Bool) -> Challenge? {
+        guard let challenge = challenges.removeValue(forKey: id), challenge.registration == registration,
+              challenge.expires > clock.now else { return nil }
+        return challenge
+    }
+
+    static func sessionToken(_ cookieHeader: String?) -> String? {
+        guard let cookieHeader else { return nil }
+        for pair in cookieHeader.split(separator: ";") {
+            let parts = pair.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
+            if parts.count == 2, parts[0] == cookieName { return String(parts[1]) }
+        }
+        return nil
+    }
+
+    static func random(_ count: Int) -> Data {
+        var generator = SystemRandomNumberGenerator()
+        return Data((0..<count).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
+    }
+
+    static func makeSetupCode() -> String {
+        var generator = SystemRandomNumberGenerator()
+        let digits = (0..<8).map { _ in String(Int.random(in: 0...9, using: &generator)) }.joined()
+        return "\(digits.prefix(4))-\(digits.suffix(4))"
+    }
+
+    static func normalize(_ code: String) -> String {
+        code.filter(\.isNumber)
+    }
+
+    private static func load(_ url: URL?) throws(Failure) -> [PasskeyCredential] {
+        guard let url, FileManager.default.fileExists(atPath: url.path) else { return [] }
+        do {
+            return try BelfryWebJSON.decoder().decode([PasskeyCredential].self, from: Data(contentsOf: url))
+        } catch {
+            throw .storage("can't read \(url.path): \(error)")
+        }
+    }
+
+    private func save() throws(Failure) {
+        guard let url = configuration.credentialsFile else { return }
+        do {
+            let folder = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let data = try BelfryWebJSON.encoder().encode(credentials)
+            let temporary = folder.appendingPathComponent(".\(url.lastPathComponent).tmp")
+            FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600])
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
+        } catch {
+            throw .storage("can't write \(url.path): \(error)")
+        }
+    }
+}
+
+enum BelfryWebJSON {
+    static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }
+
+    static func decoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}

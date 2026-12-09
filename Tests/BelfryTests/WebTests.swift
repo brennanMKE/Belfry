@@ -1,0 +1,261 @@
+// WebTests.swift
+
+import BelfryProtocol
+import BelfryServer
+@testable import BelfryWeb
+import CryptoKit
+import Foundation
+import Testing
+
+/// A software passkey: builds what a browser would send for one credential.
+struct FakeAuthenticator {
+    let key = P256.Signing.PrivateKey()
+    let credentialID = Data((0..<16).map { UInt8($0) })
+    let rpID: String
+    let origin: String
+
+    func clientData(_ type: String, challenge: String, origin: String? = nil) -> Data {
+        Data(#"{"type":"\#(type)","challenge":"\#(challenge)","origin":"\#(origin ?? self.origin)","crossOrigin":false}"#.utf8)
+    }
+
+    func authenticatorData(flags: UInt8, count: UInt32 = 0, attested: Bool, rpID: String? = nil) -> Data {
+        var data = Data(SHA256.hash(data: Data((rpID ?? self.rpID).utf8)))
+        data.append(flags | (attested ? 0x40 : 0))
+        data.append(contentsOf: withUnsafeBytes(of: count.bigEndian) { Array($0) })
+        if attested {
+            data.append(Data(count: 16))
+            data.append(contentsOf: [UInt8(credentialID.count >> 8), UInt8(credentialID.count & 0xff)])
+            data.append(credentialID)
+            data.append(contentsOf: [0xa5, 0x01, 0x02])
+        }
+        return data
+    }
+
+    func registration(_ options: WebAuthenticator.RegistrationOptions) -> WebAuthenticator.Registration {
+        WebAuthenticator.Registration(
+            challengeId: options.challengeId, credentialId: Base64URL.encode(credentialID),
+            clientDataJSON: Base64URL.encode(clientData("webauthn.create", challenge: options.challenge)),
+            authenticatorData: Base64URL.encode(authenticatorData(flags: 0x05, attested: true)),
+            publicKey: Base64URL.encode(key.publicKey.derRepresentation), algorithm: -7, name: "Test")
+    }
+
+    func assertion(_ options: WebAuthenticator.SignInOptions) throws -> WebAuthenticator.Assertion {
+        let client = clientData("webauthn.get", challenge: options.challenge)
+        let authData = authenticatorData(flags: 0x05, attested: false)
+        let signature = try key.signature(for: authData + Data(SHA256.hash(data: client)))
+        return WebAuthenticator.Assertion(
+            challengeId: options.challengeId, credentialId: Base64URL.encode(credentialID),
+            clientDataJSON: Base64URL.encode(client), authenticatorData: Base64URL.encode(authData),
+            signature: Base64URL.encode(signature.derRepresentation))
+    }
+}
+
+@Suite struct WebAuthnTests {
+    let rp = WebAuthnRelyingParty(id: "mini.example.ts.net", origin: "https://mini.example.ts.net:8446")
+    var fake: FakeAuthenticator { FakeAuthenticator(rpID: rp.id, origin: rp.origin) }
+    let challenge = Data((0..<32).map { UInt8($0 * 3 % 256) })
+
+    func register(_ fake: FakeAuthenticator, clientData: Data? = nil, authData: Data? = nil) throws(WebAuthnRelyingParty.Failure) {
+        _ = try rp.verifyRegistration(
+            clientDataJSON: clientData ?? fake.clientData("webauthn.create", challenge: Base64URL.encode(challenge)),
+            authenticatorData: authData ?? fake.authenticatorData(flags: 0x05, attested: true),
+            publicKeyDER: fake.key.publicKey.derRepresentation, algorithm: -7, credentialID: fake.credentialID,
+            challenge: challenge)
+    }
+
+    @Test func acceptsAValidRegistration() throws {
+        try register(fake)
+    }
+
+    @Test func refusesTheWrongOriginChallengeOrRP() {
+        let fake = self.fake
+        #expect(throws: WebAuthnRelyingParty.Failure.clientData("wrong origin")) {
+            try register(fake, clientData: fake.clientData("webauthn.create", challenge: Base64URL.encode(challenge), origin: "https://evil.example"))
+        }
+        #expect(throws: WebAuthnRelyingParty.Failure.clientData("wrong challenge")) {
+            try register(fake, clientData: fake.clientData("webauthn.create", challenge: "AAAA"))
+        }
+        #expect(throws: WebAuthnRelyingParty.Failure.clientData("wrong type")) {
+            try register(fake, clientData: fake.clientData("webauthn.get", challenge: Base64URL.encode(challenge)))
+        }
+        #expect(throws: WebAuthnRelyingParty.Failure.authenticatorData("wrong RP ID")) {
+            try register(fake, authData: fake.authenticatorData(flags: 0x05, attested: true, rpID: "evil.example"))
+        }
+        #expect(throws: WebAuthnRelyingParty.Failure.authenticatorData("user not verified")) {
+            try register(fake, authData: fake.authenticatorData(flags: 0x01, attested: true))
+        }
+    }
+
+    @Test func verifiesAssertionsAndCounters() throws {
+        let fake = self.fake
+        let client = fake.clientData("webauthn.get", challenge: Base64URL.encode(challenge))
+        let authData = fake.authenticatorData(flags: 0x05, count: 7, attested: false)
+        let signature = try fake.key.signature(for: authData + Data(SHA256.hash(data: client))).derRepresentation
+        let count = try rp.verifyAssertion(clientDataJSON: client, authenticatorData: authData, signature: signature,
+                                           publicKey: fake.key.publicKey, challenge: challenge, storedSignCount: 3)
+        #expect(count == 7)
+        #expect(throws: WebAuthnRelyingParty.Failure.replayedCounter) {
+            _ = try rp.verifyAssertion(clientDataJSON: client, authenticatorData: authData, signature: signature,
+                                       publicKey: fake.key.publicKey, challenge: challenge, storedSignCount: 7)
+        }
+        #expect(throws: WebAuthnRelyingParty.Failure.badSignature) {
+            _ = try rp.verifyAssertion(clientDataJSON: client, authenticatorData: authData, signature: signature,
+                                       publicKey: P256.Signing.PrivateKey().publicKey, challenge: challenge, storedSignCount: 0)
+        }
+    }
+
+    @Test func setupCodeGatesTheFirstPasskey() async throws {
+        let auth = try WebAuthenticator(configuration: .init(ownerLogin: "owner@test", relyingParty: rp, serverName: "mini", credentialsFile: nil))
+        await #expect(throws: WebAuthenticator.Failure.badSetupCode) {
+            _ = try await auth.beginRegistration(cookieHeader: nil, setupCode: nil)
+        }
+        let fake = self.fake
+        let code = try #require(await auth.currentSetupCode)
+        let options = try await auth.beginRegistration(cookieHeader: nil, setupCode: code)
+        let token = try await auth.finishRegistration(fake.registration(options))
+        #expect(await auth.isSignedIn(cookieHeader: "a=b; \(WebAuthenticator.cookieName)=\(token)"))
+        #expect(await auth.currentSetupCode == nil)
+
+        let signIn = await auth.beginSignIn()
+        #expect(signIn.allowCredentials == [Base64URL.encode(fake.credentialID)])
+        let second = try await auth.finishSignIn(fake.assertion(signIn))
+        #expect(await auth.isSignedIn(cookieHeader: "\(WebAuthenticator.cookieName)=\(second)"))
+
+        let impostor = self.fake
+        let again = await auth.beginSignIn()
+        await #expect(throws: WebAuthenticator.Failure.self) {
+            _ = try await auth.finishSignIn(impostor.assertion(again))
+        }
+        #expect(await auth.isSignedIn(cookieHeader: "\(WebAuthenticator.cookieName)=forged") == false)
+    }
+
+    @Test func wrongCodesDisableSetup() async throws {
+        let auth = try WebAuthenticator(configuration: .init(ownerLogin: nil, relyingParty: rp, serverName: "mini", credentialsFile: nil))
+        for _ in 0..<WebAuthenticator.maxSetupAttempts {
+            await #expect(throws: WebAuthenticator.Failure.badSetupCode) {
+                _ = try await auth.beginRegistration(cookieHeader: nil, setupCode: "0000-0000x")
+            }
+        }
+        #expect(await auth.currentSetupCode == nil)
+    }
+
+    @Test func passkeysPersist() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("passkeys.json")
+        let configuration = WebAuthenticator.Configuration(ownerLogin: nil, relyingParty: rp, serverName: "mini", credentialsFile: file)
+        let first = try WebAuthenticator(configuration: configuration)
+        let options = try await first.beginRegistration(cookieHeader: nil, setupCode: await first.currentSetupCode)
+        _ = try await first.finishRegistration(fake.registration(options))
+        let permissions = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        #expect(permissions == 0o600)
+        let second = try WebAuthenticator(configuration: configuration)
+        #expect(await second.status(cookieHeader: nil).passkeyCount == 1)
+    }
+}
+
+@Suite(.timeLimit(.minutes(1)))
+struct WebServerTests {
+    let owner = "owner@test"
+
+    struct Running {
+        let port: UInt16
+        let origin: String
+        let auth: WebAuthenticator
+        let stop: AsyncStream<Void>.Continuation
+        let task: Task<Void, any Error>
+    }
+
+    func start() async throws -> Running {
+        let (listening, listened) = AsyncStream<[String]>.makeStream()
+        let (stopSignal, stop) = AsyncStream<Void>.makeStream()
+        // The origin is fixed before the port is known; the gate compares against it verbatim.
+        let origin = "https://mini.example.ts.net:8446"
+        let auth = try WebAuthenticator(configuration: .init(
+            ownerLogin: owner, relyingParty: WebAuthnRelyingParty(id: "mini.example.ts.net", origin: origin),
+            serverName: "mini", credentialsFile: nil))
+        let server = try BelfryWebServer(configuration: .init(), provider: EchoProvider(), authenticator: auth)
+        let task = Task {
+            try await server.run(onListening: { listened.yield($0) }) { for await _ in stopSignal { return } }
+        }
+        var iterator = listening.makeAsyncIterator()
+        guard let address = await iterator.next()?.first, let port = address.split(separator: ":").last.flatMap({ UInt16($0) }) else {
+            task.cancel()
+            throw LoopbackError.notListening
+        }
+        return Running(port: port, origin: origin, auth: auth, stop: stop, task: task)
+    }
+
+    func request(_ server: Running, _ method: String, _ path: String, login: String?, cookie: String? = nil,
+                 origin: String? = nil, body: Data? = nil) async throws -> (Int, Data, String?) {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)\(path)")!)
+        request.httpMethod = method
+        request.httpShouldHandleCookies = false
+        if let login { request.setValue(login, forHTTPHeaderField: "Tailscale-User-Login") }
+        if let cookie { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        if let origin { request.setValue(origin, forHTTPHeaderField: "Origin") }
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let http = try #require(response as? HTTPURLResponse)
+        return (http.statusCode, data, http.value(forHTTPHeaderField: "Set-Cookie"))
+    }
+
+    @Test func onlyTheSignedInOwnerGetsIn() async throws {
+        let server = try await start()
+        defer { server.stop.finish() }
+
+        #expect(try await request(server, "GET", "/api/session", login: nil).0 == 403)
+        #expect(try await request(server, "GET", "/api/session", login: "someone@else").0 == 403)
+        #expect(try await request(server, "GET", "/", login: nil).0 == 403)
+        let (status, page, _) = try await request(server, "GET", "/", login: owner)
+        #expect(status == 200)
+        #expect(String(decoding: page, as: UTF8.self).contains("/assets/app.js"))
+        #expect(try await request(server, "GET", "/assets/vendor/xterm.js", login: owner).0 == 200)
+        #expect(try await request(server, "GET", "/api/terminals", login: owner).0 == 401)
+        #expect(try await request(server, "POST", "/api/terminals", login: owner, body: Data("{}".utf8)).0 == 403)
+
+        let fake = FakeAuthenticator(rpID: "mini.example.ts.net", origin: server.origin)
+        let code = try #require(await server.auth.currentSetupCode)
+        let (optionsStatus, optionsData, _) = try await request(
+            server, "POST", "/api/passkeys/register/options", login: owner, origin: server.origin,
+            body: Data(#"{"setupCode":"\#(code)"}"#.utf8))
+        #expect(optionsStatus == 200)
+        let options = try JSONDecoder().decode(WebAuthenticator.RegistrationOptions.self, from: optionsData)
+        let (registered, _, setCookie) = try await request(
+            server, "POST", "/api/passkeys/register", login: owner, origin: server.origin,
+            body: try JSONEncoder().encode(fake.registration(options)))
+        #expect(registered == 204)
+        let cookie = try #require(setCookie?.split(separator: ";").first.map(String.init))
+        #expect(setCookie?.contains("HttpOnly") == true)
+        #expect(setCookie?.contains("SameSite=Strict") == true)
+
+        #expect(try await request(server, "GET", "/api/terminals", login: owner, cookie: cookie).0 == 200)
+        #expect(try await request(server, "GET", "/api/terminals", login: "someone@else", cookie: cookie).0 == 403)
+        #expect(try await request(server, "POST", "/api/terminals", login: owner, cookie: cookie,
+                                  origin: "https://evil.example", body: Data("{}".utf8)).0 == 403)
+        let (created, info, _) = try await request(server, "POST", "/api/terminals", login: owner, cookie: cookie,
+                                                   origin: server.origin, body: Data(#"{"columns":80,"rows":24,"pixelWidth":0,"pixelHeight":0}"#.utf8))
+        #expect(created == 201)
+        let terminal = try BelfryJSON.decoder().decode(TerminalInfo.self, from: info)
+
+        var stream = URLRequest(url: URL(string: "ws://127.0.0.1:\(server.port)/api/stream?terminal=\(terminal.id)&role=controller")!)
+        stream.setValue(owner, forHTTPHeaderField: "Tailscale-User-Login")
+        stream.setValue(cookie, forHTTPHeaderField: "Cookie")
+        stream.setValue(server.origin, forHTTPHeaderField: "Origin")
+        let socket = URLSession.shared.webSocketTask(with: stream)
+        socket.resume()
+        var kinds: [StreamFrame] = []
+        while kinds.count < 2 {
+            guard case .data(let data) = try await socket.receive() else { continue }
+            kinds.append(try StreamFrame(decoding: data))
+        }
+        #expect(kinds == [.replayEnd, .geometry(TerminalGrid(columns: 80, rows: 24))])
+        socket.cancel(with: .normalClosure, reason: nil)
+
+        server.stop.yield()
+        try await server.task.value
+    }
+}

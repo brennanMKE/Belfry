@@ -1,0 +1,167 @@
+// PTYProcess.swift
+
+import BelfryProtocol
+import BelfryPTYShim
+import Darwin
+import Foundation
+
+/// One spawned process on a PTY. Every use of the master fd and the pid runs on one serial
+/// queue, so nothing touches the fd after it is closed or signals a pid after it is reaped.
+final class PTYProcess: @unchecked Sendable {
+    enum Event: Sendable {
+        case output(Data)
+        case exited(Int32)
+    }
+
+    let pid: pid_t
+    let events: AsyncStream<Event>
+    private let continuation: AsyncStream<Event>.Continuation
+    private let master: Int32
+    private let queue = DispatchQueue(label: "Belfry.PTYProcess")
+    private let sources = DispatchGroup()
+    private var readSource: (any DispatchSourceRead)?
+    private var writeSource: (any DispatchSourceWrite)?
+    private var processSource: (any DispatchSourceProcess)?
+    private var pending = Data()
+    private var finished = false
+
+    enum SpawnError: Error {
+        case failed(Int32)
+    }
+
+    init(path: String, arguments: [String], environment: [String], workingDirectory: String,
+         grid: TerminalGrid) throws(SpawnError) {
+        var master: Int32 = -1
+        var pid: pid_t = 0
+        let argv = arguments.map { strdup($0) } + [nil]
+        let envp = environment.map { strdup($0) } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+        let result = argv.withUnsafeBufferPointer { argvBuffer in
+            envp.withUnsafeBufferPointer { envpBuffer in
+                belfry_pty_spawn(path, argvBuffer.baseAddress, envpBuffer.baseAddress, workingDirectory,
+                                 grid.columns, grid.rows, grid.pixelWidth, grid.pixelHeight, &master, &pid)
+            }
+        }
+        guard result == 0 else { throw .failed(result) }
+        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        self.master = master
+        self.pid = pid
+        (events, continuation) = AsyncStream.makeStream()
+        queue.async { self.start() }
+    }
+
+    func write(_ data: Data) {
+        queue.async {
+            guard !self.finished else { return }
+            self.pending.append(data)
+            self.flush()
+        }
+    }
+
+    func resize(_ grid: TerminalGrid) {
+        queue.async {
+            guard !self.finished else { return }
+            _ = belfry_pty_set_size(self.master, grid.columns, grid.rows, grid.pixelWidth, grid.pixelHeight)
+        }
+    }
+
+    /// Signals the process group, then the process; a no-op once it has been reaped.
+    func signal(_ signal: Int32) {
+        queue.async {
+            guard !self.finished else { return }
+            _ = kill(-self.pid, signal)
+            _ = kill(self.pid, signal)
+        }
+    }
+
+    // MARK: - Queue only
+
+    private func start() {
+        let read = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
+        read.setEventHandler { [weak self] in _ = self?.drain() }
+        track(read)
+        readSource = read
+        read.resume()
+
+        let process = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+        process.setEventHandler { [weak self] in self?.reap() }
+        process.setCancelHandler { [sources] in sources.leave() }
+        sources.enter()
+        processSource = process
+        process.resume()
+        // The child may have exited before the source was registered.
+        reap()
+        sources.notify(queue: queue) { [master] in close(master) }
+    }
+
+    private func track(_ source: any DispatchSourceProtocol) {
+        sources.enter()
+        source.setCancelHandler { [sources] in sources.leave() }
+    }
+
+    /// Reads until the master would block. Returns true at end of file (the slave side closed).
+    private func drain() -> Bool {
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = Darwin.read(master, &buffer, buffer.count)
+            if count > 0 {
+                continuation.yield(.output(Data(buffer[0..<count])))
+                continue
+            }
+            if count < 0, errno == EINTR { continue }
+            if count < 0, errno == EAGAIN { return false }
+            readSource?.cancel()
+            readSource = nil
+            return true
+        }
+    }
+
+    private func flush() {
+        while !pending.isEmpty {
+            let count = pending.withUnsafeBytes { Darwin.write(master, $0.baseAddress, $0.count) }
+            if count > 0 {
+                pending.removeFirst(count)
+                continue
+            }
+            if count < 0, errno == EINTR { continue }
+            if count < 0, errno == EAGAIN {
+                if writeSource == nil {
+                    let source = DispatchSource.makeWriteSource(fileDescriptor: master, queue: queue)
+                    source.setEventHandler { [weak self] in self?.flush() }
+                    track(source)
+                    writeSource = source
+                    source.resume()
+                }
+                return
+            }
+            pending.removeAll()
+        }
+        writeSource?.cancel()
+        writeSource = nil
+    }
+
+    private func reap() {
+        guard !finished else { return }
+        var status: Int32 = 0
+        guard waitpid(pid, &status, WNOHANG) == pid else { return }
+        _ = drain()
+        finished = true
+        pending.removeAll()
+        readSource?.cancel()
+        writeSource?.cancel()
+        processSource?.cancel()
+        readSource = nil
+        writeSource = nil
+        processSource = nil
+        continuation.yield(.exited(Self.exitCode(status)))
+        continuation.finish()
+    }
+
+    private static func exitCode(_ status: Int32) -> Int32 {
+        let signal = status & 0x7f
+        return signal == 0 ? (status >> 8) & 0xff : 128 + signal
+    }
+}

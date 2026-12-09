@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Belfry</title>
+<link rel="stylesheet" href="/assets/vendor/xterm.css">
+<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/vendor/xterm.js" defer></script>
+<script src="/assets/vendor/addon-fit.js" defer></script>
+<script src="/assets/app.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="#/">Belfry</a>
+  <span id="server" class="muted"></span>
+  <span class="spacer"></span>
+  <span id="who" class="muted"></span>
+  <button id="signout" class="quiet" hidden>Sign out</button>
+</header>
+
+<main id="signin" class="panel" hidden>
+  <h1>Sign in</h1>
+  <p class="muted">This Belfry only serves <strong id="owner"></strong>. Sign in with the passkey you made for it.</p>
+  <button id="signin-button" class="primary">Sign in with a passkey</button>
+  <details id="setup">
+    <summary>Add a passkey</summary>
+    <p class="muted">Enter the setup code that <code>belfry-host</code> printed on the server Mac. It works once.</p>
+    <form id="setup-form">
+      <input id="setup-code" inputmode="numeric" autocomplete="one-time-code" placeholder="1234-5678" required>
+      <input id="passkey-name" placeholder="Name, e.g. MacBook Air" maxlength="64">
+      <button class="primary">Create passkey</button>
+    </form>
+  </details>
+  <p id="signin-error" class="error" role="alert"></p>
+</main>
+
+<main id="list" class="panel wide" hidden>
+  <div class="row">
+    <h1>Terminals</h1>
+    <span class="spacer"></span>
+    <button id="add-passkey" class="quiet">Add a passkey</button>
+    <button id="new-terminal" class="primary">New terminal</button>
+  </div>
+  <table>
+    <thead><tr><th>Title</th><th>Folder</th><th>State</th><th>Clients</th><th>Started</th><th></th></tr></thead>
+    <tbody id="terminals"></tbody>
+  </table>
+  <p id="empty" class="muted" hidden>No terminals. Start one with New terminal.</p>
+  <p id="list-error" class="error" role="alert"></p>
+</main>
+
+<section id="terminal-view" hidden>
+  <div class="termbar">
+    <a href="#/" class="quiet">Terminals</a>
+    <strong id="term-title"></strong>
+    <span id="term-status" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="take-control" class="quiet" hidden>Take control</button>
+    <button id="end-terminal" class="danger">End</button>
+  </div>
+  <div id="term"></div>
+</section>
+</body>
+</html>

@@ -1,0 +1,267 @@
+// BelfryWebServer.swift
+
+import BelfryProtocol
+import BelfryServer
+import Foundation
+import HTTP1
+import HTTPCore
+import HTTPServer
+import NetworkTransport
+import Router
+import WebSockets
+import os
+
+/// The browser UI: static pages, a JSON API and the binary terminal stream, on a cleartext
+/// listener that only binds to loopback. Tailscale Serve terminates HTTPS in front of it and
+/// adds the caller's tailnet identity; `WebAuthenticator` checks that identity and the passkey
+/// session on every request.
+public struct BelfryWebServer: Sendable {
+    public struct Configuration: Sendable {
+        public var port: UInt16
+        public var host: String
+
+        public init(host: String = "127.0.0.1", port: UInt16 = 0) {
+            self.host = host
+            self.port = port
+        }
+    }
+
+    public enum ConfigurationError: Error, CustomStringConvertible {
+        case notLoopback(String)
+
+        public var description: String {
+            switch self {
+            case .notLoopback(let host): "the web listener must bind to loopback, not \(host)"
+            }
+        }
+    }
+
+    public let configuration: Configuration
+    public let provider: any PTYProvider
+    public let authenticator: WebAuthenticator
+    private let assets: WebAssets
+    private let origin: String
+
+    public init(configuration: Configuration, provider: any PTYProvider, authenticator: WebAuthenticator) throws(ConfigurationError) {
+        guard ["127.0.0.1", "::1", "localhost"].contains(configuration.host) else {
+            throw .notLoopback(configuration.host)
+        }
+        self.configuration = configuration
+        self.provider = provider
+        self.authenticator = authenticator
+        self.assets = WebAssets.load()
+        self.origin = authenticator.configuration.relyingParty.origin
+    }
+
+    public func run(onListening: @escaping @Sendable ([String]) -> Void = { _ in },
+                    until shutdown: @escaping @Sendable () async -> Void) async throws {
+        let listener = try TCPListener(configuration: .init(host: configuration.host, port: configuration.port), tls: nil)
+        let gate = WebGate(authenticator: authenticator, origin: origin)
+        let stream = makeStream()
+        let router = try makeRouter()
+        let server = Server(listeners: [listener], protocols: [HTTP1()]) {
+            gate
+            stream
+            router
+        }
+        try await withThrowingDiscardingTaskGroup { group in
+            group.addTask { try await server.run() }
+            group.addTask {
+                let addresses = try await server.waitUntilRunning()
+                onListening(addresses.map { "\($0)" })
+            }
+            group.addTask {
+                await shutdown()
+                server.requestShutdown()
+            }
+        }
+    }
+
+    // MARK: - Routes
+
+    func makeRouter() throws -> Router {
+        let provider = self.provider
+        let auth = self.authenticator
+        let assets = self.assets
+        let client = ClientIdentity(deviceName: "browser")
+        return try Router {
+            GET("/") { _, _ in assets.response(for: "index.html") }
+            GET("/assets/*path") { _, context in assets.response(for: context.params["path"] ?? "") }
+
+            GET("/api/session") { request, _ in
+                try Web.json(await auth.status(cookieHeader: Web.cookie(request)))
+            }
+            POST("/api/passkeys/register/options") { request, _ in
+                struct Body: Decodable { var setupCode: String? }
+                let body = try await Web.decode(Body.self, request) ?? Body()
+                do {
+                    return try Web.json(try await auth.beginRegistration(cookieHeader: Web.cookie(request), setupCode: body.setupCode))
+                } catch {
+                    return try Web.authFailure(error)
+                }
+            }
+            POST("/api/passkeys/register") { request, _ in
+                guard let body = try await Web.decode(WebAuthenticator.Registration.self, request) else { return try Web.badRequest() }
+                do {
+                    let token = try await auth.finishRegistration(body)
+                    return Web.signedIn(await auth.sessionCookie(token))
+                } catch {
+                    return try Web.authFailure(error)
+                }
+            }
+            POST("/api/passkeys/signin/options") { _, _ in
+                try Web.json(await auth.beginSignIn())
+            }
+            POST("/api/passkeys/signin") { request, _ in
+                guard let body = try await Web.decode(WebAuthenticator.Assertion.self, request) else { return try Web.badRequest() }
+                do {
+                    let token = try await auth.finishSignIn(body)
+                    return Web.signedIn(await auth.sessionCookie(token))
+                } catch {
+                    return try Web.authFailure(error)
+                }
+            }
+            POST("/api/signout") { request, _ in
+                await auth.signOut(cookieHeader: Web.cookie(request))
+                var headers = HTTPFields()
+                headers.append(.setCookie, string: WebAuthenticator.clearedCookie)
+                return HTTPResponse(status: .noContent, headers: headers)
+            }
+
+            GET("/api/terminals") { request, _ in
+                guard await auth.isSignedIn(cookieHeader: Web.cookie(request)) else { return try Web.unauthorized() }
+                return try Web.json(await provider.terminals())
+            }
+            POST("/api/terminals") { request, _ in
+                guard await auth.isSignedIn(cookieHeader: Web.cookie(request)) else { return try Web.unauthorized() }
+                guard let body = try await Web.decode(CreateTerminalRequest.self, request) else { return try Web.badRequest() }
+                do {
+                    return try Web.json(try await provider.create(body, for: client), status: .created)
+                } catch {
+                    return try BelfryServer.failure(error)
+                }
+            }
+            DELETE("/api/terminals/:id") { request, context in
+                guard await auth.isSignedIn(cookieHeader: Web.cookie(request)) else { return try Web.unauthorized() }
+                do {
+                    try await provider.terminate(context.params["id"] ?? "", by: client)
+                    return HTTPResponse(status: .noContent)
+                } catch {
+                    return try BelfryServer.failure(error)
+                }
+            }
+            POST("/api/terminals/:id/forget") { request, context in
+                guard await auth.isSignedIn(cookieHeader: Web.cookie(request)) else { return try Web.unauthorized() }
+                do {
+                    try await provider.forget(context.params["id"] ?? "", by: client)
+                    return HTTPResponse(status: .noContent)
+                } catch {
+                    return try BelfryServer.failure(error)
+                }
+            }
+        }
+    }
+
+    func makeStream() -> WebSocketUpgrade {
+        let provider = self.provider
+        let auth = self.authenticator
+        let origin = self.origin
+        let client = ClientIdentity(deviceName: "browser")
+        return WebSocketUpgrade(path: "/api/stream", origin: { $0.origin == origin }) { socket, request in
+            guard await auth.isOwner(tailscaleLogin: Web.tailscaleLogin(request.headers)),
+                  await auth.isSignedIn(cookieHeader: request.headers.firstValueString(for: .cookie)) else {
+                try await socket.close(code: .policyViolation, reason: "sign in first")
+                return
+            }
+            try await BelfryServer.serveStream(socket: socket, query: request.query, provider: provider, client: client)
+        }
+    }
+}
+
+/// Runs before everything else: only the owner's tailnet identity gets anything, and a request
+/// that changes state must come from our own origin.
+struct WebGate: HTTPMiddleware {
+    let authenticator: WebAuthenticator
+    let origin: String
+
+    func handle<Next: HTTPHandler>(_ request: HTTPRequest, context: RequestContext, next: Next) async throws -> HTTPResponse {
+        guard await authenticator.isOwner(tailscaleLogin: Web.tailscaleLogin(request.headers)) else {
+            return Web.secured(try Web.json(ErrorBody(error: "this Belfry only serves its owner's tailnet login"), status: HTTPStatus(code: 403)))
+        }
+        if request.method != .get, request.method != .head, request.headers.firstValueString(for: .origin) != origin {
+            return Web.secured(try Web.json(ErrorBody(error: "cross-origin request refused"), status: HTTPStatus(code: 403)))
+        }
+        return Web.secured(try await next.handle(request, context: context))
+    }
+}
+
+enum Web {
+    static let maxBody = 64 * 1024
+
+    static func tailscaleLogin(_ headers: some HTTPFieldCollection) -> String? {
+        headers.firstValue(named: "Tailscale-User-Login").map { headers.string(of: $0) }
+    }
+
+    static func cookie(_ request: HTTPRequest) -> String? {
+        request.headers.firstValueString(for: .cookie)
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, _ request: HTTPRequest) async throws -> T? {
+        let body = try await request.body.collect(upTo: maxBody).makeData()
+        guard !body.isEmpty else { return nil }
+        return try? BelfryWebJSON.decoder().decode(type, from: body)
+    }
+
+    static func json(_ value: some Encodable, status: HTTPStatus = .ok) throws -> HTTPResponse {
+        var headers = HTTPFields()
+        headers.append(.contentType, "application/json")
+        headers.append(.cacheControl, "no-store")
+        return HTTPResponse(status: status, headers: headers, body: .bytes(ByteBuffer(try BelfryWebJSON.encoder().encode(value))))
+    }
+
+    static func signedIn(_ cookie: String) -> HTTPResponse {
+        var headers = HTTPFields()
+        headers.append(.setCookie, string: cookie)
+        headers.append(.cacheControl, "no-store")
+        return HTTPResponse(status: .noContent, headers: headers)
+    }
+
+    static func badRequest() throws -> HTTPResponse {
+        try json(ErrorBody(error: "invalid request body"), status: .badRequest)
+    }
+
+    static func unauthorized() throws -> HTTPResponse {
+        try json(ErrorBody(error: "sign in first"), status: HTTPStatus(code: 401))
+    }
+
+    static func authFailure(_ error: any Error) throws -> HTTPResponse {
+        let message = switch error as? WebAuthenticator.Failure {
+        case .badSetupCode: "wrong or expired setup code"
+        case .notSignedIn: "sign in first"
+        case .unknownChallenge: "the request expired; try again"
+        case .unknownCredential: "unknown passkey"
+        case .verification: "passkey check failed"
+        case .storage: "couldn't save the passkey"
+        case nil: "\(error)"
+        }
+        Logger(subsystem: "Belfry", category: "WebAuth").notice("auth refused: \(String(describing: error), privacy: .public)")
+        return try json(ErrorBody(error: message), status: HTTPStatus(code: 401))
+    }
+
+    /// Headers on every response: pages only from us, never framed, nothing sniffed.
+    static func secured(_ response: HTTPResponse) -> HTTPResponse {
+        var response = response
+        response.headers.append(.contentSecurityPolicy,
+                                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        response.headers.append(.xContentTypeOptions, "nosniff")
+        response.headers.append(.xFrameOptions, "DENY")
+        Self.append(&response.headers, "referrer-policy", "no-referrer")
+        return response
+    }
+
+    static func append(_ headers: inout HTTPFields, _ name: String, _ value: String) {
+        var name = name
+        var value = value
+        name.withUTF8 { nameBytes in value.withUTF8 { headers.append(name: nameBytes.span, value: $0.span) } }
+    }
+}

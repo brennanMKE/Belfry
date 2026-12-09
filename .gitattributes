@@ -6,3 +6,4 @@
 *.jpg binary
 *.p12 binary
 *.der binary
+Sources/BelfryWeb/Resources/web/vendor/** linguist-vendored -diff

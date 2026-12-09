@@ -133,47 +133,55 @@ public struct BelfryServer: Sendable {
         let provider = self.provider
         let client = ClientIdentity(deviceName: "paired device")
         return WebSocketUpgrade(path: BelfryPaths.stream) { socket, request in
-            let query = Self.queryItems(request.query)
-            guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
-                try await socket.close(code: .policyViolation, reason: "terminal and role required")
-                return
-            }
-            let attachment: any TerminalAttachment
-            do {
-                attachment = try await provider.attach(id, role: role, for: client)
-            } catch {
-                try await socket.close(code: .policyViolation, reason: "\(error)")
-                return
-            }
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask {
-                    for frame in Self.openingFrames(for: attachment) {
-                        try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
-                    }
-                    for await frame in attachment.frames where StreamGate.isLiveServerFrame(frame) {
-                        try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
-                    }
-                    try await socket.close()
-                }
-                group.addTask {
-                    for await message in socket.messages {
-                        guard case .binary(let buffer) = message else { continue }
-                        let data = buffer.withReadableSpan { span in Data((0..<span.count).map { span[$0] }) }
-                        guard let frame = try? StreamFrame(decoding: data) else {
-                            try await socket.send(binary: ByteBuffer(bytes: StreamFrame.error("malformed frame").encoded()))
-                            continue
-                        }
-                        switch StreamGate.check(frame, role: await attachment.role) {
-                        case .forward: await attachment.receive(frame)
-                        case .refuse(let reply): try await socket.send(binary: ByteBuffer(bytes: reply.encoded()))
-                        }
-                    }
-                }
-                _ = try await group.next()
-                group.cancelAll()
-            }
-            await attachment.detach()
+            try await Self.serveStream(socket: socket, query: request.query, provider: provider, client: client)
         }
+    }
+
+    /// Runs one terminal stream on an accepted WebSocket: attach with the `terminal` and `role`
+    /// query items, send the opening frames, then relay live frames out and checked client
+    /// frames in until either side ends. Shared with the browser UI.
+    public static func serveStream(socket: WebSocket, query: String, provider: any PTYProvider,
+                                   client: ClientIdentity) async throws {
+        let query = queryItems(query)
+        guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
+            try await socket.close(code: .policyViolation, reason: "terminal and role required")
+            return
+        }
+        let attachment: any TerminalAttachment
+        do {
+            attachment = try await provider.attach(id, role: role, for: client)
+        } catch {
+            try await socket.close(code: .policyViolation, reason: "\(error)")
+            return
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for frame in openingFrames(for: attachment) {
+                    try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
+                }
+                for await frame in attachment.frames where StreamGate.isLiveServerFrame(frame) {
+                    try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
+                }
+                try await socket.close()
+            }
+            group.addTask {
+                for await message in socket.messages {
+                    guard case .binary(let buffer) = message else { continue }
+                    let data = buffer.withReadableSpan { span in Data((0..<span.count).map { span[$0] }) }
+                    guard let frame = try? StreamFrame(decoding: data) else {
+                        try await socket.send(binary: ByteBuffer(bytes: StreamFrame.error("malformed frame").encoded()))
+                        continue
+                    }
+                    switch StreamGate.check(frame, role: await attachment.role) {
+                    case .forward: await attachment.receive(frame)
+                    case .refuse(let reply): try await socket.send(binary: ByteBuffer(bytes: reply.encoded()))
+                    }
+                }
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+        await attachment.detach()
     }
 
     // MARK: - Helpers
@@ -199,7 +207,8 @@ public struct BelfryServer: Sendable {
         return HTTPResponse(status: status, headers: headers, body: .bytes(ByteBuffer(bytes: data)))
     }
 
-    static func failure(_ error: any Error) throws -> HTTPResponse {
+    /// The HTTP response for a provider error. Never 403 (see the comment inside).
+    public static func failure(_ error: any Error) throws -> HTTPResponse {
         switch error as? PTYProviderError {
         case .notFound(let id): try json(ErrorBody(error: "no terminal \(id)"), status: HTTPStatus(code: 404))
         // Never 403: over a client-certificate connection, Apple's URL loading reports any 403

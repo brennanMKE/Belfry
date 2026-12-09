@@ -1,0 +1,386 @@
+'use strict';
+
+// Frame kinds, as in BelfryProtocol's StreamFrame.
+const Frame = { output: 1, input: 2, resize: 3, geometry: 4, exited: 5, role: 6, error: 7, replay: 8, replayEnd: 9, metadata: 10 };
+
+const $ = (id) => document.getElementById(id);
+const utf8 = new TextEncoder();
+const fromUtf8 = new TextDecoder();
+
+const b64u = {
+  encode(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let text = '';
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
+  decode(text) {
+    const base64 = text.replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(base64 + '='.repeat((4 - base64.length % 4) % 4));
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  },
+};
+
+async function api(path, { method, body } = {}) {
+  const init = { method: method || (body !== undefined ? 'POST' : 'GET'), credentials: 'same-origin', headers: {} };
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, init);
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error || response.statusText);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+let session = null;
+let listTimer = null;
+let view = null;
+
+// MARK: - Session and routing
+
+async function refreshSession() {
+  session = await api('/api/session');
+  $('server').textContent = session.serverName;
+  $('owner').textContent = session.owner || 'this Mac';
+  $('who').textContent = session.signedIn ? (session.owner || '') : '';
+  $('signout').hidden = !session.signedIn;
+  $('setup').open = session.passkeyCount === 0;
+  $('setup').hidden = !session.setupAvailable;
+  $('signin-button').hidden = session.passkeyCount === 0;
+}
+
+function show(id) {
+  for (const section of ['signin', 'list', 'terminal-view']) $(section).hidden = section !== id;
+}
+
+async function route() {
+  try {
+    await refreshSession();
+  } catch (error) {
+    show('signin');
+    $('signin-error').textContent = error.message;
+    return;
+  }
+  clearInterval(listTimer);
+  if (!session.signedIn) {
+    closeTerminal();
+    show('signin');
+    return;
+  }
+  const match = location.hash.match(/^#\/t\/([^/]+)\/(controller|observer)$/);
+  if (match) {
+    show('terminal-view');
+    if (!view || view.id !== match[1] || view.requestedRole !== match[2]) openTerminal(match[1], match[2]);
+  } else {
+    closeTerminal();
+    show('list');
+    await loadTerminals();
+    listTimer = setInterval(loadTerminals, 3000);
+  }
+}
+
+// MARK: - Passkeys
+
+async function signIn() {
+  $('signin-error').textContent = '';
+  try {
+    const options = await api('/api/passkeys/signin/options', { method: 'POST' });
+    const credential = await navigator.credentials.get({
+      publicKey: {
+        challenge: b64u.decode(options.challenge),
+        rpId: options.rpId,
+        allowCredentials: options.allowCredentials.map((id) => ({ type: 'public-key', id: b64u.decode(id) })),
+        userVerification: 'required',
+        timeout: 60000,
+      },
+    });
+    const response = credential.response;
+    await api('/api/passkeys/signin', {
+      body: {
+        challengeId: options.challengeId,
+        credentialId: b64u.encode(credential.rawId),
+        clientDataJSON: b64u.encode(response.clientDataJSON),
+        authenticatorData: b64u.encode(response.authenticatorData),
+        signature: b64u.encode(response.signature),
+      },
+    });
+    await route();
+  } catch (error) {
+    $('signin-error').textContent = error.name === 'NotAllowedError' ? 'Sign-in was cancelled.' : error.message;
+  }
+}
+
+async function addPasskey(setupCode, name, errorElement) {
+  errorElement.textContent = '';
+  try {
+    const options = await api('/api/passkeys/register/options', { body: setupCode ? { setupCode } : {} });
+    const credential = await navigator.credentials.create({
+      publicKey: {
+        challenge: b64u.decode(options.challenge),
+        rp: { id: options.rpId, name: options.rpName },
+        user: { id: b64u.decode(options.userId), name: options.userName, displayName: options.userName },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
+        attestation: 'none',
+        excludeCredentials: options.excludeCredentials.map((id) => ({ type: 'public-key', id: b64u.decode(id) })),
+        timeout: 60000,
+      },
+    });
+    const response = credential.response;
+    await api('/api/passkeys/register', {
+      body: {
+        challengeId: options.challengeId,
+        credentialId: b64u.encode(credential.rawId),
+        clientDataJSON: b64u.encode(response.clientDataJSON),
+        authenticatorData: b64u.encode(response.getAuthenticatorData()),
+        publicKey: b64u.encode(response.getPublicKey()),
+        algorithm: response.getPublicKeyAlgorithm(),
+        name: name || navigator.platform || 'Passkey',
+      },
+    });
+    await route();
+  } catch (error) {
+    errorElement.textContent = error.name === 'NotAllowedError' ? 'Passkey creation was cancelled.' : error.message;
+  }
+}
+
+// MARK: - Terminal list
+
+function since(date) {
+  const seconds = Math.max(0, (Date.now() - new Date(date).getTime()) / 1000);
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  return new Date(date).toLocaleDateString();
+}
+
+function button(label, className, action) {
+  const element = document.createElement('button');
+  element.textContent = label;
+  if (className) element.className = className;
+  element.addEventListener('click', action);
+  return element;
+}
+
+async function loadTerminals() {
+  let terminals;
+  try {
+    terminals = await api('/api/terminals');
+    $('list-error').textContent = '';
+  } catch (error) {
+    if (error.status === 401) return route();
+    $('list-error').textContent = error.message;
+    return;
+  }
+  const body = $('terminals');
+  body.replaceChildren();
+  $('empty').hidden = terminals.length > 0;
+  for (const terminal of terminals) {
+    const running = terminal.state.running !== undefined;
+    const row = document.createElement('tr');
+    const cells = [
+      terminal.title,
+      terminal.workingDirectory || '',
+      running ? 'Running' : `Exited (${terminal.state.exited.code})`,
+      [terminal.controller ? 'controlled' : '', terminal.observerCount ? `${terminal.observerCount} watching` : ''].filter(Boolean).join(', ') || '-',
+      since(terminal.createdAt),
+    ];
+    cells.forEach((text, index) => {
+      const cell = document.createElement('td');
+      cell.textContent = text;
+      if (index === 1) cell.className = 'path';
+      if (index === 2 && running) cell.className = 'state-running';
+      row.append(cell);
+    });
+    const actions = document.createElement('td');
+    actions.className = 'actions';
+    if (running) {
+      actions.append(
+        button('Open', 'primary', () => { location.hash = `#/t/${terminal.id}/controller`; }),
+        button('Watch', '', () => { location.hash = `#/t/${terminal.id}/observer`; }),
+        button('End', 'danger', () => endTerminal(terminal.id)),
+      );
+    } else {
+      actions.append(button('Forget', '', async () => {
+        await api(`/api/terminals/${terminal.id}/forget`, { method: 'POST' }).catch((e) => { $('list-error').textContent = e.message; });
+        loadTerminals();
+      }));
+    }
+    row.append(actions);
+    body.append(row);
+  }
+}
+
+async function newTerminal() {
+  try {
+    const terminal = await api('/api/terminals', { body: { columns: 120, rows: 36, pixelWidth: 0, pixelHeight: 0 } });
+    location.hash = `#/t/${terminal.id}/controller`;
+  } catch (error) {
+    $('list-error').textContent = error.message;
+  }
+}
+
+async function endTerminal(id) {
+  try {
+    await api(`/api/terminals/${id}`, { method: 'DELETE' });
+  } catch (error) {
+    $('list-error').textContent = error.message;
+  }
+  if (!view) loadTerminals();
+}
+
+// MARK: - Terminal view
+
+function setStatus(text) {
+  $('term-status').textContent = text;
+}
+
+function send(state, kind, payload = new Uint8Array(0)) {
+  if (state.ws.readyState !== WebSocket.OPEN) return;
+  const frame = new Uint8Array(1 + payload.length);
+  frame[0] = kind;
+  frame.set(payload, 1);
+  state.ws.send(frame);
+}
+
+function sendResize(state) {
+  if (state.role !== 'controller' || state.ended) return;
+  const payload = new Uint8Array(8);
+  const data = new DataView(payload.buffer);
+  data.setUint16(0, state.term.cols);
+  data.setUint16(2, state.term.rows);
+  send(state, Frame.resize, payload);
+}
+
+function openTerminal(id, role) {
+  closeTerminal();
+  const element = $('term');
+  element.replaceChildren();
+  element.className = role;
+  const term = new Terminal({
+    cursorBlink: true,
+    fontFamily: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace',
+    fontSize: 13,
+    scrollback: 10000,
+    theme: { background: '#000000' },
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(element);
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${scheme}//${location.host}/api/stream?terminal=${encodeURIComponent(id)}&role=${role}`);
+  ws.binaryType = 'arraybuffer';
+  const state = { id, role, requestedRole: role, term, fit, ws, replaying: true, ended: false, resizeTimer: null };
+  view = state;
+  $('term-title').textContent = id;
+  $('take-control').hidden = role === 'controller';
+  setStatus(role === 'controller' ? 'Connecting' : 'Watching');
+
+  ws.onmessage = (event) => receive(state, new Uint8Array(event.data));
+  ws.onclose = (event) => {
+    if (view !== state || state.ended) return;
+    setStatus(event.reason ? `Disconnected: ${event.reason}` : 'Disconnected');
+  };
+  // While replaying, the terminal answers queries found in old output; those answers are dropped.
+  term.onData((data) => { if (!state.replaying && state.role === 'controller') send(state, Frame.input, utf8.encode(data)); });
+  term.onBinary((data) => {
+    if (state.replaying || state.role !== 'controller') return;
+    send(state, Frame.input, Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff));
+  });
+  term.onTitleChange((title) => { $('term-title').textContent = title; });
+  term.onResize(() => sendResize(state));
+  state.onWindowResize = () => {
+    clearTimeout(state.resizeTimer);
+    state.resizeTimer = setTimeout(() => { if (state.role === 'controller') fit.fit(); }, 80);
+  };
+  window.addEventListener('resize', state.onWindowResize);
+  if (role === 'controller') fit.fit();
+  term.focus();
+}
+
+function receive(state, frame) {
+  if (view !== state || frame.length === 0) return;
+  const payload = frame.subarray(1);
+  const data = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  switch (frame[0]) {
+    case Frame.replay:
+    case Frame.output:
+      state.term.write(payload.slice());
+      break;
+    case Frame.replayEnd:
+      state.term.write('', () => {
+        state.replaying = false;
+        if (state.role === 'controller') {
+          setStatus('Live');
+          sendResize(state);
+        }
+      });
+      break;
+    case Frame.geometry:
+      if (state.role !== 'controller') state.term.resize(data.getUint16(0), data.getUint16(2));
+      break;
+    case Frame.exited: {
+      const code = data.getInt32(0);
+      const seconds = Number(data.getBigUint64(4)) / 1000;
+      state.ended = true;
+      state.term.options.disableStdin = true;
+      $('take-control').hidden = true;
+      setStatus(`Exited (code ${code}) after ${seconds < 60 ? seconds.toFixed(1) + ' s' : Math.round(seconds / 60) + ' min'}`);
+      break;
+    }
+    case Frame.role:
+      state.role = fromUtf8.decode(payload);
+      $('take-control').hidden = state.role === 'controller';
+      $('term').className = state.role;
+      setStatus(state.role === 'controller' ? 'Live' : 'Controlled from another window');
+      break;
+    case Frame.error:
+      setStatus(fromUtf8.decode(payload));
+      break;
+    case Frame.metadata: {
+      const metadata = JSON.parse(fromUtf8.decode(payload));
+      if (metadata.title) $('term-title').textContent = metadata.title;
+      break;
+    }
+  }
+}
+
+function closeTerminal() {
+  if (!view) return;
+  const state = view;
+  view = null;
+  window.removeEventListener('resize', state.onWindowResize);
+  state.ws.close();
+  state.term.dispose();
+}
+
+// MARK: - Wiring
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('signin-button').addEventListener('click', signIn);
+  $('setup-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    addPasskey($('setup-code').value, $('passkey-name').value, $('signin-error'));
+  });
+  $('add-passkey').addEventListener('click', () => addPasskey(null, prompt('Name for the new passkey', 'Passkey') || '', $('list-error')));
+  $('new-terminal').addEventListener('click', newTerminal);
+  $('signout').addEventListener('click', async () => {
+    await api('/api/signout', { method: 'POST' }).catch(() => {});
+    location.hash = '#/';
+    route();
+  });
+  $('take-control').addEventListener('click', () => {
+    if (!view) return;
+    if (location.hash.endsWith('/controller')) openTerminal(view.id, 'controller');
+    else location.hash = `#/t/${view.id}/controller`;
+  });
+  $('end-terminal').addEventListener('click', () => { if (view) endTerminal(view.id); });
+  window.addEventListener('hashchange', route);
+  route();
+});
