@@ -1,0 +1,82 @@
+// PTYProcessTests.swift
+
+import BelfryProtocol
+@testable import BelfryShell
+import Darwin
+import Foundation
+import Testing
+
+@Suite(.timeLimit(.minutes(1)))
+struct PTYProcessTests {
+    static func spawn(_ path: String, _ arguments: [String]) throws -> PTYProcess {
+        try PTYProcess(path: path, arguments: arguments, environment: ["PATH=/usr/bin:/bin"],
+                       workingDirectory: NSTemporaryDirectory(), grid: TerminalGrid(columns: 80, rows: 24))
+    }
+
+    /// Output and exit code; returns once the stream ends, which is after the fds are closed.
+    static func run(_ process: PTYProcess) async -> (String, Int32?) {
+        var output = Data()
+        var code: Int32?
+        var exits = 0
+        for await event in process.events {
+            switch event {
+            case .output(let data): output.append(data)
+            case .exited(let exit): code = exit; exits += 1
+            }
+        }
+        return exits == 1 ? (String(decoding: output, as: UTF8.self), code) : ("", nil)
+    }
+
+    static func openFDs() -> Int {
+        (0..<getdtablesize()).count { fcntl($0, F_GETFD) != -1 }
+    }
+
+    static let cases: [(path: String, arguments: [String], output: String, code: Int32)] = [
+        ("/usr/bin/true", ["true"], "", 0),
+        ("/usr/bin/false", ["false"], "", 1),
+        ("/bin/sh", ["sh", "-c", "true"], "", 0),
+        ("/bin/sh", ["sh", "-c", "printf x"], "x", 0),
+        ("/bin/sh", ["sh", "-c", "exit 3"], "", 3),
+        ("/bin/sh", ["sh", "-c", "kill -9 $$"], "", 137),
+    ]
+
+    /// 200 processes that exit at once, spawned 25 at a time from concurrent tasks.
+    @Test func reportsEveryImmediateExitExactlyOnce() async throws {
+        let before = Self.openFDs()
+        var pids: [pid_t] = []
+        for round in 0..<8 {
+            try await withThrowingTaskGroup(of: (pid_t, Bool).self) { group in
+                for index in 0..<25 {
+                    let expected = Self.cases[(round * 25 + index) % Self.cases.count]
+                    group.addTask {
+                        let process = try Self.spawn(expected.path, expected.arguments)
+                        let (output, code) = await Self.run(process)
+                        return (process.pid, output == expected.output && code == expected.code)
+                    }
+                }
+                for try await (pid, correct) in group {
+                    #expect(correct, "pid \(pid)")
+                    pids.append(pid)
+                }
+            }
+        }
+        #expect(pids.count == 200)
+        for pid in pids {
+            var status: Int32 = 0
+            #expect(waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD, "pid \(pid) was not reaped")
+        }
+        // Other suites run alongside and open fds of their own; a leak here would be 400.
+        #expect(Self.openFDs() - before < 100)
+    }
+
+    @Test func reportsTheExitOfAProcessThatClosedItsTerminalFirst() async throws {
+        let process = try Self.spawn("/bin/sh", ["sh", "-c", "exec 0<&- 1>&- 2>&-; exit 4"])
+        let (_, code) = await Self.run(process)
+        #expect(code == 4)
+    }
+
+    @Test func reportsAnExecFailure() {
+        #expect(throws: PTYProcess.SpawnError.self) { try Self.spawn("/nonexistent/belfry", ["belfry"]) }
+    }
+}
+

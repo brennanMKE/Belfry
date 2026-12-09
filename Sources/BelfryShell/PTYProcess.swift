@@ -17,11 +17,13 @@ final class PTYProcess: @unchecked Sendable {
     let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
     private let master: Int32
+    /// A kqueue holding `NOTE_EXIT` for `pid`, registered before the child could run.
+    private let exitQueue: Int32
     private let queue = DispatchQueue(label: "Belfry.PTYProcess")
     private let sources = DispatchGroup()
     private var readSource: (any DispatchSourceRead)?
     private var writeSource: (any DispatchSourceWrite)?
-    private var processSource: (any DispatchSourceProcess)?
+    private var exitSource: (any DispatchSourceRead)?
     private var pending = Data()
     /// Bytes ever queued and ever written, and the callbacks waiting for a byte count.
     private var queuedTotal: UInt64 = 0
@@ -37,6 +39,7 @@ final class PTYProcess: @unchecked Sendable {
          grid: TerminalGrid) throws(SpawnError) {
         var master: Int32 = -1
         var pid: pid_t = 0
+        var exitQueue: Int32 = -1
         let argv = arguments.map { strdup($0) } + [nil]
         let envp = environment.map { strdup($0) } + [nil]
         defer {
@@ -46,13 +49,14 @@ final class PTYProcess: @unchecked Sendable {
         let result = argv.withUnsafeBufferPointer { argvBuffer in
             envp.withUnsafeBufferPointer { envpBuffer in
                 belfry_pty_spawn(path, argvBuffer.baseAddress, envpBuffer.baseAddress, workingDirectory,
-                                 grid.columns, grid.rows, grid.pixelWidth, grid.pixelHeight, &master, &pid)
+                                 grid.columns, grid.rows, grid.pixelWidth, grid.pixelHeight, &master, &pid, &exitQueue)
             }
         }
         guard result == 0 else { throw .failed(result) }
         _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
         self.master = master
         self.pid = pid
+        self.exitQueue = exitQueue
         (events, continuation) = AsyncStream.makeStream()
         queue.async { self.start() }
     }
@@ -94,15 +98,25 @@ final class PTYProcess: @unchecked Sendable {
         readSource = read
         read.resume()
 
-        let process = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
-        process.setEventHandler { [weak self] in self?.reap() }
-        process.setCancelHandler { [sources] in sources.leave() }
-        sources.enter()
-        processSource = process
-        process.resume()
-        // The child may have exited before the source was registered.
+        let exit = DispatchSource.makeReadSource(fileDescriptor: exitQueue, queue: queue)
+        exit.setEventHandler { [weak self] in self?.exitEvent() }
+        track(exit)
+        exitSource = exit
+        exit.resume()
+        // The stream ends only once both fds are closed.
+        sources.notify(queue: queue) { [master, exitQueue, continuation] in
+            close(master)
+            close(exitQueue)
+            continuation.finish()
+        }
+    }
+
+    private func exitEvent() {
+        var event = kevent()
+        var now = timespec()
+        guard kevent(exitQueue, nil, 0, &event, 1, &now) == 1,
+              event.filter == Int16(EVFILT_PROC), event.fflags & UInt32(NOTE_EXIT) != 0 else { return }
         reap()
-        sources.notify(queue: queue) { [master] in close(master) }
     }
 
     private func track(_ source: any DispatchSourceProtocol) {
@@ -162,22 +176,24 @@ final class PTYProcess: @unchecked Sendable {
         }
     }
 
+    /// After `NOTE_EXIT`: the child is exiting, so a blocking wait is brief.
     private func reap() {
         guard !finished else { return }
         var status: Int32 = 0
-        guard waitpid(pid, &status, WNOHANG) == pid else { return }
+        while waitpid(pid, &status, 0) < 0 {
+            guard errno == EINTR else { status = 0; break }
+        }
         _ = drain()
         finished = true
         pending.removeAll()
         writeWaiters.removeAll()
         readSource?.cancel()
         writeSource?.cancel()
-        processSource?.cancel()
+        exitSource?.cancel()
         readSource = nil
         writeSource = nil
-        processSource = nil
+        exitSource = nil
         continuation.yield(.exited(Self.exitCode(status)))
-        continuation.finish()
     }
 
     private static func exitCode(_ status: Int32) -> Int32 {

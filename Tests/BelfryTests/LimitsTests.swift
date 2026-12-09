@@ -405,18 +405,20 @@ struct ForgetfulProvider: PTYProvider {
         #expect(EndedTerminalRetention(maxRecords: 3, maxTotalBytes: 30).evictions(ended).isEmpty)
     }
 
-    /// Runs three processes that each print 8 bytes after a line of input, one after another, and
-    /// returns their ids and the provider. They wait for input so each exits well after it started.
+    /// Runs three processes that each print 8 bytes and exit at once, one after another, and
+    /// returns their ids and the provider.
     func runThree(_ retention: EndedTerminalRetention) async throws -> (ShellProvider, [String]) {
+        let (changes, changed) = AsyncStream<[TerminalInfo]>.makeStream()
         let provider = ShellProvider(configuration: .init(shell: "/bin/sh", loginShell: false, environment: ["PATH": "/usr/bin:/bin"],
-                                                          homeDirectory: NSTemporaryDirectory(), endedRetention: retention))
+                                                          homeDirectory: NSTemporaryDirectory(), endedRetention: retention,
+                                                          onChange: { changed.yield($0) }))
         var ids: [String] = []
+        var updates = changes.makeAsyncIterator()
         for _ in 0..<3 {
-            let created = try await provider.create(CreateTerminalRequest(command: "read x; printf abcdefgh"), for: .local("test"))
+            let created = try await provider.create(CreateTerminalRequest(command: "printf abcdefgh"), for: .local("test"))
             ids.append(created.id)
-            let attachment = try await provider.attach(created.id, role: .controller, for: .local("test"))
-            await attachment.receive(.input(Data("\n".utf8)))
-            for await _ in attachment.frames {}
+            while let terminals = await updates.next(),
+                  terminals.first(where: { $0.id == created.id })?.state != .exited(code: 0) {}
         }
         return (provider, ids)
     }
@@ -429,7 +431,7 @@ struct ForgetfulProvider: PTYProvider {
 
     @Test func trimsEndedScrollbackThenEvictsByBytes() async throws {
         // Trimmed to 4 bytes each, three hold 12 > 8, so only the oldest goes; untrimmed (8 bytes
-        // plus the echoed newline each) none would fit.
+        // each) only the newest would fit.
         let (provider, ids) = try await runThree(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 100, maxTotalBytes: 8))
         #expect(await provider.terminals().map(\.id) == Array(ids.dropFirst()))
     }
