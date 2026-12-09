@@ -27,6 +27,13 @@ public struct CLIContext: Sendable {
     public var variant: BelfryVariant
     /// The socket used when neither `--socket` nor `BELFRY_SOCKET` names one.
     public var defaultSocket: String
+    /// Whether a person is at the keyboard: stdin and stdout are a terminal. `pair` and device
+    /// changes need it.
+    public var isInteractive: @Sendable () -> Bool
+    /// Writes to stdout at once, for `pair`'s running conversation.
+    public var write: @Sendable (String) -> Void
+    /// One line typed on stdin, nil at its end.
+    public var readLine: @Sendable () async -> String?
 
     public init(environment: [String: String], variant: BelfryVariant = .prod, defaultSocket: String? = nil,
                 readStandardInput: @escaping @Sendable () -> Data = { Data() },
@@ -36,7 +43,10 @@ public struct CLIContext: Sendable {
                 connect: @escaping @Sendable (String, String) -> any LocalTierClient = {
                     UnixSocketLocalTierClient(socketPath: $0, client: $1)
                 },
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                isInteractive: @escaping @Sendable () -> Bool = { false },
+                write: @escaping @Sendable (String) -> Void = { _ in },
+                readLine: @escaping @Sendable () async -> String? = { nil }) {
         self.environment = environment
         self.readStandardInput = readStandardInput
         self.readFile = readFile
@@ -46,13 +56,21 @@ public struct CLIContext: Sendable {
         self.now = now
         self.variant = variant
         self.defaultSocket = defaultSocket ?? variant.socketPath
+        self.isInteractive = isInteractive
+        self.write = write
+        self.readLine = readLine
     }
 
     public var cliName: String { variant.cliExecutableName }
 
     public static func live(variant: BelfryVariant = .prod) -> CLIContext {
         CLIContext(environment: ProcessInfo.processInfo.environment, variant: variant,
-                   readStandardInput: { FileHandle.standardInput.readDataToEndOfFile() })
+                   readStandardInput: { FileHandle.standardInput.readDataToEndOfFile() },
+                   isInteractive: { isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1 },
+                   write: { text in
+                       FileHandle.standardOutput.write(Data(text.utf8))
+                   },
+                   readLine: { await Task.detached { Swift.readLine(strippingNewline: true) }.value })
     }
 
     @Sendable public static func writePrivateFile(_ path: String, _ data: Data) throws {
@@ -131,7 +149,12 @@ public enum BelfryCLI {
         }
         if name == "--help" || name == "-h" { return Data(capabilities.utf8) }
         guard let verb = Verbs.named(name) else { throw UsageError("unknown verb \(name); run `\(cli) capabilities`") }
-        let parsed = try ArgumentParser.parse(Array(arguments.dropFirst()), flags: verb.flags + Verbs.globalFlags)
+        var rest = Array(arguments.dropFirst())
+        // `devices permissions <pin> -mcp`: a permission to take away, not a flag.
+        let edits = verb.name == "devices" ? rest.filter(Command.isPermissionEdit) : []
+        rest.removeAll(where: { verb.name == "devices" && Command.isPermissionEdit($0) })
+        var parsed = try ArgumentParser.parse(rest, flags: verb.flags + Verbs.globalFlags)
+        parsed.positionals += edits
         if parsed.has("help") { return Data(Verbs.help(for: verb, cli: cli).utf8) }
         let json = parsed.has("json")
 
@@ -151,7 +174,14 @@ public enum BelfryCLI {
 
         let explicit = parsed.value("socket") ?? context.environment[socketEnvironment]
         let socket = explicit.flatMap { $0.isEmpty ? nil : $0 } ?? context.defaultSocket
-        let clientName = context.environment[clientEnvironment] ?? defaultClient
+        var clientName = context.environment[clientEnvironment] ?? defaultClient
+        if Command.needsPerson(verb.name, parsed) {
+            guard context.isInteractive() else {
+                throw CLIFailure(code: .failed,
+                                 message: "`\(cli) \(verb.name)` needs a person: run it in a terminal on this Mac (stdin and stdout a terminal)")
+            }
+            clientName = BelfryLocalAdmin.client
+        }
         guard TerminalCreator.isValidLocalClient(clientName) else {
             throw UsageError("BELFRY_CLIENT must be 1 to 64 bytes of [a-z0-9._-]")
         }

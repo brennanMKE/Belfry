@@ -114,6 +114,17 @@ public enum Verbs {
         VerbSpec(name: "diagnostics", summary: "what this server serves: version, ports, key, terminals, limits, devices",
                  usage: "belfry diagnostics [--json]", flags: [],
                  examples: ["belfry diagnostics", "belfry diagnostics --json"], changes: false, needsServer: true),
+        VerbSpec(name: "pair", summary: "let a device pair: open the window, compare its code, confirm (a person, in a terminal)",
+                 usage: "belfry pair [--for seconds] | belfry pair open [--for seconds] | belfry pair list | belfry pair confirm|reject <id> | belfry pair close",
+                 flags: [FlagSpec("for", value: "seconds", "how long the window stays open (default 120, 10 to 600)")],
+                 examples: ["belfry pair", "belfry pair list --json", "belfry pair confirm 3F2A1C0E"],
+                 changes: true, needsServer: true),
+        VerbSpec(name: "devices", summary: "paired devices; change permissions (+name/-name) or unpair (a person, in a terminal)",
+                 usage: "belfry devices [list] | belfry devices permissions <pin> [+perm|-perm]... | belfry devices unpair <pin>",
+                 flags: [],
+                 examples: ["belfry devices", "belfry devices permissions 30d36a80 +observeLocal -mcp",
+                            "belfry devices unpair 30d36a80"],
+                 changes: true, needsServer: true),
         VerbSpec(name: "close", summary: "end a process", usage: "belfry close [id]", flags: [],
                  examples: ["belfry close t3"], changes: true, needsServer: true),
         VerbSpec(name: "forget", summary: "remove an exited process's record", usage: "belfry forget [id]", flags: [],
@@ -151,8 +162,12 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, !["list", "create", "diagnostics"].contains(verb.name) {
+        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
+        }
+        if verb.name == "pair" || verb.name == "devices" {
+            lines.append("Pairing and device changes need stdin and stdout to be a terminal; the server refuses them from")
+            lines.append("agent processes. <pin> is the start of a device's key pin (at least 4 hex digits), from `devices`.")
         }
         if verb.name == "status" {
             lines.append("With no id, no $BELFRY_TERMINAL_ID and no --set/--clear it reports the server, as diagnostics.")

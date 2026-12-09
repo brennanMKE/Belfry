@@ -21,12 +21,31 @@ public protocol LocalTierClient: Sendable {
     func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream
     /// `GET /v1/local/status`: what the host serves (issue 0029).
     func serverStatus() async throws -> BelfryStatusReport
+    /// The pairing window (`BelfryLocalAdmin`, issue 0024). With `known`, waits until the window
+    /// closes or its waiting requests aren't `known` (or the server's wait limit passes).
+    func pairingState(waitingUnlessChangedFrom known: [String]?) async throws -> LocalPairingState
+    func openPairing(seconds: Int?) async throws -> LocalPairingState
+    func closePairing() async throws
+    func confirmPairing(_ id: String) async throws -> LocalPairingConfirmResponse
+    func rejectPairing(_ id: String) async throws
+    func devices() async throws -> [LocalDevice]
+    func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice
+    func unpairDevice(_ keyHash: String) async throws
 }
 
+/// Clients that predate a route answer it as unsupported.
 extension LocalTierClient {
-    public func serverStatus() async throws -> BelfryStatusReport {
-        throw LocalTierError.failed("this client can't read the server's status")
-    }
+    public func serverStatus() async throws -> BelfryStatusReport { throw Self.unsupported }
+    public func pairingState(waitingUnlessChangedFrom known: [String]?) async throws -> LocalPairingState { throw Self.unsupported }
+    public func openPairing(seconds: Int?) async throws -> LocalPairingState { throw Self.unsupported }
+    public func closePairing() async throws { throw Self.unsupported }
+    public func confirmPairing(_ id: String) async throws -> LocalPairingConfirmResponse { throw Self.unsupported }
+    public func rejectPairing(_ id: String) async throws { throw Self.unsupported }
+    public func devices() async throws -> [LocalDevice] { throw Self.unsupported }
+    public func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice { throw Self.unsupported }
+    public func unpairDevice(_ keyHash: String) async throws { throw Self.unsupported }
+
+    private static var unsupported: LocalTierError { .failed("this client can't do that") }
 }
 
 public protocol LocalTierStream: Sendable {

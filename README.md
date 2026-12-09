@@ -28,8 +28,8 @@ trusted.
 
 Early prototype. Server and client run end to end over mutual TLS with self-signed, key-pinned
 identities. `belfry-host` serves real shells to a browser on the tailnet (milestone M0) and its local tier
-to the `belfry` CLI over a Unix socket (M3). Pairing
-and discovery are not built yet; work is tracked in [`issues/`](issues/Issues.md). The contract Batty relies on is in [`docs/batty-integration.md`](docs/batty-integration.md). See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
+to the `belfry` CLI over a Unix socket (M3), and the paired-device API Batty connects to, with
+Bonjour discovery and `belfry pair`. Work is tracked in [`issues/`](issues/Issues.md). The contract Batty relies on is in [`docs/batty-integration.md`](docs/batty-integration.md). See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
 
 ## Requirements
 
@@ -90,22 +90,28 @@ Bonjour network goes over Tailscale to the mini's MagicDNS name, port 7622 (Tail
 isn't involved; the port is reached directly). macOS may ask once whether belfry-host may accept
 incoming connections.
 
-To pair a Mac running Batty, until `belfry pair` exists (issue 0024), run belfry-host in a
-terminal on the server Mac with `--pair`, once `scripts/install-agent.sh` has installed this
-version. Stop the launchd agent first (both would want the same ports; stopping it ends its shells):
+To pair a Mac running Batty, run `belfry pair` in a terminal on the server Mac (Terminal, Batty,
+Screen Sharing, or a Belfry browser shell on it):
 
 ```bash
-launchctl bootout gui/$(id -u)/co.sstools.belfry-host
-~/Library/Application\ Support/Belfry/bin/belfry-host --pair
+belfry pair                  # opens a two-minute window (--for 600 for longer)
 ```
 
-It opens a two-minute pairing window. In Batty, add the server (`https://<mini>.<tailnet>.ts.net:7622`,
-or pick it from the Bonjour list) and start pairing: belfry-host prints the device name and a code
-and asks `[y/N]`; answer `y` when Batty shows the same code, and confirm in Batty too. Then stop it
-with Ctrl-C and start the agent again
-(`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/co.sstools.belfry-host.plist`); the
-pairing is kept. Each
-variant (prod, beta) has its own ports, key and paired devices: see `docs/batty-integration.md`.
+In Batty, add the server (`https://<mini>.<tailnet>.ts.net:7622`, or pick it from the Bonjour
+list) and start pairing. `belfry pair` prints the device's name, key-pin prefix and code and asks
+`[y/N]`; answer `y` when Batty shows the same code, and confirm in Batty too. It ends once the
+device has paired. Then:
+
+```bash
+belfry devices                                   # paired devices and their permissions
+belfry devices permissions 30d36a80 +observeLocal  # by the start of the pin
+belfry devices unpair 30d36a80
+```
+
+Pairing and device changes need a person at a terminal: the CLI refuses when stdin or stdout isn't
+one, and belfry-host refuses them from processes running inside agent terminals. `belfry-host
+--pair` still opens a window at startup and asks on its own stdin. Each variant (prod, beta) has
+its own ports, key and paired devices: see `docs/batty-integration.md`.
 
 ## Belfry Beta beside prod
 
@@ -126,8 +132,8 @@ the installed prod agent without touching its data:
 ```bash
 swift build -c release --product belfry-host-beta
 swift build -c release --product belfry-beta
-.build/release/belfry-host-beta --local-only --pair    # in the foreground; Ctrl-C stops it
-.build/release/belfry-beta list                         # its own socket by default
+.build/release/belfry-host-beta --local-only          # in the foreground; Ctrl-C stops it
+.build/release/belfry-beta pair                         # in another terminal; its own socket by default
 ```
 
 `belfry-beta status` (or `diagnostics`) reports what the running host serves: version, pid,

@@ -42,17 +42,23 @@ public struct BelfryLocalServer: Sendable {
 
     public let configuration: Configuration
     public let tier: LocalTier
+    /// The paired-device API whose pairing window and devices the admin routes
+    /// (`BelfryLocalAdmin`) manage; nil answers them 409.
+    public let api: BelfryServer?
     /// The only uid let in: the server's own. Settable only from tests.
     let allowedUID: uid_t
 
     /// `limiter` defaults to a new one for `configuration.limits`.
-    public init(configuration: Configuration, provider: any PTYProvider, limiter: TerminalLimiter? = nil) {
-        self.init(configuration: configuration, provider: provider, allowedUID: getuid(), limiter: limiter)
+    public init(configuration: Configuration, provider: any PTYProvider, limiter: TerminalLimiter? = nil,
+                api: BelfryServer? = nil) {
+        self.init(configuration: configuration, provider: provider, allowedUID: getuid(), limiter: limiter, api: api)
     }
 
-    init(configuration: Configuration, provider: any PTYProvider, allowedUID: uid_t, limiter: TerminalLimiter? = nil) {
+    init(configuration: Configuration, provider: any PTYProvider, allowedUID: uid_t, limiter: TerminalLimiter? = nil,
+         api: BelfryServer? = nil) {
         self.configuration = configuration
         self.tier = LocalTier(provider: provider, limiter: limiter ?? TerminalLimiter(limits: configuration.limits))
+        self.api = api
         self.allowedUID = allowedUID
     }
 
@@ -129,7 +135,86 @@ public struct BelfryLocalServer: Sendable {
         let tier = self.tier
         let info = configuration.info
         let status = configuration.status
+        let api = self.api
+        let provider = tier.provider
+        @Sendable func admin(_ request: HTTPRequest, _ context: RouteContext) async throws -> PairingCoordinator {
+            try await LocalAdmin.check(client: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) },
+                                       secret: Self.secret(request), peerPID: context.connection.peerCredentials?.pid,
+                                       provider: provider)
+            return try LocalAdmin.pairing(api)
+        }
         return try Router {
+            GET(BelfryLocalAdmin.pairing) { request, context in
+                try await Self.respond {
+                    let pairing = try await admin(request, context)
+                    let query = BelfryServer.queryItems(request.string(of: request.query))
+                    guard query["wait"] == "1" else { return try BelfryServer.json(await LocalAdmin.state(pairing)) }
+                    let known = Set((query["known"] ?? "").split(separator: ",").map(String.init))
+                    return try BelfryServer.json(await LocalAdmin.wait(pairing, known: known))
+                }
+            }
+            POST(BelfryLocalAdmin.pairingOpen) { request, context in
+                try await Self.respond {
+                    let pairing = try await admin(request, context)
+                    let body: LocalPairingOpenRequest = try await Self.body(request)
+                    if let seconds = body.seconds, !BelfryLocalAdmin.windowSeconds.contains(seconds) {
+                        throw PTYProviderError.invalidRequest("a pairing window is \(BelfryLocalAdmin.windowSeconds.lowerBound) to \(BelfryLocalAdmin.windowSeconds.upperBound) seconds")
+                    }
+                    await pairing.open(for: body.seconds.map { .seconds($0) })
+                    return try BelfryServer.json(await LocalAdmin.state(pairing))
+                }
+            }
+            POST(BelfryLocalAdmin.pairingClose) { request, context in
+                try await Self.respond {
+                    try await admin(request, context).close()
+                    return HTTPResponse(status: .noContent)
+                }
+            }
+            POST("\(BelfryLocalAdmin.pairing)/:id/confirm") { request, context in
+                try await Self.respond {
+                    let pairing = try await admin(request, context)
+                    let id = try Self.id(context)
+                    do {
+                        let device = try await pairing.confirm(id)
+                        return try BelfryServer.json(LocalPairingConfirmResponse(paired: device.map(LocalAdmin.device)))
+                    } catch let error as PairingError {
+                        return try BelfryServer.pairingFailure(error)
+                    }
+                }
+            }
+            POST("\(BelfryLocalAdmin.pairing)/:id/reject") { request, context in
+                try await Self.respond {
+                    let pairing = try await admin(request, context)
+                    let id = try Self.id(context)
+                    guard await pairing.requests.contains(where: { $0.id == id }) else {
+                        return try BelfryServer.pairingFailure(PairingError.unknownPairing)
+                    }
+                    await pairing.reject(id)
+                    return HTTPResponse(status: .noContent)
+                }
+            }
+            GET(BelfryLocalAdmin.devices) { _, _ in
+                try BelfryServer.json(LocalAdmin.devices(api))
+            }
+            PUT("\(BelfryLocalAdmin.devices)/:hash/permissions") { request, context in
+                try await Self.respond {
+                    _ = try await admin(request, context)
+                    let hash = context.params["hash"] ?? ""
+                    let body: LocalDevicePermissionsRequest = try await Self.body(request)
+                    guard let device = try LocalAdmin.setPermissions(api, keyHash: hash, body.permissions) else {
+                        return try LocalAdmin.noDevice(hash)
+                    }
+                    return try BelfryServer.json(device)
+                }
+            }
+            DELETE("\(BelfryLocalAdmin.devices)/:hash") { request, context in
+                try await Self.respond {
+                    _ = try await admin(request, context)
+                    let hash = context.params["hash"] ?? ""
+                    guard try LocalAdmin.unpair(api, keyHash: hash) else { return try LocalAdmin.noDevice(hash) }
+                    return HTTPResponse(status: .noContent)
+                }
+            }
             GET(BelfryPaths.info) { _, _ in try BelfryServer.json(info) }
             GET(BelfryLocalPaths.serverStatus) { _, _ in
                 guard let status else {

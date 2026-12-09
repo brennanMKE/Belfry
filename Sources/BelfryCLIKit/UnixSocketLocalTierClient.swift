@@ -93,6 +93,40 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try Self.decode(try await send(.get, BelfryLocalPaths.serverStatus))
     }
 
+    public func pairingState(waitingUnlessChangedFrom known: [String]?) async throws -> LocalPairingState {
+        let query = known.map { "?wait=1&known=" + $0.map(Self.escape).joined(separator: ",") } ?? ""
+        return try Self.decode(try await send(.get, BelfryLocalAdmin.pairing + query))
+    }
+
+    public func openPairing(seconds: Int?) async throws -> LocalPairingState {
+        try Self.decode(try await send(.post, BelfryLocalAdmin.pairingOpen, body: LocalPairingOpenRequest(seconds: seconds)))
+    }
+
+    public func closePairing() async throws {
+        _ = try await send(.post, BelfryLocalAdmin.pairingClose)
+    }
+
+    public func confirmPairing(_ id: String) async throws -> LocalPairingConfirmResponse {
+        try Self.decode(try await send(.post, BelfryLocalAdmin.confirm(Self.escape(id))))
+    }
+
+    public func rejectPairing(_ id: String) async throws {
+        _ = try await send(.post, BelfryLocalAdmin.reject(Self.escape(id)))
+    }
+
+    public func devices() async throws -> [LocalDevice] {
+        try Self.decode(try await send(.get, BelfryLocalAdmin.devices))
+    }
+
+    public func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice {
+        try Self.decode(try await send(.put, BelfryLocalAdmin.permissions(Self.escape(keyHash)),
+                                       body: LocalDevicePermissionsRequest(permissions: permissions)))
+    }
+
+    public func unpairDevice(_ keyHash: String) async throws {
+        _ = try await send(.delete, BelfryLocalAdmin.device(Self.escape(keyHash)))
+    }
+
     public func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
         try checkFolder()
         let path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(role.rawValue)"

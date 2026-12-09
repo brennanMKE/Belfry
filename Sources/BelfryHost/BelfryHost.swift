@@ -103,7 +103,7 @@ public final class BelfryHost: Sendable {
     public let local: BelfryLocalServer
     /// Nil when the API is off.
     public let api: BelfryServer?
-    /// The API's pairing window, for whatever confirms codes on this Mac (`belfry pair`, 0024).
+    /// The API's pairing window; `belfry pair` reaches it through the local tier's admin routes.
     public var pairing: PairingCoordinator? { api?.pairing }
     public let identity: DeviceIdentity?
     /// How the device key is actually protected; nil when the API is off.
@@ -179,7 +179,7 @@ public final class BelfryHost: Sendable {
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
                                                   keyHash: identity?.pin.hex ?? ""),
                                  limits: configuration.limits, status: { await report.report() }),
-            provider: provider, limiter: limiter)
+            provider: provider, limiter: limiter, api: api)
     }
 
     /// What `GET /v1/local/status` answers.

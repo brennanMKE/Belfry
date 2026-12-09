@@ -48,6 +48,11 @@ actor EchoProvider: LocalPTYProvider {
         if [1, 2, 9, 15].contains(signal) { try await terminate(id, by: client) }
     }
 
+    /// Gives a terminal a process id, as a real provider would.
+    func setPID(_ id: String, _ pid: Int32) {
+        terminals[id]?.info.pid = pid
+    }
+
     func terminals() async -> [TerminalInfo] {
         terminals.values.map(\.info).sorted { $0.id < $1.id }
     }

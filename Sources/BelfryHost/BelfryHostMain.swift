@@ -207,7 +207,7 @@ public enum BelfryHostMain {
                 case .advertiseFailed(let reason):
                     print("  bonjour    not advertised: \(reason)")
                 case .pairing(let event):
-                    printPairing(event, prompt: prompt)
+                    printPairing(event, prompt: prompt, variant: variant)
                 }
             }, until: {
                 var iterator = stopSignals.makeAsyncIterator()
@@ -250,7 +250,7 @@ public enum BelfryHostMain {
         print(lines.joined(separator: "\n"))
     }
 
-    static func printPairing(_ event: PairingCoordinator.Event, prompt: PairingPrompt?) {
+    static func printPairing(_ event: PairingCoordinator.Event, prompt: PairingPrompt?, variant: BelfryVariant) {
         switch event {
         case .opened(let expiresAt):
             print("pairing: window open until \(expiresAt.formatted(date: .omitted, time: .standard))")
@@ -259,7 +259,7 @@ public enum BelfryHostMain {
             if let prompt {
                 prompt.offer(request)
             } else {
-                print("pairing: confirm it on this Mac with `belfry pair` (issue 0024), or run with --pair in a terminal")
+                print("pairing: confirm it with `\(variant.cliExecutableName) pair` in a terminal on this Mac")
             }
         case .clientConfirmed:
             print("pairing: the other device confirmed the code")
@@ -278,8 +278,8 @@ public enum BelfryHostMain {
     }
 }
 
-/// Confirms pairing codes typed on this host's terminal: until `belfry pair` (0024) exists, the
-/// way to pair with a host run in the foreground with `--pair`.
+/// Confirms pairing codes typed on this host's terminal, for a host run in the foreground with
+/// `--pair` (`belfry pair` does the same from any terminal on this Mac).
 final class PairingPrompt: Sendable {
     private let latest = Mutex<PairingCoordinator.Request?>(nil)
 

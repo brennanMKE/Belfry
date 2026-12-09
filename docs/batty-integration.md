@@ -618,13 +618,39 @@ a Batty client connects to a Mac mini with the same `BelfryClient` / `BelfryPair
   | Socket | `<data>/run/belfry.sock` | same, in its own data folder |
   | TXT `variant`, log subsystem | `prod`, `co.sstools.Belfry` | `beta`, `co.sstools.Belfry.beta` |
 
-- Pairing: the host's user opens the window and confirms the code on the server Mac. Until
-  `belfry pair` (0024) can do that through the local socket, run belfry-host in a terminal with
-  `--pair`: it opens a 2-minute window at startup, prints each request's device name and code,
-  and asks `[y/N]` on stdin. Run without a terminal (the launchd agent), requests are only logged.
-  The client side is unchanged: `BelfryPairing.start(baseURL: https://<mini>:7622, identity:,
-  deviceName:)`, show `code`, `confirm()`, keep `serverPin`, then `BelfryClient(baseURL:serverPin:
-  identity:)`.
+- Pairing: the host's user opens the window and confirms the code on the server Mac, with
+  `belfry pair` (`belfry-beta pair`) in any terminal on that Mac, a Belfry browser shell included
+  (issue 0024; see "Pairing and devices from the local tier"). `belfry-host --pair` still opens a
+  window at startup and asks `[y/N]` on its own stdin when run in a terminal. The client side is
+  unchanged: `BelfryPairing.start(baseURL: https://<mini>:7622, identity:, deviceName:)`, show
+  `code`, `confirm()`, keep `serverPin`, then `BelfryClient(baseURL:serverPin:identity:)`.
+
+### Pairing and devices from the local tier (issue 0024)
+
+`BelfryLocalServer(configuration:provider:limiter:api:)` serves these routes over the `api`
+server's `PairingCoordinator` and device store (`BelfryLocalAdmin`, BelfryProtocol):
+
+| Route | Body → answer |
+|---|---|
+| `GET /v1/local/pairing[?wait=1&known=id,...]` | → `LocalPairingState` (open, expiresAt, requests with device name, key hash and code). With `wait`, answers once the window closes or its waiting requests differ from `known`, or after 30 s |
+| `POST /v1/local/pairing/open` | `LocalPairingOpenRequest` (seconds, 10-600; default 120) → `LocalPairingState` |
+| `POST /v1/local/pairing/close` | → 204 |
+| `POST /v1/local/pairing/{id}/confirm` | → `LocalPairingConfirmResponse` (`paired` once the other side confirmed too) |
+| `POST /v1/local/pairing/{id}/reject` | → 204; 404 for an unknown request |
+| `GET /v1/local/devices` | → `[LocalDevice]` (name, key hash, paired/last-connected dates, permission names). Not an admin route |
+| `PUT /v1/local/devices/{keyHash}/permissions` | `LocalDevicePermissionsRequest` (the whole set) → `LocalDevice`; drops the device's streams when a permission is removed |
+| `DELETE /v1/local/devices/{keyHash}` | → 204: unpaired, streams dropped |
+
+**Who may call** (all but `GET devices`; refused with 409 and logged): the request must carry
+`Belfry-Client: belfry-admin` and no `Belfry-Secret`, and the socket peer's process (kernel pid)
+must not be, or descend from, the process of a running terminal of this server whose purpose is
+`agent`. The CLI sends `belfry-admin` only when its stdin and stdout are a terminal, and ignores
+`BELFRY_CLIENT` for these verbs. So an agent started through the local tier (`belfry create`,
+kolo) can't open a window, read codes or confirm its own pairing; a person in an interactive
+shell, a Belfry browser shell included, can. Limits, stated plainly: a same-user process can leave
+its parent chain (re-parent to launchd) or fake a terminal, and an agent the person starts by hand
+in an interactive shell is indistinguishable from the person. The real check is the code: the
+other device's user must confirm it too, so a server-side approval alone pairs nothing.
 
 ### Logging and status (issue 0029)
 
@@ -791,6 +817,16 @@ revision of https://github.com/brennanMKE/Belfry.
   `BelfryHost.startedAt`. Library log lines that were `info` are now `notice`. Wire: the new local
   route only. **Batty changes:** none required; call `BelfryLogging.configure(subsystem:)` at launch
   to log Belfry under Batty's own subsystem.
+- 2026-12-09: pairing and devices from the local tier (issue 0024), see "Pairing and devices from
+  the local tier": `BelfryLocalAdmin`, `LocalPairingState`, `LocalPairingRequest`,
+  `LocalPairingOpenRequest`, `LocalPairingConfirmResponse`, `LocalDevice`,
+  `LocalDevicePermissionsRequest` (BelfryProtocol); `BelfryLocalServer(...api:)` and
+  `BelfryLocalServer.api`, `PairingCoordinator.open(for:)` (default unchanged) (BelfryServer);
+  `LocalTierClient` gains `pairingState`, `openPairing`, `closePairing`, `confirmPairing`,
+  `rejectPairing`, `devices`, `setDevicePermissions`, `unpairDevice` (default implementations
+  throw); `CLIContext.isInteractive`, `write`, `readLine`; CLI verbs `pair` and `devices`. TLS wire
+  unchanged. **Batty changes:** none. BattyHost's own local server may pass its gateway's
+  `BelfryServer` as `api:` to get the same routes.
 
 ## Later: multiplexed connection
 

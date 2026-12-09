@@ -1,0 +1,107 @@
+// LocalAdmin.swift
+
+import Foundation
+
+/// The local tier's pairing and device routes (issue 0024), for `belfry pair` and `belfry
+/// devices`. The server's user confirms pairings here, so every route but `GET devices` is an
+/// admin route: refused (409) unless the request names `BelfryLocalAdmin.client` in
+/// `Belfry-Client`, carries no `Belfry-Secret`, and comes from a process that doesn't descend
+/// from a running `agent` terminal of this server (checked by the socket peer's pid).
+public enum BelfryLocalAdmin {
+    /// The `Belfry-Client` of admin requests. The CLI sends it only when stdin and stdout are a
+    /// terminal; the server never accepts it from an agent's process tree.
+    public static let client = "belfry-admin"
+    /// The longest a `wait` read of the pairing state is held before it answers anyway.
+    public static let maxWaitSeconds = 30
+    public static let windowSeconds = 10...600
+
+    /// GET `LocalPairingState`. `?wait=1&known=id,id` holds the answer until the window closes or
+    /// its waiting requests are no longer `known` (at most `maxWaitSeconds`).
+    public static let pairing = "/v1/local/pairing"
+    /// POST `LocalPairingOpenRequest` → `LocalPairingState`: opens (or restarts) the window.
+    public static let pairingOpen = "/v1/local/pairing/open"
+    /// POST → 204.
+    public static let pairingClose = "/v1/local/pairing/close"
+    /// GET → `[LocalDevice]`. Not an admin route.
+    public static let devices = "/v1/local/devices"
+
+    /// POST → `LocalPairingConfirmResponse`.
+    public static func confirm(_ id: String) -> String { "\(pairing)/\(id)/confirm" }
+    /// POST → 204.
+    public static func reject(_ id: String) -> String { "\(pairing)/\(id)/reject" }
+    /// PUT `LocalDevicePermissionsRequest` → `LocalDevice`; DELETE on `device(_:)` unpairs (204).
+    public static func permissions(_ keyHash: String) -> String { "\(device(keyHash))/permissions" }
+    public static func device(_ keyHash: String) -> String { "\(devices)/\(keyHash)" }
+}
+
+public struct LocalPairingOpenRequest: Codable, Sendable, Equatable {
+    /// Nil is the server's default (120 s); else within `BelfryLocalAdmin.windowSeconds`.
+    public var seconds: Int?
+
+    public init(seconds: Int? = nil) {
+        self.seconds = seconds
+    }
+}
+
+/// A pairing whose code both screens show, waiting for the server's user.
+public struct LocalPairingRequest: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var deviceName: String
+    public var keyHash: String
+    /// Shown to the person to compare with the other screen; never logged.
+    public var code: String
+
+    public init(id: String, deviceName: String, keyHash: String, code: String) {
+        self.id = id
+        self.deviceName = deviceName
+        self.keyHash = keyHash
+        self.code = code
+    }
+}
+
+public struct LocalPairingState: Codable, Sendable, Equatable {
+    public var open: Bool
+    public var expiresAt: Date?
+    public var requests: [LocalPairingRequest]
+
+    public init(open: Bool, expiresAt: Date? = nil, requests: [LocalPairingRequest] = []) {
+        self.open = open
+        self.expiresAt = expiresAt
+        self.requests = requests
+    }
+}
+
+public struct LocalDevice: Codable, Sendable, Equatable {
+    public var name: String
+    public var keyHash: String
+    public var pairedAt: Date
+    public var lastConnectedAt: Date?
+    /// `DevicePermissions` wire names.
+    public var permissions: [String]
+
+    public init(name: String, keyHash: String, pairedAt: Date, lastConnectedAt: Date? = nil, permissions: [String]) {
+        self.name = name
+        self.keyHash = keyHash
+        self.pairedAt = pairedAt
+        self.lastConnectedAt = lastConnectedAt
+        self.permissions = permissions
+    }
+}
+
+/// `paired` is set once the other device's user has confirmed too; nil while that is awaited.
+public struct LocalPairingConfirmResponse: Codable, Sendable, Equatable {
+    public var paired: LocalDevice?
+
+    public init(paired: LocalDevice?) {
+        self.paired = paired
+    }
+}
+
+/// The device's whole permission set, by wire name; an unknown name is refused (400).
+public struct LocalDevicePermissionsRequest: Codable, Sendable, Equatable {
+    public var permissions: [String]
+
+    public init(permissions: [String]) {
+        self.permissions = permissions
+    }
+}

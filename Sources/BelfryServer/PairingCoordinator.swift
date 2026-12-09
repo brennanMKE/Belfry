@@ -116,22 +116,23 @@ public actor PairingCoordinator {
 
     // MARK: - The server's user
 
-    /// Opens a pairing window, or restarts the open one with a fresh attempt count.
+    /// Opens a pairing window for `window` (default `limits.window`), or restarts the open one
+    /// with a fresh attempt count.
     @discardableResult
-    public func open() -> Date {
+    public func open(for window: Duration? = nil) -> Date {
+        let window = window ?? limits.window
         endWindow(failing: .cancelled, announce: false)
         generation += 1
-        let deadline = now().addingTimeInterval(limits.window.seconds)
+        let deadline = now().addingTimeInterval(window.seconds)
         expiresAt = deadline
         if schedulesExpiry {
-            let window = limits.window
             let current = generation
             expiryTask = Task { [weak self] in
                 try? await Task.sleep(for: window)
                 await self?.expire(generation: current)
             }
         }
-        Self.logger.notice("\(LogText.pairingOpened(seconds: Int(self.limits.window.seconds)), privacy: .public)")
+        Self.logger.notice("\(LogText.pairingOpened(seconds: Int(window.seconds)), privacy: .public)")
         emit(.opened(expiresAt: deadline))
         return deadline
     }

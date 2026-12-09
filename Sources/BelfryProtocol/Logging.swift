@@ -89,6 +89,14 @@ package enum LogText {
         "\(pairing(id)) failed: \(reason)"
     }
 
+    package static func permissionsChanged(_ device: String, pinHex: String, to names: [String]) -> String {
+        "permissions of \(name(device)) (\(pin(pinHex))) set to \(names.isEmpty ? "none" : names.joined(separator: ","))"
+    }
+
+    package static func unpaired(_ device: String, pinHex: String) -> String {
+        "unpaired \(name(device)) (\(pin(pinHex)))"
+    }
+
     // MARK: Connections
 
     package static func tlsClient(pinHex: String?, admitted: String?) -> String {

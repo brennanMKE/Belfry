@@ -28,6 +28,8 @@ struct Command {
         case "close": try await simple { try await client.terminate($0) }
         case "forget": try await simple { try await client.forget($0) }
         case "diagnostics": try await diagnostics()
+        case "pair": try await pair()
+        case "devices": try await devices()
         default: throw UsageError("unknown verb \(verb)")
         }
     }
@@ -395,6 +397,184 @@ struct Command {
         let id = try terminalID(parsed.positionals.first)
         try await action(id)
         return json ? try BelfryCLI.encode(["id": id]) : ""
+    }
+}
+
+// MARK: - Pairing and devices
+
+extension Command {
+    /// Whether this run changes pairing or devices, which needs a person at a terminal and the
+    /// admin client.
+    static func needsPerson(_ verb: String, _ parsed: ParsedArguments) -> Bool {
+        switch verb {
+        case "pair": true
+        case "devices":
+            switch parsed.positionals.first {
+            case "unpair": true
+            case "permissions": parsed.positionals.count > 2
+            default: false
+            }
+        default: false
+        }
+    }
+
+    static func isPermissionEdit(_ argument: String) -> Bool {
+        guard argument.count > 1, let sign = argument.first, sign == "+" || sign == "-", argument != "-h" else { return false }
+        return argument.dropFirst().allSatisfy { $0.isLetter }
+    }
+
+    func pair() async throws -> String {
+        let positionals = parsed.positionals
+        switch positionals.first {
+        case nil:
+            if json { throw UsageError("pair talks with you; use `pair open`, `pair list --json` and `pair confirm` to script") }
+            try await converse(seconds: try windowSeconds())
+            return ""
+        case "open":
+            try noExtraPositionals(1)
+            let state = try await client.openPairing(seconds: try windowSeconds())
+            return json ? try BelfryCLI.encode(state) : Self.describe(state)
+        case "list":
+            try noExtraPositionals(1)
+            let state = try await client.pairingState(waitingUnlessChangedFrom: nil)
+            return json ? try BelfryCLI.encode(state) : Self.describe(state)
+        case "confirm", "reject":
+            guard positionals.count == 2 else { throw UsageError("pair \(positionals[0]) needs a request id from `pair list`") }
+            let id = positionals[1]
+            if positionals[0] == "reject" {
+                try await client.rejectPairing(id)
+                return json ? try BelfryCLI.encode(["id": id]) : "rejected\n"
+            }
+            let result = try await client.confirmPairing(id)
+            if json { return try BelfryCLI.encode(result) }
+            return result.paired.map { "paired \(Format.oneLine($0.name)) (\($0.keyHash.prefix(16))…)\n" }
+                ?? "confirmed; waiting for the other device to confirm too\n"
+        case "close":
+            try noExtraPositionals(1)
+            try await client.closePairing()
+            return json ? "{}\n" : ""
+        case let other?:
+            throw UsageError("pair takes open, list, confirm, reject or close, not \(other)")
+        }
+    }
+
+    func windowSeconds() throws -> Int? {
+        try parsed.value("for").map { text in
+            guard let seconds = Int(text), BelfryLocalAdmin.windowSeconds.contains(seconds) else {
+                throw UsageError("--for is 10 to 600 seconds")
+            }
+            return seconds
+        }
+    }
+
+    /// `pair` with no subcommand: opens the window, asks about each request as it comes, and
+    /// ends when a device has paired or the window closes.
+    func converse(seconds: Int?) async throws {
+        let write = context.write
+        var state = try await client.openPairing(seconds: seconds)
+        let until = state.expiresAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "?"
+        write("pairing open until \(until): start pairing on the other device; Ctrl-C to stop\n")
+        var asked: Set<String> = []
+        var confirmed: [LocalPairingRequest] = []
+        while state.open {
+            for request in state.requests where !asked.contains(request.id) {
+                asked.insert(request.id)
+                write("\"\(Format.oneLine(request.deviceName))\" (\(request.keyHash.prefix(16))…) shows code \(request.code).\n")
+                write("Does the other device show \(request.code) too? [y/N] ")
+                guard let line = await context.readLine() else {
+                    try? await client.rejectPairing(request.id)
+                    try? await client.closePairing()
+                    write("\nno answer; rejected it and closed the window\n")
+                    return
+                }
+                let answer = line.trimmingCharacters(in: .whitespaces).lowercased()
+                if answer == "y" || answer == "yes" {
+                    let result = try await client.confirmPairing(request.id)
+                    if let device = result.paired {
+                        write("paired \"\(Format.oneLine(device.name))\"\n")
+                        return
+                    }
+                    confirmed.append(request)
+                    write("confirmed; waiting for the other device to confirm too\n")
+                } else {
+                    try await client.rejectPairing(request.id)
+                    write("rejected\n")
+                }
+            }
+            let current = try await client.pairingState(waitingUnlessChangedFrom: nil)
+            state = try await client.pairingState(waitingUnlessChangedFrom: current.requests.map(\.id))
+        }
+        let devices = try await client.devices()
+        if let paired = confirmed.first(where: { request in devices.contains { $0.keyHash == request.keyHash } }) {
+            write("paired \"\(Format.oneLine(paired.deviceName))\"\n")
+        } else {
+            write("pairing window closed\n")
+        }
+    }
+
+    static func describe(_ state: LocalPairingState) -> String {
+        guard state.open else { return "pairing closed\n" }
+        let until = state.expiresAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "?"
+        guard !state.requests.isEmpty else { return "pairing open until \(until), no requests yet\n" }
+        let rows = [["ID", "DEVICE", "PIN", "CODE"]] + state.requests.map {
+            [$0.id, Format.oneLine($0.deviceName), String($0.keyHash.prefix(16)), $0.code]
+        }
+        return "pairing open until \(until)\n" + rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
+    }
+
+    func devices() async throws -> String {
+        let positionals = parsed.positionals
+        switch positionals.first {
+        case nil, "list":
+            try noExtraPositionals(1)
+            let devices = try await client.devices()
+            if json { return try BelfryCLI.encode(devices) }
+            guard !devices.isEmpty else { return "" }
+            let rows = [["PIN", "NAME", "PERMISSIONS", "PAIRED", "LAST SEEN"]] + devices.map(Self.row)
+            return rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
+        case "permissions":
+            guard positionals.count >= 2 else { throw UsageError("devices permissions needs a pin from `devices`") }
+            let device = try await resolve(positionals[1])
+            var names = device.permissions
+            for edit in positionals.dropFirst(2) {
+                guard Self.isPermissionEdit(edit) else { throw UsageError("permissions are +name or -name: \(edit)") }
+                let name = String(edit.dropFirst())
+                if edit.hasPrefix("+") {
+                    if !names.contains(name) { names.append(name) }
+                } else {
+                    names.removeAll { $0 == name }
+                }
+            }
+            let result = positionals.count > 2 ? try await client.setDevicePermissions(device.keyHash, names) : device
+            return json ? try BelfryCLI.encode(result) : (result.permissions.isEmpty ? "none" : result.permissions.joined(separator: " ")) + "\n"
+        case "unpair":
+            guard positionals.count == 2 else { throw UsageError("devices unpair needs a pin from `devices`") }
+            let device = try await resolve(positionals[1])
+            try await client.unpairDevice(device.keyHash)
+            return json ? try BelfryCLI.encode(device) : "unpaired \(Format.oneLine(device.name))\n"
+        case let other?:
+            throw UsageError("devices takes list, permissions or unpair, not \(other)")
+        }
+    }
+
+    /// The one paired device whose key pin starts with `prefix` (4 or more hex digits).
+    func resolve(_ prefix: String) async throws -> LocalDevice {
+        let prefix = prefix.lowercased()
+        guard prefix.count >= 4, prefix.allSatisfy(\.isHexDigit) else {
+            throw UsageError("a pin is 4 or more hex digits from `devices`: \(prefix)")
+        }
+        let matches = try await client.devices().filter { $0.keyHash.hasPrefix(prefix) }
+        switch matches.count {
+        case 1: return matches[0]
+        case 0: throw CLIFailure(code: .notFound, message: "no paired device \(prefix)")
+        default: throw UsageError("\(prefix) matches \(matches.count) devices; give more of the pin")
+        }
+    }
+
+    static func row(_ device: LocalDevice) -> [String] {
+        [String(device.keyHash.prefix(16)), Format.oneLine(device.name),
+         device.permissions.isEmpty ? "none" : device.permissions.joined(separator: ","),
+         device.pairedAt.formatted(.iso8601), device.lastConnectedAt?.formatted(.iso8601) ?? "-"]
     }
 }
 
