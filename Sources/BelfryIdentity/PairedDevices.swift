@@ -1,5 +1,6 @@
 // PairedDevices.swift
 
+import BelfryProtocol
 import Foundation
 import os
 
@@ -132,7 +133,7 @@ public final class FilePairedDeviceStore: PairedDeviceStore, @unchecked Sendable
         devices = changed
     }
 
-    private static let logger = Logger(subsystem: "Belfry", category: "PairedDevices")
+    private static var logger: Logger { BelfryLogging.logger("PairedDevices") }
 
     private func write(_ devices: [KeyPin: PairedDevice]) throws(Error) {
         let list = devices.values.sorted { $0.pairedAt < $1.pairedAt }

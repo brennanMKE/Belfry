@@ -12,6 +12,8 @@ public enum BelfryLocalPaths {
     public static let restoreComplete = "/v1/local/restore-complete"
     /// GET: the calling client's `TerminalUsage` (per `Belfry-Client` name).
     public static let usage = "/v1/local/usage"
+    /// GET: the host's `BelfryStatusReport` (issue 0029); 404 on a server that doesn't keep one.
+    public static let serverStatus = "/v1/local/status"
 
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
     /// POST `LocalSignalRequest`; the control secret on a `creatorOnly` process.

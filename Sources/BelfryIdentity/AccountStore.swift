@@ -1,5 +1,6 @@
 // AccountStore.swift
 
+import BelfryProtocol
 import Foundation
 import os
 
@@ -97,5 +98,5 @@ public final class FileAccountStore: AccountStore, @unchecked Sendable {
         record = changed
     }
 
-    private static let logger = Logger(subsystem: "Belfry", category: "AccountStore")
+    private static var logger: Logger { BelfryLogging.logger("AccountStore") }
 }

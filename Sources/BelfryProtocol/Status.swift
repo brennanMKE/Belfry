@@ -1,0 +1,154 @@
+// Status.swift
+
+import Foundation
+
+/// This build of Belfry's version, reported by `GET /v1/local/status` and `belfry status`.
+public enum BelfryVersion {
+    public static let string = "0.1.0"
+}
+
+/// What a running host serves, for debugging: `GET /v1/local/status` on the local tier. Names,
+/// counts, ports and key-pin prefixes only; never a secret, code, token or terminal I/O.
+public struct BelfryStatusReport: Codable, Sendable, Equatable {
+    public struct Ports: Codable, Sendable, Equatable {
+        /// The browser UI's loopback port; nil when not served.
+        public var web: UInt16?
+        /// The HTTPS port Tailscale Serve is expected on; nil with `--local-only`.
+        public var tailnet: UInt16?
+        /// The paired-device API (mutual TLS); nil when off.
+        public var api: UInt16?
+        public var socket: String
+
+        public init(web: UInt16?, tailnet: UInt16?, api: UInt16?, socket: String) {
+            self.web = web
+            self.tailnet = tailnet
+            self.api = api
+            self.socket = socket
+        }
+    }
+
+    public struct Key: Codable, Sendable, Equatable {
+        public var pinPrefix: String
+        /// `secureEnclave` or `software`.
+        public var protection: String
+
+        public init(pinPrefix: String, protection: String) {
+            self.pinPrefix = pinPrefix
+            self.protection = protection
+        }
+    }
+
+    public struct Terminals: Codable, Sendable, Equatable {
+        public var running: Int
+        public var ended: Int
+        /// Running terminals by `TerminalPurpose` raw value.
+        public var runningByPurpose: [String: Int]
+
+        public init(running: Int, ended: Int, runningByPurpose: [String: Int]) {
+            self.running = running
+            self.ended = ended
+            self.runningByPurpose = runningByPurpose
+        }
+
+        public init(counting terminals: [TerminalInfo]) {
+            let running = terminals.filter { $0.state == .running }
+            self.init(running: running.count, ended: terminals.count - running.count,
+                      runningByPurpose: Dictionary(grouping: running, by: \.purpose.rawValue).mapValues(\.count))
+        }
+    }
+
+    public struct Limits: Codable, Sendable, Equatable {
+        public var server: ServerUsage
+        public var activePerCreator: Int
+        public var agentPerCreator: Int
+        public var createsPerMinute: Int
+        public var serverCreatesPerMinute: Int
+        public var observersPerTerminal: Int
+
+        public init(server: ServerUsage, activePerCreator: Int, agentPerCreator: Int, createsPerMinute: Int,
+                    serverCreatesPerMinute: Int, observersPerTerminal: Int) {
+            self.server = server
+            self.activePerCreator = activePerCreator
+            self.agentPerCreator = agentPerCreator
+            self.createsPerMinute = createsPerMinute
+            self.serverCreatesPerMinute = serverCreatesPerMinute
+            self.observersPerTerminal = observersPerTerminal
+        }
+    }
+
+    public struct Device: Codable, Sendable, Equatable {
+        public var name: String
+        public var pinPrefix: String
+        public var permissions: [String]
+        public var pairedAt: Date
+        public var lastConnectedAt: Date?
+
+        public init(name: String, pinPrefix: String, permissions: [String], pairedAt: Date, lastConnectedAt: Date? = nil) {
+            self.name = name
+            self.pinPrefix = pinPrefix
+            self.permissions = permissions
+            self.pairedAt = pairedAt
+            self.lastConnectedAt = lastConnectedAt
+        }
+    }
+
+    public struct Pairing: Codable, Sendable, Equatable {
+        public var open: Bool
+        public var expiresAt: Date?
+        /// Requests waiting for the server's user.
+        public var waiting: Int
+
+        public init(open: Bool, expiresAt: Date? = nil, waiting: Int = 0) {
+            self.open = open
+            self.expiresAt = expiresAt
+            self.waiting = waiting
+        }
+    }
+
+    public struct Account: Codable, Sendable, Equatable {
+        public var enabled: Bool
+        public var issuer: String?
+        public var ownerBound: Bool
+
+        public init(enabled: Bool, issuer: String? = nil, ownerBound: Bool = false) {
+            self.enabled = enabled
+            self.issuer = issuer
+            self.ownerBound = ownerBound
+        }
+    }
+
+    public var version: String
+    /// A `BelfryVariant` raw value.
+    public var variant: String
+    public var name: String
+    public var pid: Int32
+    public var startedAt: Date
+    public var uptimeSeconds: Int
+    public var ports: Ports
+    /// Nil when the paired-device API is off.
+    public var key: Key?
+    public var terminals: Terminals
+    public var limits: Limits
+    /// Nil when the paired-device API is off.
+    public var devices: [Device]?
+    public var pairing: Pairing?
+    public var account: Account
+
+    public init(version: String = BelfryVersion.string, variant: String, name: String, pid: Int32, startedAt: Date,
+                uptimeSeconds: Int, ports: Ports, key: Key?, terminals: Terminals, limits: Limits, devices: [Device]?,
+                pairing: Pairing?, account: Account) {
+        self.version = version
+        self.variant = variant
+        self.name = name
+        self.pid = pid
+        self.startedAt = startedAt
+        self.uptimeSeconds = uptimeSeconds
+        self.ports = ports
+        self.key = key
+        self.terminals = terminals
+        self.limits = limits
+        self.devices = devices
+        self.pairing = pairing
+        self.account = account
+    }
+}

@@ -89,6 +89,10 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         }
     }
 
+    public func serverStatus() async throws -> BelfryStatusReport {
+        try Self.decode(try await send(.get, BelfryLocalPaths.serverStatus))
+    }
+
     public func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
         try checkFolder()
         let path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(role.rawValue)"

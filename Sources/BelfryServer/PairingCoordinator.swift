@@ -100,7 +100,7 @@ public actor PairingCoordinator {
     private var subscribers: [UUID: AsyncStream<Event>.Continuation] = [:]
     private var expiryTask: Task<Void, Never>?
 
-    private static let logger = Logger(subsystem: "Belfry", category: "Pairing")
+    private static var logger: Logger { BelfryLogging.logger("Pairing") }
 
     /// `now` and `schedulesExpiry` are for tests: with `schedulesExpiry` false nothing closes the
     /// window on time, and the test calls `expireIfNeeded()` after moving `now` past it.
@@ -131,14 +131,17 @@ public actor PairingCoordinator {
                 await self?.expire(generation: current)
             }
         }
-        Self.logger.info("Pairing window opened")
+        Self.logger.notice("\(LogText.pairingOpened(seconds: Int(self.limits.window.seconds)), privacy: .public)")
         emit(.opened(expiresAt: deadline))
         return deadline
     }
 
     public func close() {
-        endWindow(failing: .cancelled, announce: true)
+        endWindow(failing: .cancelled, announce: true, why: "closed on the server")
     }
+
+    /// When the open window closes; nil while closed.
+    public var windowExpiresAt: Date? { isOpen ? expiresAt : nil }
 
     public var isOpen: Bool {
         guard let expiresAt else { return false }
@@ -168,6 +171,7 @@ public actor PairingCoordinator {
         guard var entry = pending[id], entry.code != nil else { throw .unknownPairing }
         entry.serverConfirmed = true
         pending[id] = entry
+        Self.logger.notice("\(LogText.pairingConfirmed(id, by: "server's user"), privacy: .public)")
         return try completeIfConfirmed(id)
     }
 
@@ -178,7 +182,7 @@ public actor PairingCoordinator {
     /// Fails pending pairings and closes the window when its time is up.
     public func expireIfNeeded() {
         guard let expiresAt, now() >= expiresAt else { return }
-        endWindow(failing: .expired, announce: true)
+        endWindow(failing: .expired, announce: true, why: "expired")
     }
 
     /// Pairing events for the host's UI. Each call is a new subscriber.
@@ -214,7 +218,7 @@ public actor PairingCoordinator {
         let serverNonce = PairingCode.makeNonce()
         pending[id] = Pending(deviceName: name, publicKey: request.publicKey, pin: pin,
                               commitment: request.nonceCommitment, serverNonce: serverNonce)
-        Self.logger.info("Pairing \(id, privacy: .public) started by \(name, privacy: .public) (\(pin.hex.prefix(16), privacy: .public))")
+        Self.logger.notice("\(LogText.pairingStarted(id, device: name, pinHex: pin.hex), privacy: .public)")
         return PairingStartResponse(pairingID: id, serverName: serverName, serverKeyHash: serverPin.hex,
                                     serverNonce: serverNonce, expiresAt: expiresAt!)
     }
@@ -239,6 +243,7 @@ public actor PairingCoordinator {
                                       serverNonce: entry.serverNonce, clientNonce: request.nonce)
         entry.code = code
         pending[id] = entry
+        Self.logger.notice("\(LogText.pairingRequest(id, device: entry.deviceName, pinHex: entry.pin.hex), privacy: .public)")
         emit(.request(Request(id: id, deviceName: entry.deviceName, pin: entry.pin, code: code)))
     }
 
@@ -251,6 +256,7 @@ public actor PairingCoordinator {
         guard var entry = pending[id], entry.code != nil else { throw .unknownPairing }
         entry.clientConfirmed = true
         pending[id] = entry
+        Self.logger.notice("\(LogText.pairingConfirmed(id, by: "client's user"), privacy: .public)")
         if let device = try completeIfConfirmed(id) {
             return PairingResult(serverName: serverName, serverKeyHash: serverPin.hex, pairedAt: device.pairedAt)
         }
@@ -290,23 +296,23 @@ public actor PairingCoordinator {
             throw failure
         }
         pending[id] = nil
-        Self.logger.info("Paired \(entry.deviceName, privacy: .public) (\(entry.pin.hex.prefix(16), privacy: .public))")
+        Self.logger.notice("\(LogText.paired(entry.deviceName, pinHex: entry.pin.hex), privacy: .public)")
         let result = PairingResult(serverName: serverName, serverKeyHash: serverPin.hex, pairedAt: pairedAt)
         for waiter in entry.waiters { waiter.resume(returning: .success(result)) }
         emit(.paired(device))
-        endWindow(failing: .cancelled, announce: true)
+        endWindow(failing: .cancelled, announce: true, why: "a device paired")
         return device
     }
 
     private func fail(_ id: String, _ error: PairingError) {
         guard let entry = pending.removeValue(forKey: id) else { return }
         outcomes[id] = error
-        Self.logger.info("Pairing \(id, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+        Self.logger.notice("\(LogText.pairingFailed(id, Self.reason(error)), privacy: .public)")
         for waiter in entry.waiters { waiter.resume(returning: .failure(error)) }
         emit(.failed(id: id, error))
     }
 
-    private func endWindow(failing error: PairingError, announce: Bool) {
+    private func endWindow(failing error: PairingError, announce: Bool, why: String = "reopened") {
         let wasOpen = expiresAt != nil
         for id in Array(pending.keys) { fail(id, error) }
         outcomes = [:]
@@ -315,14 +321,31 @@ public actor PairingCoordinator {
         expiresAt = nil
         attempts = 0
         if wasOpen && announce {
-            Self.logger.info("Pairing window closed")
+            Self.logger.notice("\(LogText.pairingClosed(why), privacy: .public)")
             emit(.closed)
         }
     }
 
     private func expire(generation expected: Int) {
         guard generation == expected, expiresAt != nil else { return }
-        endWindow(failing: .expired, announce: true)
+        endWindow(failing: .expired, announce: true, why: "expired")
+    }
+
+    /// Why a pairing failed, for the log: never the code or a key.
+    static func reason(_ error: PairingError) -> String {
+        switch error {
+        case .notOpen: "pairing is not open"
+        case .tooManyAttempts: "too many attempts"
+        case .unknownPairing: "unknown pairing"
+        case .invalidRequest(let why): "invalid request: \(why)"
+        case .commitmentMismatch: "nonce does not match its commitment"
+        case .badSignature: "bad signature"
+        case .keyMismatch: "client certificate is not the key being paired"
+        case .rejected: "rejected on the server"
+        case .cancelled: "cancelled"
+        case .expired: "the window closed"
+        case .storeFailed: "the server couldn't save the device"
+        }
     }
 
     private func emit(_ event: Event) {

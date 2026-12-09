@@ -80,6 +80,60 @@ enum Format {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    static func uptime(_ seconds: Int) -> String {
+        switch seconds {
+        case ..<60: "\(seconds)s"
+        case ..<3600: "\(seconds / 60)m \(seconds % 60)s"
+        case ..<86400: "\(seconds / 3600)h \(seconds % 3600 / 60)m"
+        default: "\(seconds / 86400)d \(seconds % 86400 / 3600)h"
+        }
+    }
+
+    /// `belfry status` with no terminal: what the host serves, as aligned lines.
+    static func report(_ report: BelfryStatusReport) -> String {
+        let variant = BelfryVariant(rawValue: report.variant)
+        var lines = [
+            "\(variant?.displayName ?? "Belfry") \(report.version) on \(oneLine(report.name)) (variant \(report.variant)), "
+                + "pid \(report.pid), up \(uptime(report.uptimeSeconds))",
+        ]
+        func row(_ label: String, _ value: String) {
+            lines.append("  " + label.padding(toLength: 10, withPad: " ", startingAt: 0) + " " + value)
+        }
+        let ports = report.ports
+        row("web", ports.web.map { "127.0.0.1:\($0)" + (ports.tailnet.map { " (tailnet https \($0))" } ?? " (local only)") } ?? "off")
+        row("api", ports.api.map { "port \($0), mutual TLS on every interface" } ?? "off")
+        row("socket", ports.socket)
+        if let key = report.key {
+            row("key pin", "\(key.pinPrefix)… (\(key.protection == "secureEnclave" ? "Secure Enclave" : key.protection) key)")
+        }
+        let terminals = report.terminals
+        let purposes = terminals.runningByPurpose.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }
+        row("terminals", "\(terminals.running) running" + (purposes.isEmpty ? "" : " (\(purposes.joined(separator: ", ")))")
+            + ", \(terminals.ended) ended")
+        let limits = report.limits
+        row("limits", "\(limits.server.active) of \(limits.server.limit) running server-wide; per creator \(limits.activePerCreator) "
+            + "(\(limits.agentPerCreator) agents), \(limits.createsPerMinute) creates a minute; "
+            + "\(limits.observersPerTerminal) observers a terminal")
+        if let pairing = report.pairing {
+            if pairing.open, let until = pairing.expiresAt {
+                row("pairing", "open until \(until.formatted(date: .omitted, time: .standard)), \(pairing.waiting) waiting")
+            } else {
+                row("pairing", "closed")
+            }
+        }
+        if let devices = report.devices {
+            row("paired", devices.isEmpty ? "no devices" : "\(devices.count) device\(devices.count == 1 ? "" : "s")")
+            for device in devices {
+                lines.append("    \(oneLine(device.name))  \(device.pinPrefix)…  \(device.permissions.joined(separator: ","))")
+            }
+        }
+        let account = report.account
+        row("account", account.enabled
+            ? "bound to \(account.issuer ?? "?"), " + (account.ownerBound ? "owner signed in" : "no owner yet")
+            : "binding off")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     static func seconds(_ duration: Duration) -> String {
         let (seconds, attoseconds) = duration.components
         let milliseconds = attoseconds / 1_000_000_000_000_000

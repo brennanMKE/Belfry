@@ -1,5 +1,6 @@
 // FileDeviceKeyStore.swift
 
+import BelfryProtocol
 import CryptoKit
 import Foundation
 import os
@@ -77,7 +78,7 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         }
     }
 
-    private static let logger = Logger(subsystem: "Belfry", category: "DeviceKey")
+    private static var logger: Logger { BelfryLogging.logger("DeviceKey") }
 
     private static func makeEnclaveKeyFile() throws(DeviceIdentity.Error) -> Data {
         guard SecureEnclave.isAvailable else { throw .secureEnclaveUnavailable }

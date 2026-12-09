@@ -1,6 +1,7 @@
 // WebAuthenticator.swift
 
 import CryptoKit
+import BelfryProtocol
 import Foundation
 import os
 
@@ -72,7 +73,7 @@ public actor WebAuthenticator {
     private var setupCode: String?
     private var setupFailures = 0
     private let clock = ContinuousClock()
-    private let logger = Logger(subsystem: "Belfry", category: "WebAuth")
+    private var logger: Logger { BelfryLogging.logger("WebAuth") }
 
     public init(configuration: Configuration) throws(Failure) {
         self.configuration = configuration

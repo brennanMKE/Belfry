@@ -27,6 +27,7 @@ struct Command {
         case "signal": try await signal()
         case "close": try await simple { try await client.terminate($0) }
         case "forget": try await simple { try await client.forget($0) }
+        case "diagnostics": try await diagnostics()
         default: throw UsageError("unknown verb \(verb)")
         }
     }
@@ -327,8 +328,19 @@ struct Command {
         return json ? try BelfryCLI.encode(attention) : ""
     }
 
+    /// The host's status report (`GET /v1/local/status`).
+    func diagnostics() async throws -> String {
+        try noExtraPositionals(0)
+        let report = try await client.serverStatus()
+        return json ? try BelfryCLI.encode(report) : Format.report(report)
+    }
+
     func status() async throws -> String {
         try noExtraPositionals(1)
+        let ownID = context.environment[BelfryEnvironment.terminalID].flatMap { $0.isEmpty ? nil : $0 }
+        if parsed.positionals.isEmpty, ownID == nil, !parsed.has("set"), !parsed.has("clear"), !parsed.has("schema") {
+            return try await diagnostics()
+        }
         let id = try terminalID(parsed.positionals.first)
         if parsed.has("clear") {
             guard !parsed.has("set"), !parsed.has("schema") else { throw UsageError("--clear takes no --set or --schema") }

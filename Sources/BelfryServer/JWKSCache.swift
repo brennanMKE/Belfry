@@ -1,5 +1,6 @@
 // JWKSCache.swift
 
+import BelfryProtocol
 import Foundation
 import os
 
@@ -78,7 +79,7 @@ public actor JWKSCache {
         }
     }
 
-    private static let logger = Logger(subsystem: "Belfry", category: "JWKS")
+    private static var logger: Logger { BelfryLogging.logger("JWKS") }
 }
 
 /// Fetches an issuer's JWKS over HTTPS: from `jwksURL`, or else the `jwks_uri` of the issuer's

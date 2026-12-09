@@ -178,7 +178,7 @@ public final class AccountBinding: Sendable {
         }
     }
 
-    private static let logger = Logger(subsystem: "Belfry", category: "AccountBinding")
+    private static var logger: Logger { BelfryLogging.logger("AccountBinding") }
 }
 
 extension AccountError {
@@ -265,6 +265,7 @@ struct AccountGate: HTTPMiddleware {
 
     static func refusal(_ error: AccountError) throws -> HTTPResponse {
         let (status, challenge) = error.response
+        BelfryServer.logger.notice("\(LogText.refused(status, "account: " + error.message), privacy: .public)")
         var response = try BelfryServer.json(ErrorBody(error: error.message), status: HTTPStatus(code: status))
         if let challenge { response.headers.append(.wwwAuthenticate, string: challenge.headerValue) }
         return response

@@ -24,7 +24,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "BelfryProtocol"),
-        .target(name: "BelfryIdentity"),
+        .target(name: "BelfryIdentity", dependencies: ["BelfryProtocol"]),
         .target(
             name: "BelfryServer",
             dependencies: [

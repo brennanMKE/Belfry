@@ -126,6 +126,7 @@ public enum BelfryHostMain {
     /// The whole executable: parse flags, start every server for `variant`, print where they
     /// are, run until SIGINT or SIGTERM.
     public static func run(variant: BelfryVariant) async -> Never {
+        BelfryLogging.configure(subsystem: variant.logSubsystem)
         setvbuf(stdout, nil, _IOLBF, 0)
         let options: HostOptions
         do {
@@ -175,7 +176,7 @@ public enum BelfryHostMain {
             advertise: options.advertise, opensPairingAtStart: options.pair)
         let configuration = HostConfiguration(variant: variant, serverName: serverName, data: options.data,
                                               socketPath: options.socketPath, webPort: options.port,
-                                              relyingParty: relyingParty, owner: owner, api: api, shell: shell)
+                                              tailnetPort: options.localOnly ? nil : options.tailnetPort, relyingParty: relyingParty, owner: owner, api: api, shell: shell)
         let host: BelfryHost
         do {
             host = try BelfryHost(configuration: configuration)

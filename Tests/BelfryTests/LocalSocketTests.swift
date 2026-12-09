@@ -36,11 +36,12 @@ final class LocalSocketServer: Sendable {
 
     /// Starts a server and returns once it listens; throws what `run` throws before that.
     static func start(provider: any PTYProvider, allowedUID: uid_t = getuid(), folder: String? = nil,
-                      ownsFolder: Bool = true, limits: TerminalLimits = TerminalLimits()) async throws -> LocalSocketServer {
+                      ownsFolder: Bool = true, limits: TerminalLimits = TerminalLimits(),
+                      status: (@Sendable () async -> BelfryStatusReport)? = nil) async throws -> LocalSocketServer {
         let folder = try folder ?? makeFolder()
         let path = folder + "/b.sock"
         let server = BelfryLocalServer(configuration: .init(socketPath: path, info: ServerInfo(name: "test", serverVersion: "0", keyHash: ""),
-                                                            limits: limits),
+                                                            limits: limits, status: status),
                                        provider: provider, allowedUID: allowedUID)
         let (listening, ready) = AsyncStream<Void>.makeStream()
         let (stopped, stopSink) = AsyncStream<Void>.makeStream()
@@ -77,6 +78,7 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal { try await base.create(request) }
     func terminate(_ id: String) async throws { try await base.terminate(id) }
     func forget(_ id: String) async throws { try await base.forget(id) }
+    func serverStatus() async throws -> BelfryStatusReport { try await base.serverStatus() }
     func signal(_ id: String, _ signal: Int32, secret: String?) async throws { try await base.signal(id, signal, secret: secret) }
     func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {
         try await base.setAttention(id, attention, secret: secret)

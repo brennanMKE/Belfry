@@ -46,6 +46,8 @@ public struct HostConfiguration: Sendable {
     public var data: URL
     public var socketPath: String
     public var webPort: UInt16
+    /// The HTTPS port Tailscale Serve is expected on, for the status report; nil when local only.
+    public var tailnetPort: UInt16?
     public var relyingParty: WebAuthnRelyingParty
     /// The tailnet login allowed into the browser UI; nil lets anyone on this Mac in (local only).
     public var owner: String?
@@ -58,8 +60,9 @@ public struct HostConfiguration: Sendable {
     public var shell: ShellProvider.Configuration
 
     public init(variant: BelfryVariant, serverName: String, data: URL, socketPath: String? = nil, webPort: UInt16,
-                relyingParty: WebAuthnRelyingParty, owner: String?, api: API?, limits: TerminalLimits = TerminalLimits(),
-                shell: ShellProvider.Configuration = .currentUser()) {
+                tailnetPort: UInt16? = nil, relyingParty: WebAuthnRelyingParty, owner: String?, api: API?,
+                limits: TerminalLimits = TerminalLimits(), shell: ShellProvider.Configuration = .currentUser()) {
+        self.tailnetPort = tailnetPort
         self.variant = variant
         self.serverName = serverName
         self.data = data
@@ -107,12 +110,14 @@ public final class BelfryHost: Sendable {
     public let keyProtection: DeviceKeyProtection?
     public let devices: (any PairedDeviceStore)?
     public let statusFile: TerminalStatusFile
+    public let startedAt = Date()
 
     private let logger: Logger
+    private let reporter: StatusReporter
 
     public init(configuration: HostConfiguration) throws {
         self.configuration = configuration
-        let logger = Logger(subsystem: configuration.variant.logSubsystem, category: "Host")
+        let logger = BelfryLogging.logger("Host")
         self.logger = logger
         let data = configuration.data
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true,
@@ -166,12 +171,20 @@ public final class BelfryHost: Sendable {
             devices = nil
         }
 
+        let report = StatusReporter(configuration: configuration, startedAt: startedAt, provider: provider, limiter: limiter,
+                                    api: api, identity: identity, keyProtection: keyProtection)
+        reporter = report
         local = BelfryLocalServer(
             configuration: .init(socketPath: configuration.socketPath,
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
                                                   keyHash: identity?.pin.hex ?? ""),
-                                 limits: configuration.limits),
+                                 limits: configuration.limits, status: { await report.report() }),
             provider: provider, limiter: limiter)
+    }
+
+    /// What `GET /v1/local/status` answers.
+    public func statusReport() async -> BelfryStatusReport {
+        await reporter.report()
     }
 
     /// Runs every server until `shutdown` returns or one of them fails, then stops the rest and
@@ -191,7 +204,15 @@ public final class BelfryHost: Sendable {
             }
         }
         let advertiser = Mutex<BelfryAdvertiser?>(nil)
-        let ready = ReadyCollector(socketPath: configuration.socketPath, expectsAPI: api != nil) { onEvent(.ready($0)) }
+        let reporter = self.reporter
+        let started = LogText.started(variant: configuration.variant.rawValue, version: BelfryVersion.string,
+                                      pinHex: identity?.pin.hex, paired: devices?.all().count)
+        let logger = self.logger
+        let ready = ReadyCollector(socketPath: configuration.socketPath, expectsAPI: api != nil) { ready in
+            reporter.listening.withLock { $0 = ready }
+            logger.notice("\(started, privacy: .public); web \(ready.webAddresses.joined(separator: ", "), privacy: .public), api \(ready.apiPort.map(String.init) ?? "off", privacy: .public), socket \(ready.socketPath, privacy: .public)")
+            onEvent(.ready(ready))
+        }
         defer {
             watcher.cancel()
             pairingEvents?.cancel()
@@ -251,6 +272,61 @@ public final class BelfryHost: Sendable {
             }
             try await group.waitForAll()
         }
+    }
+}
+
+/// Builds the status report from the host's parts (no secrets: names, counts, ports, pin prefixes).
+final class StatusReporter: Sendable {
+    let configuration: HostConfiguration
+    let startedAt: Date
+    let provider: ShellProvider
+    let limiter: TerminalLimiter
+    let api: BelfryServer?
+    let identity: DeviceIdentity?
+    let keyProtection: DeviceKeyProtection?
+    let listening = Mutex<BelfryHost.Ready?>(nil)
+
+    init(configuration: HostConfiguration, startedAt: Date, provider: ShellProvider, limiter: TerminalLimiter, api: BelfryServer?,
+         identity: DeviceIdentity?, keyProtection: DeviceKeyProtection?) {
+        self.configuration = configuration
+        self.startedAt = startedAt
+        self.provider = provider
+        self.limiter = limiter
+        self.api = api
+        self.identity = identity
+        self.keyProtection = keyProtection
+    }
+
+    func report() async -> BelfryStatusReport {
+        let ready = listening.withLock { $0 }
+        let terminals = await provider.terminals()
+        let limits = limiter.limits
+        let prefix = LogText.pinPrefixLength
+        let webPort = ready?.webAddresses.first.flatMap { $0.split(separator: ":").last.flatMap { UInt16($0) } }
+        var pairing: BelfryStatusReport.Pairing?
+        if let coordinator = api?.pairing {
+            pairing = .init(open: await coordinator.isOpen, expiresAt: await coordinator.windowExpiresAt,
+                            waiting: await coordinator.requests.count)
+        }
+        let devices = api?.devices.all().sorted { $0.pairedAt < $1.pairedAt }.map {
+            BelfryStatusReport.Device(name: $0.name, pinPrefix: String($0.pin.hex.prefix(prefix)), permissions: $0.permissions.names,
+                                      pairedAt: $0.pairedAt, lastConnectedAt: $0.lastConnectedAt)
+        }
+        let account = api?.account.map {
+            BelfryStatusReport.Account(enabled: true, issuer: $0.configuration.issuer, ownerBound: $0.owner != nil)
+        } ?? BelfryStatusReport.Account(enabled: false)
+        return BelfryStatusReport(
+            variant: configuration.variant.rawValue, name: configuration.serverName, pid: getpid(), startedAt: startedAt,
+            uptimeSeconds: max(0, Int(Date().timeIntervalSince(startedAt))),
+            ports: .init(web: webPort ?? configuration.webPort, tailnet: configuration.tailnetPort,
+                         api: api == nil ? nil : (ready?.apiPort ?? configuration.api?.port), socket: configuration.socketPath),
+            key: identity.map { .init(pinPrefix: String($0.pin.hex.prefix(prefix)), protection: (keyProtection ?? .software).rawValue) },
+            terminals: .init(counting: terminals),
+            limits: .init(server: ServerUsage(active: terminals.count(where: { $0.state == .running }), limit: limits.activeServer),
+                          activePerCreator: limits.activePerCreator, agentPerCreator: limits.agentPerCreator,
+                          createsPerMinute: limits.createRate.perMinute, serverCreatesPerMinute: limits.serverCreateRate.perMinute,
+                          observersPerTerminal: limits.maxObservers),
+            devices: devices, pairing: pairing, account: account)
     }
 }
 

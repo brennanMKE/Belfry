@@ -26,14 +26,17 @@ public struct BelfryLocalServer: Sendable {
         public var streamKeepalive: WebSocketConfiguration.Keepalive?
         /// Applied per `Belfry-Client` name.
         public var limits: TerminalLimits
+        /// Answers `GET /v1/local/status`; nil answers 404.
+        public var status: (@Sendable () async -> BelfryStatusReport)?
 
         public init(socketPath: String, info: ServerInfo,
                     streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
-                    limits: TerminalLimits = TerminalLimits()) {
+                    limits: TerminalLimits = TerminalLimits(), status: (@Sendable () async -> BelfryStatusReport)? = nil) {
             self.socketPath = socketPath
             self.info = info
             self.streamKeepalive = streamKeepalive
             self.limits = limits
+            self.status = status
         }
     }
 
@@ -55,7 +58,7 @@ public struct BelfryLocalServer: Sendable {
 
     /// Bodies other than a local create.
     static let maxBodyBytes = 64 * 1024
-    private static let logger = Logger(subsystem: "Belfry", category: "LocalServer")
+    private static var logger: Logger { BelfryLogging.logger("LocalServer") }
 
     /// Runs until `shutdown` resolves, then drains and removes the socket. `onListening` gets the
     /// socket's path. Throws `BelfryLocalServerError` when the folder is unsafe or the path holds
@@ -125,8 +128,15 @@ public struct BelfryLocalServer: Sendable {
     func makeRouter() throws -> Router {
         let tier = self.tier
         let info = configuration.info
+        let status = configuration.status
         return try Router {
             GET(BelfryPaths.info) { _, _ in try BelfryServer.json(info) }
+            GET(BelfryLocalPaths.serverStatus) { _, _ in
+                guard let status else {
+                    return try BelfryServer.json(ErrorBody(error: "this server keeps no status"), status: .notFound)
+                }
+                return try BelfryServer.json(await status())
+            }
             GET(BelfryPaths.terminals) { request, _ in
                 guard let filter = BelfryServer.labelFilter(request.string(of: request.query)) else {
                     return try BelfryServer.json(ErrorBody(error: "label filters are key=value"), status: .badRequest)

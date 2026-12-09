@@ -72,6 +72,16 @@ public actor TerminalLimiter {
                        _ create: @Sendable () async throws -> CreatedTerminal) async throws -> CreatedTerminal {
         await acquire()
         defer { release() }
+        do {
+            return try await checkedCreate(purpose, for: client, in: provider, create)
+        } catch let refusal as BelfryLimitRefusal {
+            BelfryServer.logger.notice("\(LogText.limitHit(refusal, client: client.creator), privacy: .public)")
+            throw refusal
+        }
+    }
+
+    private func checkedCreate(_ purpose: TerminalPurpose, for client: ClientIdentity, in provider: any PTYProvider,
+                               _ create: @Sendable () async throws -> CreatedTerminal) async throws -> CreatedTerminal {
         let running = await provider.terminals().filter { $0.state == .running }
         let key = Self.key(client)
         let counts = count(running, for: client, key: key)

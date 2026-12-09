@@ -19,6 +19,14 @@ public protocol LocalTierClient: Sendable {
     func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult
     /// Frames in the order of `/v1/stream`: replay, `replayEnd`, geometry, status if set, live.
     func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream
+    /// `GET /v1/local/status`: what the host serves (issue 0029).
+    func serverStatus() async throws -> BelfryStatusReport
+}
+
+extension LocalTierClient {
+    public func serverStatus() async throws -> BelfryStatusReport {
+        throw LocalTierError.failed("this client can't read the server's status")
+    }
 }
 
 public protocol LocalTierStream: Sendable {

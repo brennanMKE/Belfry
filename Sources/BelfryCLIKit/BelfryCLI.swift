@@ -112,6 +112,7 @@ public enum BelfryCLI {
 
     /// The whole executable for `variant`: runs the arguments, writes the output, exits.
     public static func main(variant: BelfryVariant) async -> Never {
+        BelfryLogging.configure(subsystem: variant.logSubsystem)
         let result = await run(Array(CommandLine.arguments.dropFirst()), context: .live(variant: variant))
         FileHandle.standardOutput.write(result.stdoutData)
         FileHandle.standardError.write(Data(result.stderr.utf8))

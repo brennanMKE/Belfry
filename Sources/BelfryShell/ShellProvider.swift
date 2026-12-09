@@ -90,7 +90,7 @@ public actor ShellProvider: LocalPTYProvider {
     private let configuration: Configuration
     private var sessions: [String: Session] = [:]
     private var exits = 0
-    private let logger = Logger(subsystem: "Belfry", category: "ShellProvider")
+    private var logger: Logger { BelfryLogging.logger("ShellProvider") }
 
     public init(configuration: Configuration = .currentUser()) {
         self.configuration = configuration
@@ -134,6 +134,7 @@ public actor ShellProvider: LocalPTYProvider {
                                 kind: request.kind, controllerPolicy: request.controllerPolicy,
                                 purpose: request.purpose ?? .interactive)
         start(Session(info: info, process: process, secrets: secrets, grid: grid))
+        logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)
     }
 
@@ -209,6 +210,7 @@ public actor ShellProvider: LocalPTYProvider {
                                 creator: client.creator, labels: request.labels, kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .agent)
         start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
+        logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)
     }
 
@@ -279,6 +281,7 @@ public actor ShellProvider: LocalPTYProvider {
         guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state != .running else { throw PTYProviderError.conflict("terminal \(id) is running") }
         sessions[id] = nil
+        logger.notice("\(LogText.terminalForgotten(id, evicted: false), privacy: .public)")
         changed()
     }
 
@@ -380,6 +383,7 @@ public actor ShellProvider: LocalPTYProvider {
             }
             exits += 1
             session.endedOrder = exits
+            logger.notice("\(LogText.terminalExited(id, code: code, seconds: Int(runtime / 1000)), privacy: .public)")
             notify = true
         }
         sessions[id] = session
@@ -392,7 +396,10 @@ public actor ShellProvider: LocalPTYProvider {
         let ended = sessions.values.compactMap { session in session.endedOrder.map { (session.info.id, $0, session.scrollback.count) } }
             .sorted { $0.1 < $1.1 }
             .map { (id: $0.0, bytes: $0.2) }
-        for id in configuration.endedRetention.evictions(ended) { sessions[id] = nil }
+        for id in configuration.endedRetention.evictions(ended) {
+            sessions[id] = nil
+            logger.notice("\(LogText.terminalForgotten(id, evicted: true), privacy: .public)")
+        }
     }
 
     private func changed() {

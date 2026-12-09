@@ -280,7 +280,7 @@ enum Web {
         case .storage: "couldn't save the passkey"
         case nil: "\(error)"
         }
-        Logger(subsystem: "Belfry", category: "WebAuth").notice("auth refused: \(String(describing: error), privacy: .public)")
+        BelfryLogging.logger("WebAuth").notice("auth refused: \(String(describing: error), privacy: .public)")
         return try json(ErrorBody(error: message), status: HTTPStatus(code: 401))
     }
 

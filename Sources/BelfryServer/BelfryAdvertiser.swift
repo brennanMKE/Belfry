@@ -61,7 +61,7 @@ private final class AdvertiserState: @unchecked Sendable {
     private var ref: DNSServiceRef?
     private var retained: Unmanaged<AdvertiserState>?
     private var pending: CheckedContinuation<BelfryAdvertiser.Registration, Error>?
-    private static let logger = Logger(subsystem: "Belfry", category: "Discovery")
+    private static var logger: Logger { BelfryLogging.logger("Discovery") }
 
     init(txt: BelfryServiceTXT, port: UInt16, name: String?, interfaceIndex: UInt32) {
         self.txt = txt

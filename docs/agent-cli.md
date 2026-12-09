@@ -69,7 +69,10 @@ annotate.
 - `BELFRY_CLIENT` names the CLI's local client (default `belfry`): who it creates processes as,
   and who `creatorOnly` checks. kolo sets it to `kolo` so its agent counts as the creator.
 - `status [id]` with no flags prints the current status; `--schema <name> --set <file|->` sets
-  the body; `--clear` removes it.
+  the body; `--clear` removes it. With no id and no `BELFRY_TERMINAL_ID` (a terminal that isn't a Belfry
+  process), `status` reports the server instead, as `diagnostics` does: version, variant, pid,
+  uptime, ports, key-pin prefix, terminal counts, limits, paired devices and account binding
+  (`GET /v1/local/status`, issue 0029; `--json` is `BelfryStatusReport`). No secrets.
 - `wait --match` matches only output that arrives after the wait starts (ANSI stripped), so an
   earlier run's text never satisfies it; `--quiet` counts from the end of the replay. `--timeout`
   defaults to 60 s on `wait` and `send`.

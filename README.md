@@ -130,6 +130,16 @@ swift build -c release --product belfry-beta
 .build/release/belfry-beta list                         # its own socket by default
 ```
 
+`belfry-beta status` (or `diagnostics`) reports what the running host serves: version, pid,
+uptime, ports, key pin, terminals, limits, paired devices. Logs go to the unified log under the
+variant's subsystem; pairing steps, TLS connections, refusals and terminal starts and exits are
+kept (never codes, secrets or terminal I/O):
+
+```bash
+log stream --level info --predicate 'subsystem == "co.sstools.Belfry.beta"'
+log show --last 1h --info --predicate 'subsystem == "co.sstools.Belfry.beta"' > belfry-beta.log
+```
+
 Each CLI talks to its own build's socket unless `--socket` or `BELFRY_SOCKET` (set in every shell
 a host starts) says otherwise, and names itself in its help. `scripts/install-agent.sh` installs
 prod only.

@@ -89,7 +89,7 @@ private final class BrowserState: @unchecked Sendable {
     private var browseRef: DNSServiceRef?
     private var services: [ServiceKey: Service] = [:]
     private var retained: Unmanaged<BrowserState>?
-    private static let logger = Logger(subsystem: "Belfry", category: "Discovery")
+    private static var logger: Logger { BelfryLogging.logger("Discovery") }
 
     struct ServiceKey: Hashable {
         var name: String

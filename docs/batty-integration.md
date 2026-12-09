@@ -502,12 +502,13 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `GET`/`PUT /v1/local/terminals/{id}/metadata` | `LocalMetadataRequest` (≤ 64 KiB) | the creator (by client name) |
 | `GET /v1/local/usage` | → `TerminalUsage` for the caller's `Belfry-Client` name | |
 | `POST /v1/local/restore-complete` | `LocalRestoreCompleteRequest` → `LocalRestoreCompleteResponse` | ends only the caller's own unclaimed running processes |
+| `GET /v1/local/status` | → `BelfryStatusReport` (404 when the server keeps none) | version, variant, pid, uptime, ports, key-pin prefix, terminal counts, limits, paired devices, account binding; no secrets |
 | `GET /v1/stream?terminal=&role=` | WebSocket, frames as on TCP | controller attach on `creatorOnly` needs the creator and control secret |
 
   Bodies other than local create are limited to 64 KiB. A refused stream gets an `error` frame
   (`no terminal <id>`, or the reason) and close 1008 before any replay.
-- **Logging.** The server logs only that it is listening; never argv, env, secrets or terminal
-  input/output. `LocalCreateRequest`'s descriptions are redacted.
+- **Logging.** Never argv, env, secrets, pairing codes, tokens or terminal input/output.
+  `LocalCreateRequest`'s descriptions are redacted. See "Logging" under belfry-host.
 - **Provider.** Verbatim spawn, signals and metadata need `LocalPTYProvider`: `createLocal`,
   `signal`, `clientMetadata(for:)`, `setClientMetadata(_:_:)`. `ShellProvider` adopts it: argv as
   given (`argv[0]` without a slash is found on the request env's `PATH`, else 400 `program not
@@ -624,6 +625,28 @@ a Batty client connects to a Mac mini with the same `BelfryClient` / `BelfryPair
   The client side is unchanged: `BelfryPairing.start(baseURL: https://<mini>:7622, identity:,
   deviceName:)`, show `code`, `confirm()`, keep `serverPin`, then `BelfryClient(baseURL:serverPin:
   identity:)`.
+
+### Logging and status (issue 0029)
+
+- Every library logs through `BelfryLogging.logger(category)` under one subsystem. An executable
+  calls `BelfryLogging.configure(subsystem:)` once at start, before any other Belfry API;
+  belfry-host and the CLI use `BelfryVariant.logSubsystem` (`co.sstools.Belfry`,
+  `co.sstools.Belfry.beta`). Unconfigured (an embedding app such as Batty), it is `Belfry`; Batty
+  may call `configure` with its own subsystem.
+- Notice level (persisted): pairing window open/close, each pairing's start, request (code shown,
+  never the code), confirmations by either side, completion and failure with the reason; each TLS
+  client handshake (pin prefix; admitted as a paired device, admitted to pair, or refused); TLS
+  stream open/close (terminal, role, client, duration); refused requests (status and the message
+  sent, never a token); limit refusals; terminal create (id, kind, purpose, creator), exit, forget
+  and eviction; belfry-host's startup (version, variant, key pin prefix, ports, socket). Device
+  names are put on one line and quoted; key hashes appear only as 16-hex-digit prefixes.
+- `GET /v1/local/status` (`BelfryLocalServer.Configuration.status`) answers `BelfryStatusReport`;
+  `belfry status` (no id, no `BELFRY_TERMINAL_ID`) and `belfry diagnostics` print it.
+
+```bash
+log stream --level info --predicate 'subsystem == "co.sstools.Belfry.beta"'     # live
+log show --last 1h --info --predicate 'subsystem == "co.sstools.Belfry.beta"'   # after the fact
+```
 
 ## Builds
 
@@ -759,6 +782,15 @@ revision of https://github.com/brennanMKE/Belfry.
   The CLI now falls back to its variant's socket when neither `--socket` nor `BELFRY_SOCKET` is
   set (was: exit 2). No change to BelfryProtocol, BelfryClient or BelfryServer, and no wire change.
   **Batty changes:** none.
+- 2026-12-09: logging and status (issue 0029), see "Logging and status": `BelfryLogging`
+  (`configure(subsystem:)`, `subsystem`, `logger(_:)`, `defaultSubsystem`), `BelfryVersion`,
+  `BelfryStatusReport`, `BelfryLocalPaths.serverStatus` (BelfryProtocol); BelfryIdentity now
+  depends on BelfryProtocol; `BelfryLocalServer.Configuration.status` and its `init(...status:)`,
+  `PairingCoordinator.windowExpiresAt` (BelfryServer); `LocalTierClient.serverStatus()` (default
+  implementation throws), `HostConfiguration.tailnetPort`, `BelfryHost.statusReport()`,
+  `BelfryHost.startedAt`. Library log lines that were `info` are now `notice`. Wire: the new local
+  route only. **Batty changes:** none required; call `BelfryLogging.configure(subsystem:)` at launch
+  to log Belfry under Batty's own subsystem.
 
 ## Later: multiplexed connection
 

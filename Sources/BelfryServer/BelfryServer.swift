@@ -7,6 +7,7 @@ import HTTP1
 import HTTPCore
 import HTTPServer
 import NetworkTransport
+import os
 import Router
 import WebSockets
 
@@ -144,9 +145,18 @@ public struct BelfryServer: Sendable {
                 // other route resolves the caller against `devices` and refuses it.
                 clientAuthentication: .init(required: true) { chain in
                     guard let leaf = chain.first, let pin = try? KeyPin(certificateDER: Data(leaf)) else {
+                        Self.logger.notice("\(LogText.tlsClient(pinHex: nil, admitted: nil), privacy: .public)")
                         return false
                     }
-                    return devices.device(for: pin) != nil || pairing?.acceptsNewDevices == true
+                    let admitted: String? = if let device = devices.device(for: pin) {
+                        "paired device \(LogText.name(device.name))"
+                    } else if pairing?.acceptsNewDevices == true {
+                        "unpaired, to pair (the window is open)"
+                    } else {
+                        nil
+                    }
+                    Self.logger.notice("\(LogText.tlsClient(pinHex: pin.hex, admitted: admitted), privacy: .public)")
+                    return admitted != nil
                 })
         }
         let listener = try TCPListener(configuration: .init(host: configuration.host, port: configuration.port), tls: tls)
@@ -349,6 +359,7 @@ public struct BelfryServer: Sendable {
     /// Tells the client why in an `error` frame, then closes the stream (1008).
     static func refuse(_ socket: WebSocket, _ error: PTYProviderError) async throws {
         let message = message(for: error)
+        logger.notice("\(LogText.refused(1008, "stream: " + message), privacy: .public)")
         try await socket.send(binary: ByteBuffer(bytes: StreamFrame.error(message).encoded()))
         try await socket.close(code: .policyViolation, reason: closeReason(message))
     }
@@ -400,7 +411,13 @@ public struct BelfryServer: Sendable {
         let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:))) { reason in
             Task { try? await socket.close(code: .policyViolation, reason: closeReason(reason)) }
         }
-        defer { registration.map { liveStreams?.unregister($0) } }
+        let opened = Date()
+        logger.notice("\(LogText.streamOpened(id, role: role, client: client.creator), privacy: .public)")
+        defer {
+            registration.map { liveStreams?.unregister($0) }
+            let seconds = Int(Date().timeIntervalSince(opened))
+            logger.notice("\(LogText.streamClosed(id, role: role, client: client.creator, seconds: seconds), privacy: .public)")
+        }
         do {
             try await relay(socket: socket, attachment: attachment)
         } catch {
@@ -485,6 +502,7 @@ public struct BelfryServer: Sendable {
     public static func failure(_ error: any Error) throws -> HTTPResponse {
         if let refusal = error as? BelfryLimitRefusal { return try limitFailure(refusal) }
         guard let error = error as? PTYProviderError else {
+            logger.error("\(LogText.refused(500, "\(error)"), privacy: .public)")
             return try json(ErrorBody(error: "\(error)"), status: HTTPStatus(code: 500))
         }
         let status = switch error {
@@ -495,6 +513,7 @@ public struct BelfryServer: Sendable {
         case .spawnFailed: 500
         case .invalidRequest: 400
         }
+        logger.notice("\(LogText.refused(status, message(for: error)), privacy: .public)")
         return try json(ErrorBody(error: message(for: error)), status: HTTPStatus(code: status))
     }
 
@@ -568,8 +587,11 @@ public struct BelfryServer: Sendable {
         case .expired: (409, "the pairing window closed")
         case .storeFailed: (500, "the server couldn't save the pairing")
         }
+        logger.notice("\(LogText.refused(status, "pairing: " + message), privacy: .public)")
         return try json(ErrorBody(error: message), status: HTTPStatus(code: status))
     }
+
+    static var logger: Logger { BelfryLogging.logger("Server") }
 
     static func queryItems(_ query: String) -> [String: String] {
         var items: [String: String] = [:]

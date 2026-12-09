@@ -95,7 +95,7 @@ public enum Verbs {
                  examples: ["belfry attention --level approval --reason 'push to main?'",
                             "belfry attention --level none"],
                  changes: false, needsServer: true),
-        VerbSpec(name: "status", summary: "show, set or clear the opaque status blob (status secret)",
+        VerbSpec(name: "status", summary: "a process's status blob: show, set, clear (status secret); no id: the server's",
                  usage: "belfry status [id] [--schema name --set <file|-> | --clear]",
                  flags: [FlagSpec("schema", value: "name", "the body's format, e.g. agora.agent/1"),
                          FlagSpec("set", value: "file|-", "the body, at most 16 KiB; - for stdin"),
@@ -111,6 +111,9 @@ public enum Verbs {
         VerbSpec(name: "signal", summary: "send a signal (control secret on creator-only)",
                  usage: "belfry signal [id] INT|TERM|HUP|KILL|QUIT|USR1|USR2|<number>",
                  flags: [secretFile], examples: ["belfry signal t3 INT"], changes: true, needsServer: true),
+        VerbSpec(name: "diagnostics", summary: "what this server serves: version, ports, key, terminals, limits, devices",
+                 usage: "belfry diagnostics [--json]", flags: [],
+                 examples: ["belfry diagnostics", "belfry diagnostics --json"], changes: false, needsServer: true),
         VerbSpec(name: "close", summary: "end a process", usage: "belfry close [id]", flags: [],
                  examples: ["belfry close t3"], changes: true, needsServer: true),
         VerbSpec(name: "forget", summary: "remove an exited process's record", usage: "belfry forget [id]", flags: [],
@@ -148,8 +151,11 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, verb.name != "list", verb.name != "create" {
+        if verb.needsServer, !["list", "create", "diagnostics"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
+        }
+        if verb.name == "status" {
+            lines.append("With no id, no $BELFRY_TERMINAL_ID and no --set/--clear it reports the server, as diagnostics.")
         }
         lines.append("examples:")
         lines += verb.examples.map { "  " + renamed($0, cli: cli) }
