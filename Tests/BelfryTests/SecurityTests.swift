@@ -87,7 +87,7 @@ struct ShellLimitTests {
     @Test func capsRunningTerminals() async throws {
         let provider = makeProvider(maxTerminals: 1)
         let first = try await provider.create(CreateTerminalRequest(command: "cat"), for: client)
-        await #expect(throws: PTYProviderError.conflict("too many terminals (1); end one first")) {
+        await #expect(throws: BelfryLimitRefusal.atCapacity) {
             _ = try await provider.create(CreateTerminalRequest(command: "cat"), for: client)
         }
         let attachment = try await provider.attach(first.id, role: .observer, for: client)

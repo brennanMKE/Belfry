@@ -27,7 +27,7 @@ actor EchoProvider: LocalPTYProvider {
         let created = try await create(CreateTerminalRequest(workingDirectory: request.workingDirectory, command: request.displayName,
                                                       columns: request.columns, rows: request.rows, labels: request.labels,
                                                       kind: request.kind, controllerPolicy: request.controllerPolicy,
-                                                      exportSecrets: request.exportSecrets), for: client)
+                                                      exportSecrets: request.exportSecrets, purpose: request.purpose), for: client)
         metadata[created.id] = request.clientMetadata
         return created
     }
@@ -60,7 +60,7 @@ actor EchoProvider: LocalPTYProvider {
                                 command: request.command, createdAt: Date(), columns: request.columns,
                                 rows: request.rows, pixelWidth: request.pixelWidth, pixelHeight: request.pixelHeight,
                                 creator: client.creator, labels: request.labels, kind: request.kind,
-                                controllerPolicy: request.controllerPolicy)
+                                controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .interactive)
         let secrets = ProcessSecrets.generate()
         terminals[id] = Terminal(info: info, secrets: secrets)
         return CreatedTerminal(terminal: info, secrets: secrets)

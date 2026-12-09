@@ -56,7 +56,8 @@ as the host's user by design, so every layer below exists to make sure the brows
 | 8 | **Resize unbounded.** Any non-zero grid up to 65535 x 65535 reached `TIOCSWINSZ`, making full-screen programs allocate huge buffers. | `StreamGate` refuses grids with a zero side or a side over 4096, for every provider. | `StreamInputTests.refusesGridsOutOfRange` |
 | 9 | **Inbound messages up to 16 MiB** (PhotonHTTP's default) went straight to the PTY. | The browser stream takes messages up to 1 MiB; the page sends input in 64 KiB pieces so large pastes still work. | - |
 | 10 | **Close reasons over 123 bytes throw.** An attach error naming a long, client-chosen terminal id made `close` throw instead of closing. | `BelfryServer.closeReason` truncates on a character boundary. | `StreamInputTests.closeReasonsFitInAControlFrame` |
-| 11 | **Unbounded terminals.** Each holds a PTY (the system has a few hundred) and up to 1 MiB of scrollback. | `ShellProvider` allows 64 running terminals by default (`maxTerminals`). | `ShellLimitTests.capsRunningTerminals` |
+| 11 | **Unbounded terminals.** Each holds a PTY (the system has a few hundred) and up to 1 MiB of scrollback. | `ShellProvider` allows 64 running terminals by default (`maxTerminals`). Since 0020 the browser is one creator under `TerminalLimits` (32 running, 3 at once then 6 a minute, 429 with the reason), the provider's ceiling is 128 (503), and ended terminals keep 64 KiB each, at most 256 or 64 MiB in all. | `ShellLimitTests.capsRunningTerminals`, `WebServerTests.browserCreatesAreLimitedAsOneInteractiveCreator`, `EndedRetentionTests` |
+| 13 | **Observers per terminal not capped** (was an accepted risk). | 0020: at most 8 observers per terminal (`TerminalLimits.maxObservers`), checked in `BelfryServer.serveStream` for the browser, the TLS API and the local tier; a further observer gets an `error` frame and close 1008. | `LimitsEndToEndTests.observersPastTheCapAreRefused`, `LocalTierLimitTests` |
 | 12 | **Missing hardening headers.** | Added `Strict-Transport-Security`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin` and a `Permissions-Policy` denying camera, microphone and geolocation. | `WebServerTests.responsesCarrySecurityHeaders` |
 
 ## Accepted risks
@@ -80,8 +81,8 @@ as the host's user by design, so every layer below exists to make sure the brows
 - **Input to a PTY that isn't reading** (`PTYProcess.pending`) is not bounded. Only the signed-in
   controller can send it, inbound messages are capped at 1 MiB and read one at a time, and
   dropping keystrokes silently would be worse. Revisit if non-owner controllers are added.
-- **Observers and attachments per terminal are not capped.** Each attachment is now bounded by
-  `FrameOutlet`, and only the owner can open them.
+- **Attachments per terminal** beyond the 8-observer cap (0020) are bounded only by one
+  controller at a time; each attachment is bounded by `FrameOutlet`, and only the owner can open them.
 - **Setup code comparison is not constant time.** Five tries for a 10^8 space make timing moot.
 - **`GET /api/session` and the sign-in options** reveal the server name, owner login, passkey
   count and credential ids to anyone passing the owner check. None of it grants access.

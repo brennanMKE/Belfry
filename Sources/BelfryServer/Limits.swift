@@ -1,0 +1,248 @@
+// Limits.swift
+
+import BelfryProtocol
+import Foundation
+
+/// What one server lets its callers create. Active limits count running terminals only; ended
+/// ones don't count. A creator is a paired device (its key) on the TLS API, a `Belfry-Client`
+/// name on the local tier, and the browser in the web UI. On a server bound to its owner's
+/// account there is one owner, so the server-wide limit is the account's.
+public struct TerminalLimits: Sendable, Equatable {
+    /// A token bucket: `burst` creates at once, refilled at `perMinute`.
+    public struct Rate: Sendable, Equatable {
+        public var perMinute: Int
+        public var burst: Int
+
+        public init(perMinute: Int, burst: Int) {
+            precondition(perMinute > 0 && burst > 0)
+            self.perMinute = perMinute
+            self.burst = burst
+        }
+
+        var interval: TimeInterval { 60 / Double(perMinute) }
+    }
+
+    /// Running terminals per creator.
+    public var activePerCreator: Int
+    /// Running `agent` terminals per creator, inside `activePerCreator`.
+    public var agentPerCreator: Int
+    /// Running terminals on the whole server, whoever created them.
+    public var activeServer: Int
+    public var createRate: Rate
+    /// Shared by every creator of this server.
+    public var serverCreateRate: Rate
+    /// Observers attached to one terminal at once; the controller doesn't count.
+    public var maxObservers: Int
+
+    public init(activePerCreator: Int = 32, agentPerCreator: Int = 16, activeServer: Int = 128,
+                createRate: Rate = Rate(perMinute: 6, burst: 3), serverCreateRate: Rate = Rate(perMinute: 30, burst: 10),
+                maxObservers: Int = 8) {
+        self.activePerCreator = activePerCreator
+        self.agentPerCreator = agentPerCreator
+        self.activeServer = activeServer
+        self.createRate = createRate
+        self.serverCreateRate = serverCreateRate
+        self.maxObservers = maxObservers
+    }
+}
+
+/// Applies `TerminalLimits` to creates. Creates through one limiter run one at a time, so the
+/// counts it checks are the counts it acts on. Refusals throw `BelfryLimitRefusal`.
+public actor TerminalLimiter {
+    public nonisolated let limits: TerminalLimits
+    private let now: @Sendable () -> Date
+    private var buckets: [String: TokenBucket] = [:]
+    private var serverBucket: TokenBucket
+    /// What this limiter created, so counts hold even for a provider that doesn't record
+    /// `creator` or `purpose`. Dropped once the terminal isn't running.
+    private var created: [String: (key: String, purpose: TerminalPurpose)] = [:]
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    public init(limits: TerminalLimits = TerminalLimits(), now: @escaping @Sendable () -> Date = { Date() }) {
+        self.limits = limits
+        self.now = now
+        self.serverBucket = TokenBucket(rate: limits.serverCreateRate, at: now())
+    }
+
+    /// Checks `client`'s limits, then runs `create` (the provider's create) and returns its result
+    /// with `purpose` and `usage` filled in. Rate tokens are spent once the limits pass, whether or
+    /// not `create` succeeds.
+    public func create(_ purpose: TerminalPurpose, for client: ClientIdentity, in provider: any PTYProvider,
+                       _ create: @Sendable () async throws -> CreatedTerminal) async throws -> CreatedTerminal {
+        await acquire()
+        defer { release() }
+        let running = await provider.terminals().filter { $0.state == .running }
+        let key = Self.key(client)
+        let counts = count(running, for: client, key: key)
+        let time = now()
+        if counts.mine >= limits.activePerCreator {
+            throw BelfryLimitRefusal.terminalLimit(limit: limits.activePerCreator, active: counts.mine, scope: .device,
+                                                   usage: usage(counts, key: key, at: time))
+        }
+        if purpose == .agent, counts.agents >= limits.agentPerCreator {
+            throw BelfryLimitRefusal.terminalLimit(limit: limits.agentPerCreator, active: counts.agents, scope: .agent,
+                                                   usage: usage(counts, key: key, at: time))
+        }
+        if counts.server >= limits.activeServer {
+            throw BelfryLimitRefusal.terminalLimit(limit: limits.activeServer, active: counts.server, scope: .server,
+                                                   usage: usage(counts, key: key, at: time))
+        }
+        var bucket = bucket(key, at: time)
+        serverBucket.refill(at: time)
+        guard bucket.tokens >= 1 - TokenBucket.epsilon, serverBucket.tokens >= 1 - TokenBucket.epsilon else {
+            buckets[key] = bucket
+            let wait = max(bucket.secondsUntil(1), serverBucket.secondsUntil(1))
+            throw BelfryLimitRefusal.rateLimited(retryAfterSeconds: max(1, TokenBucket.wholeSeconds(wait)),
+                                                 usage: usage(counts, key: key, at: time))
+        }
+        bucket.tokens -= 1
+        serverBucket.tokens -= 1
+        buckets[key] = bucket
+        pruneBuckets(keeping: key)
+        var result = try await create()
+        created[result.terminal.id] = (key, purpose)
+        result.terminal.purpose = purpose
+        let after = Counts(mine: counts.mine + 1, agents: counts.agents + (purpose == .agent ? 1 : 0), server: counts.server + 1)
+        result.usage = usage(after, key: key, at: now())
+        return result
+    }
+
+    /// `client`'s usage now.
+    public func usage(for client: ClientIdentity, in provider: any PTYProvider) async -> TerminalUsage {
+        let running = await provider.terminals().filter { $0.state == .running }
+        let key = Self.key(client)
+        return usage(count(running, for: client, key: key), key: key, at: now())
+    }
+
+    // MARK: - Internal
+
+    struct Counts {
+        var mine: Int
+        var agents: Int
+        var server: Int
+    }
+
+    static func key(_ client: ClientIdentity) -> String {
+        if let keyHash = client.keyHash { return "device:\(keyHash)" }
+        return "local:\(client.localClient ?? client.deviceName)"
+    }
+
+    private func count(_ running: [TerminalInfo], for client: ClientIdentity, key: String) -> Counts {
+        let ids = Set(running.map(\.id))
+        created = created.filter { ids.contains($0.key) }
+        var counts = Counts(mine: 0, agents: 0, server: running.count)
+        for terminal in running {
+            let record = created[terminal.id]
+            guard record?.key == key || client.isCreator(of: terminal) else { continue }
+            counts.mine += 1
+            if (record?.purpose ?? terminal.purpose) == .agent { counts.agents += 1 }
+        }
+        return counts
+    }
+
+    private func bucket(_ key: String, at time: Date) -> TokenBucket {
+        guard var bucket = buckets[key] else { return TokenBucket(rate: limits.createRate, at: time) }
+        bucket.refill(at: time)
+        return bucket
+    }
+
+    /// A full bucket is the same as no bucket; dropping them keeps self-declared local names from
+    /// growing the table.
+    private func pruneBuckets(keeping key: String) {
+        guard buckets.count > 64 else { return }
+        let time = now()
+        buckets = buckets.filter { entry in
+            var bucket = entry.value
+            bucket.refill(at: time)
+            return entry.key == key || !bucket.isFull
+        }
+    }
+
+    private func usage(_ counts: Counts, key: String, at time: Date) -> TerminalUsage {
+        let bucket = bucket(key, at: time)
+        var server = serverBucket
+        server.refill(at: time)
+        let remaining = Int((min(bucket.tokens, server.tokens) + TokenBucket.epsilon).rounded(.down))
+        let refill = bucket.isFull ? 0 : max(1, TokenBucket.wholeSeconds(bucket.secondsUntil((bucket.tokens + TokenBucket.epsilon).rounded(.down) + 1)))
+        return TerminalUsage(active: counts.mine, activeLimit: limits.activePerCreator, agentActive: counts.agents,
+                             agentLimit: limits.agentPerCreator, createsRemaining: max(0, remaining), refillSeconds: refill,
+                             server: ServerUsage(active: counts.server, limit: limits.activeServer))
+    }
+
+    private func acquire() async {
+        guard busy else {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func release() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
+struct TokenBucket {
+    static let epsilon = 1e-9
+
+    let rate: TerminalLimits.Rate
+    var tokens: Double
+    var updated: Date
+
+    init(rate: TerminalLimits.Rate, at time: Date) {
+        self.rate = rate
+        self.tokens = Double(rate.burst)
+        self.updated = time
+    }
+
+    var isFull: Bool { tokens >= Double(rate.burst) - Self.epsilon }
+
+    mutating func refill(at time: Date) {
+        let elapsed = time.timeIntervalSince(updated)
+        guard elapsed > 0 else { return }
+        tokens = min(Double(rate.burst), tokens + elapsed / rate.interval)
+        updated = time
+    }
+
+    func secondsUntil(_ amount: Double) -> TimeInterval {
+        max(0, (amount - tokens) * rate.interval)
+    }
+
+    static func wholeSeconds(_ seconds: TimeInterval) -> Int {
+        Int((seconds - epsilon).rounded(.up))
+    }
+}
+
+/// How long a provider keeps ended terminals. When one exits its scrollback is trimmed to the
+/// last `scrollbackBytes`; past `maxRecords` ended records or `maxTotalBytes` of ended scrollback,
+/// the oldest ended ones are evicted, which is the same as forgetting them (gone from the list,
+/// `404` after). Running terminals are never evicted.
+public struct EndedTerminalRetention: Sendable, Equatable {
+    public var scrollbackBytes: Int
+    public var maxRecords: Int
+    public var maxTotalBytes: Int
+
+    public init(scrollbackBytes: Int = 64 * 1024, maxRecords: Int = 256, maxTotalBytes: Int = 64 << 20) {
+        self.scrollbackBytes = scrollbackBytes
+        self.maxRecords = maxRecords
+        self.maxTotalBytes = maxTotalBytes
+    }
+
+    /// The ids to evict from `ended` (oldest first, with each one's scrollback size).
+    public func evictions(_ ended: [(id: String, bytes: Int)]) -> [String] {
+        var count = ended.count
+        var total = ended.reduce(0) { $0 + $1.bytes }
+        var evicted: [String] = []
+        for record in ended where count > maxRecords || total > maxTotalBytes {
+            evicted.append(record.id)
+            count -= 1
+            total -= record.bytes
+        }
+        return evicted
+    }
+}

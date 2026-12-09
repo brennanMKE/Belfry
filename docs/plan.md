@@ -84,7 +84,7 @@ the owner's bearer token. Contract: docs/batty-integration.md, "Account binding"
 |---|---|---|
 | `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths, `BelfryServiceTXT` / `DNSTXTRecord` (discovery TXT) | done, tested |
 | `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
-| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012), `AccountBinding` / `JWKSCache` / `JWT` (OIDC account binding, 0013) | runs end to end over mTLS in tests, the caller identified by its client certificate (0007); new devices pair over TLS while the window is open |
+| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `TerminalLimiter` / `TerminalLimits` / `EndedTerminalRetention` (0020), `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012), `AccountBinding` / `JWKSCache` / `JWT` (OIDC account binding, 0013) | runs end to end over mTLS in tests, the caller identified by its client certificate (0007); new devices pair over TLS while the window is open |
 | `BelfryServer` (local tier) | `BelfryLocalServer` (Unix socket in a 0700 folder, peer uid check, `/v1/local` routes, 1 MiB create body), `LocalTier`, `LocalPTYProvider` (0011) | end to end over a real socket in tests; served by `belfry-host` |
 | `BelfryShell` | `ShellProvider` (real PTYs through `BelfryPTYShim`; `LocalPTYProvider` for verbatim argv/env and signals), `TerminalStatusFile` | used by `belfry-host`, tested on real PTYs |
 | `BelfryCLIKit` / `belfry` | the agent CLI and `UnixSocketLocalTierClient` (PhotonHTTP `HTTPClient` and WebSocket client, server uid checked) | every verb tested in-process and over a real socket |
@@ -94,10 +94,11 @@ the owner's bearer token. Contract: docs/batty-integration.md, "Account binding"
 API, as scaffolded:
 
 - `GET /v1/info` → `ServerInfo` (name, version, protocol range, key hash)
-- `GET /v1/device` → `DeviceInfo` (the caller's name, key hash, permission names)
+- `GET /v1/device` → `DeviceInfo` (the caller's name, key hash, permission names, usage of its limits)
 - `GET /v1/terminals` → `[TerminalInfo]` the caller may see (id, title, cwd, command, pid,
   created, last output, grid, controller, observer count, running/exited, owner)
-- `POST /v1/terminals` `CreateTerminalRequest` → `201 TerminalInfo`
+- `POST /v1/terminals` `CreateTerminalRequest` → `201 CreatedTerminal`; `429` / `503` when a limit
+  refuses it (0020)
 - `DELETE /v1/terminals/{id}` → `204` (ends the process)
 - `GET /v1/stream?terminal=<id>&role=controller|observer` → WebSocket of binary `StreamFrame`s:
   server sends `replay` chunks, `replayEnd`, `geometry`, then live `output`, `geometry`, `exited`,
@@ -197,4 +198,10 @@ brings the web UI forward from phase 4, with browser control included; its secur
   a pairing window open; then an unpaired key (the handshake still proves the client holds it)
   reaches only `/v1/info` and the pairing routes. The caller is always the key of the
   connection's client certificate, checked against the store on every request (0007).
+- Resources are bounded (0020): running terminals per creator (32, of which 16 agents) and per
+  server (128), a create rate per creator (6/min, burst 3) and per server (30/min, burst 10), 8
+  observers per terminal, and ended records (64 KiB of scrollback each, at most 256 or 64 MiB, oldest
+  evicted). Refusals are 429 with the limit and the caller's usage, or 503 at the provider's own
+  ceiling; never 403. `purpose: agent` is client-asserted, so its sub-limit is a budget, not a
+  boundary. Contract: docs/batty-integration.md, "Limits".
 - A security review of pairing and the server is required before anything ships outside Beta.

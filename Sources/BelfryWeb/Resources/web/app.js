@@ -25,6 +25,18 @@ const b64u = {
   },
 };
 
+// Limit refusals (429/503) carry details; say what to do about them.
+function describeError(data, response) {
+  const message = data.error || response.statusText;
+  if (data.scope && data.limit !== undefined) {
+    const what = { device: 'running terminals', agent: 'running agent terminals', server: 'running terminals on this Mac' }[data.scope] || 'running terminals';
+    return `${message}: ${data.active} of ${data.limit} ${what}. End or forget one first.`;
+  }
+  if (data.retryAfterSeconds !== undefined) return `${message}: try again in ${data.retryAfterSeconds} s.`;
+  if (response.status === 503) return `${message}: end a terminal first.`;
+  return message;
+}
+
 async function api(path, { method, body } = {}) {
   const init = { method: method || (body !== undefined ? 'POST' : 'GET'), credentials: 'same-origin', headers: {} };
   if (body !== undefined) {
@@ -35,7 +47,7 @@ async function api(path, { method, body } = {}) {
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(data.error || response.statusText);
+    const error = new Error(describeError(data, response));
     error.status = response.status;
     throw error;
   }

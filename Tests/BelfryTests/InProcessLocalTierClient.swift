@@ -23,6 +23,8 @@ struct InProcessLocalTierClient: LocalTierClient {
     static func map<T>(_ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
+        } catch let refusal as BelfryLimitRefusal {
+            throw LocalTierError.refused(refusal.description)
         } catch let error as PTYProviderError {
             switch error {
             case .notFound(let id): throw LocalTierError.notFound(id)

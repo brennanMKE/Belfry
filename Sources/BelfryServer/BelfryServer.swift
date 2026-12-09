@@ -30,22 +30,27 @@ public struct BelfryServer: Sendable {
         /// WebSocket ping/pong on terminal streams: a peer silent for `interval` is pinged, and
         /// dropped when nothing arrives within `timeout`, so a dead controller doesn't linger.
         public var streamKeepalive: WebSocketConfiguration.Keepalive?
+        /// What callers may create, how fast, and how many may observe one terminal.
+        public var limits: TerminalLimits
 
         public init(host: String = "127.0.0.1", port: UInt16 = 0, identity: TLSIdentity? = nil, info: ServerInfo,
-                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive) {
+                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
+                    limits: TerminalLimits = TerminalLimits()) {
             self.host = host
             self.port = port
             self.identity = identity
             self.info = info
             self.streamKeepalive = streamKeepalive
+            self.limits = limits
         }
 
         /// Serves TLS with this Mac's device identity, so callers needn't build a `TLSIdentity`.
         /// Throws when the identity can't be used for TLS.
         public init(host: String = "127.0.0.1", port: UInt16 = 0, identity: DeviceIdentity, info: ServerInfo,
-                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive) throws {
+                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
+                    limits: TerminalLimits = TerminalLimits()) throws {
             self.init(host: host, port: port, identity: try TLSIdentity(secIdentity: identity.secIdentity), info: info,
-                      streamKeepalive: streamKeepalive)
+                      streamKeepalive: streamKeepalive, limits: limits)
         }
     }
 
@@ -66,14 +71,19 @@ public struct BelfryServer: Sendable {
     public let account: AccountBinding?
     /// Open terminal streams, so unpairing a device can drop them.
     public let liveStreams = LiveStreams()
+    /// Applies `configuration.limits` to creates, per calling device.
+    public let limiter: TerminalLimiter
 
+    /// `limiter` defaults to a new one for `configuration.limits`; pass one to share rate buckets
+    /// with another server or to inject a clock.
     public init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
-                pairing: PairingCoordinator? = nil, account: AccountBinding? = nil) {
+                pairing: PairingCoordinator? = nil, account: AccountBinding? = nil, limiter: TerminalLimiter? = nil) {
         self.configuration = configuration
         self.provider = provider
         self.devices = devices
         self.pairing = pairing
         self.account = account
+        self.limiter = limiter ?? TerminalLimiter(limits: configuration.limits)
     }
 
     /// Records the owner from a recent sign-in on this Mac (see `AccountBinding.bindOwner`).
@@ -175,6 +185,7 @@ public struct BelfryServer: Sendable {
         let info = served(configuration.info)
         let pairing = self.pairing
         let devices = self.devices
+        let limiter = self.limiter
         @Sendable func caller(_ context: RouteContext) throws(PTYProviderError) -> Caller {
             try Caller.resolve(Self.connectionPin(context.connection), in: devices)
         }
@@ -184,7 +195,10 @@ public struct BelfryServer: Sendable {
             }
             GET(BelfryPaths.device) { _, context in
                 do {
-                    return try Self.json(try caller(context).info)
+                    let caller = try caller(context)
+                    var info = caller.info
+                    info.usage = await limiter.usage(for: caller.identity, in: provider)
+                    return try Self.json(info)
                 } catch {
                     return try Self.failure(error)
                 }
@@ -205,14 +219,20 @@ public struct BelfryServer: Sendable {
             POST(BelfryPaths.terminals) { request, context in
                 let body = try await request.body.collect(upTo: 64 * 1024)
                 let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
-                guard let create = try? BelfryJSON.decoder().decode(CreateTerminalRequest.self, from: Data(bytes)) else {
+                guard var create = try? BelfryJSON.decoder().decode(CreateTerminalRequest.self, from: Data(bytes)) else {
                     return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
                     try caller.checkCreate()
                     try Self.validate(create)
-                    return try Self.json(try await provider.create(create, for: caller.identity), status: .created)
+                    let purpose = create.purpose ?? .interactive
+                    create.purpose = purpose
+                    let identity = caller.identity, request = create
+                    let created = try await limiter.create(purpose, for: identity, in: provider) {
+                        try await provider.create(request, for: identity)
+                    }
+                    return try Self.json(created, status: .created)
                 } catch {
                     return try Self.failure(error)
                 }
@@ -294,6 +314,7 @@ public struct BelfryServer: Sendable {
         let provider = self.provider
         let liveStreams = self.liveStreams
         let devices = self.devices
+        let maxObservers = configuration.limits.maxObservers
         return WebSocketUpgrade(path: BelfryPaths.stream,
                                 configuration: Self.streamConfiguration(keepalive: configuration.streamKeepalive)) { socket, request in
             let query = Self.queryItems(request.query)
@@ -308,7 +329,7 @@ public struct BelfryServer: Sendable {
                 return
             }
             try await Self.serveStream(socket: socket, query: request.query, provider: provider, client: caller.identity,
-                                       liveStreams: liveStreams)
+                                       liveStreams: liveStreams, maxObservers: maxObservers)
         }
     }
 
@@ -317,6 +338,13 @@ public struct BelfryServer: Sendable {
         let message = message(for: error)
         try await socket.send(binary: ByteBuffer(bytes: StreamFrame.error(message).encoded()))
         try await socket.close(code: .policyViolation, reason: closeReason(message))
+    }
+
+    /// Refuses another observer on a terminal that already has `max`. An unknown id passes, for
+    /// `attach` to report.
+    public static func checkObservers(_ id: String, provider: any PTYProvider, max: Int) async throws(PTYProviderError) {
+        guard let terminal = await provider.terminals().first(where: { $0.id == id }), terminal.observerCount >= max else { return }
+        throw .conflict("terminal \(id) already has \(max) observers")
     }
 
     /// The terminal with `id` as the provider lists it.
@@ -329,22 +357,25 @@ public struct BelfryServer: Sendable {
     /// query items, send the opening frames, then relay live frames out and checked client
     /// frames in until either side ends. Shared with the browser UI. With `liveStreams`, the
     /// stream is registered under the client's key so unpairing can drop it. A controller attach
-    /// to a `creatorOnly` process is checked with `ProcessAccess.checkControl` and `secret`.
+    /// to a `creatorOnly` process is checked with `ProcessAccess.checkControl` and `secret`. An
+    /// observer past `maxObservers` is refused.
     public static func serveStream(socket: WebSocket, query: String, provider: any PTYProvider,
                                    client: ClientIdentity, liveStreams: LiveStreams? = nil,
-                                   secret: String? = nil) async throws {
+                                   secret: String? = nil, maxObservers: Int = TerminalLimits().maxObservers) async throws {
         let query = queryItems(query)
         guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
             try await socket.close(code: .policyViolation, reason: "terminal and role required")
             return
         }
-        if role == .controller {
-            do throws(PTYProviderError) {
+        do throws(PTYProviderError) {
+            if role == .controller {
                 try await ProcessAccess(provider: provider).checkControl(id, by: client, secret: secret)
-            } catch {
-                try await refuse(socket, error)
-                return
+            } else {
+                try await checkObservers(id, provider: provider, max: maxObservers)
             }
+        } catch {
+            try await refuse(socket, error)
+            return
         }
         let attachment: any TerminalAttachment
         do {
@@ -437,8 +468,9 @@ public struct BelfryServer: Sendable {
         return HTTPResponse(status: status, headers: headers, body: .bytes(ByteBuffer(bytes: data)))
     }
 
-    /// The HTTP response for a provider error. Never 403 (see the comment inside).
+    /// The HTTP response for a provider error or a limit refusal. Never 403 (see the comment inside).
     public static func failure(_ error: any Error) throws -> HTTPResponse {
+        if let refusal = error as? BelfryLimitRefusal { return try limitFailure(refusal) }
         guard let error = error as? PTYProviderError else {
             return try json(ErrorBody(error: "\(error)"), status: HTTPStatus(code: 500))
         }
@@ -451,6 +483,15 @@ public struct BelfryServer: Sendable {
         case .invalidRequest: 400
         }
         return try json(ErrorBody(error: message(for: error)), status: HTTPStatus(code: status))
+    }
+
+    /// `429` (with `Retry-After` for the rate) or `503`, with the refusal as the JSON body.
+    static func limitFailure(_ refusal: BelfryLimitRefusal) throws -> HTTPResponse {
+        var response = try json(refusal, status: HTTPStatus(code: refusal.httpStatus))
+        if case .rateLimited(let seconds, _) = refusal {
+            response.headers.append(name: "Retry-After", value: "\(seconds)")
+        }
+        return response
     }
 
     static func message(for error: PTYProviderError) -> String {

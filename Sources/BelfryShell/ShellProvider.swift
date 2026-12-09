@@ -21,15 +21,20 @@ public actor ShellProvider: LocalPTYProvider {
         public var terminateGrace: Duration
         /// What one attachment may have queued before its client is cut off.
         public var outputLimits: FrameOutlet.Limits
-        /// Running terminals at once; each holds a PTY, and the system has a few hundred.
+        /// The hard ceiling on running terminals; each holds a PTY, and the system has a few
+        /// hundred. Past it creates throw `BelfryLimitRefusal.atCapacity` (503). Kept at or above
+        /// the servers' `TerminalLimits.activeServer`, so their 429s come first.
         public var maxTerminals: Int
+        /// How much of ended terminals is kept, and how many.
+        public var endedRetention: EndedTerminalRetention
         /// Called with every terminal when one starts, exits, is forgotten, changes its title or is annotated.
         /// Runs on the provider's actor, so calls arrive in order; keep it quick.
         public var onChange: (@Sendable ([TerminalInfo]) -> Void)?
 
         public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
                     scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
-                    outputLimits: FrameOutlet.Limits = FrameOutlet.Limits(), maxTerminals: Int = 64,
+                    outputLimits: FrameOutlet.Limits = FrameOutlet.Limits(), maxTerminals: Int = 128,
+                    endedRetention: EndedTerminalRetention = EndedTerminalRetention(),
                     onChange: (@Sendable ([TerminalInfo]) -> Void)? = nil) {
             self.shell = shell
             self.loginShell = loginShell
@@ -39,6 +44,7 @@ public actor ShellProvider: LocalPTYProvider {
             self.terminateGrace = terminateGrace
             self.outputLimits = outputLimits
             self.maxTerminals = maxTerminals
+            self.endedRetention = endedRetention
             self.onChange = onChange
         }
 
@@ -75,10 +81,13 @@ public actor ShellProvider: LocalPTYProvider {
         var controller: UUID?
         var grid: TerminalGrid
         var ending: Task<Void, Never>?
+        /// Order of exit, for evicting the oldest ended first.
+        var endedOrder: Int?
     }
 
     private let configuration: Configuration
     private var sessions: [String: Session] = [:]
+    private var exits = 0
     private let logger = Logger(subsystem: "Belfry", category: "ShellProvider")
 
     public init(configuration: Configuration = .currentUser()) {
@@ -93,9 +102,7 @@ public actor ShellProvider: LocalPTYProvider {
         guard request.kind == .terminal else {
             throw PTYProviderError.conflict("this server can't host \(request.kind.rawValue) processes")
         }
-        guard sessions.values.count(where: { $0.info.state == .running }) < configuration.maxTerminals else {
-            throw PTYProviderError.conflict("too many terminals (\(configuration.maxTerminals)); end one first")
-        }
+        try checkCapacity()
         let id = Self.makeID()
         let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80), rows: Self.clamp(request.rows, default: 24),
                                 pixelWidth: Self.clamp(request.pixelWidth, default: 0),
@@ -122,9 +129,16 @@ public actor ShellProvider: LocalPTYProvider {
                                 command: request.command ?? shellName, pid: process.pid, createdAt: Date(),
                                 columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
                                 pixelHeight: Int(grid.pixelHeight), creator: client.creator, labels: request.labels,
-                                kind: request.kind, controllerPolicy: request.controllerPolicy)
+                                kind: request.kind, controllerPolicy: request.controllerPolicy,
+                                purpose: request.purpose ?? .interactive)
         start(Session(info: info, process: process, secrets: secrets, grid: grid))
         return CreatedTerminal(terminal: info, secrets: secrets)
+    }
+
+    private func checkCapacity() throws(BelfryLimitRefusal) {
+        guard sessions.values.count(where: { $0.info.state == .running }) < configuration.maxTerminals else {
+            throw .atCapacity
+        }
     }
 
     private func spawn(_ path: String, _ arguments: [String], _ environment: [String: String], _ directory: String,
@@ -158,9 +172,7 @@ public actor ShellProvider: LocalPTYProvider {
         guard request.kind == .terminal else {
             throw PTYProviderError.conflict("this server can't host \(request.kind.rawValue) processes")
         }
-        guard sessions.values.count(where: { $0.info.state == .running }) < configuration.maxTerminals else {
-            throw PTYProviderError.conflict("too many terminals (\(configuration.maxTerminals)); end one first")
-        }
+        try checkCapacity()
         let id: String
         if let wanted = request.id {
             guard Self.isValidID(wanted) else {
@@ -193,7 +205,7 @@ public actor ShellProvider: LocalPTYProvider {
                                 createdAt: Date(), columns: Int(grid.columns), rows: Int(grid.rows),
                                 pixelWidth: Int(grid.pixelWidth), pixelHeight: Int(grid.pixelHeight),
                                 creator: client.creator, labels: request.labels, kind: request.kind,
-                                controllerPolicy: request.controllerPolicy)
+                                controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .agent)
         start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
         return CreatedTerminal(terminal: info, secrets: secrets)
     }
@@ -346,10 +358,23 @@ public actor ShellProvider: LocalPTYProvider {
             session.controller = nil
             session.info.controller = nil
             Self.updateCounts(&session)
+            let keep = configuration.endedRetention.scrollbackBytes
+            if session.scrollback.count > keep { session.scrollback = Data(session.scrollback.suffix(keep)) }
+            exits += 1
+            session.endedOrder = exits
             notify = true
         }
         sessions[id] = session
+        if case .exited = event { evictEnded() }
         if notify { changed() }
+    }
+
+    /// Forgets the oldest ended terminals past `endedRetention`.
+    private func evictEnded() {
+        let ended = sessions.values.compactMap { session in session.endedOrder.map { (session.info.id, $0, session.scrollback.count) } }
+            .sorted { $0.1 < $1.1 }
+            .map { (id: $0.0, bytes: $0.2) }
+        for id in configuration.endedRetention.evictions(ended) { sessions[id] = nil }
     }
 
     private func changed() {

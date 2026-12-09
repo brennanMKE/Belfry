@@ -18,13 +18,16 @@ public protocol LocalPTYProvider: PTYProvider {
 
 /// The local tier's operations, checked and applied, for `BelfryLocalServer`'s routes and
 /// in-process callers. Every caller is a same-user client identified by its
-/// self-declared name; secrets arrive per call and are never logged.
+/// self-declared name; secrets arrive per call and are never logged. Creates count against
+/// `limiter` per client name, as `agent` unless the request says otherwise.
 public struct LocalTier: Sendable {
     public let provider: any PTYProvider
+    public let limiter: TerminalLimiter
     public var access: ProcessAccess { ProcessAccess(provider: provider) }
 
-    public init(provider: any PTYProvider) {
+    public init(provider: any PTYProvider, limiter: TerminalLimiter = TerminalLimiter()) {
         self.provider = provider
+        self.limiter = limiter
     }
 
     public func terminals(labels: [String: String] = [:]) async -> [TerminalInfo] {
@@ -40,7 +43,28 @@ public struct LocalTier: Sendable {
         guard let local = provider as? any LocalPTYProvider else {
             throw PTYProviderError.conflict("this server can't spawn local processes")
         }
-        return try await local.createLocal(request, for: client)
+        var request = request
+        let purpose = request.purpose ?? .agent
+        request.purpose = purpose
+        let spawn = request
+        return try await limiter.create(purpose, for: client, in: provider) { try await local.createLocal(spawn, for: client) }
+    }
+
+    /// A create with the provider's own shell (`POST /v1/terminals` on the local tier).
+    public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
+        try BelfryServer.validate(request)
+        var request = request
+        let purpose = request.purpose ?? .agent
+        request.purpose = purpose
+        let create = request
+        return try await limiter.create(purpose, for: client, in: provider) { [provider] in
+            try await provider.create(create, for: client)
+        }
+    }
+
+    /// `client`'s usage of its limits.
+    public func usage(for client: ClientIdentity) async -> TerminalUsage {
+        await limiter.usage(for: client, in: provider)
     }
 
     public func signal(_ id: String, _ signal: Int32, by client: ClientIdentity, secret: String?) async throws {
@@ -113,7 +137,11 @@ public struct LocalTier: Sendable {
     /// `openingFrames(for:)` before the attachment's live frames.
     public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity, secret: String?) async throws
         -> any TerminalAttachment {
-        if role == .controller { try await access.checkControl(id, by: client, secret: secret) }
+        if role == .controller {
+            try await access.checkControl(id, by: client, secret: secret)
+        } else {
+            try await BelfryServer.checkObservers(id, provider: provider, max: limiter.limits.maxObservers)
+        }
         return try await provider.attach(id, role: role, for: client)
     }
 

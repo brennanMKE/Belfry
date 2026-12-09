@@ -24,12 +24,16 @@ public struct BelfryLocalServer: Sendable {
         public var socketPath: String
         public var info: ServerInfo
         public var streamKeepalive: WebSocketConfiguration.Keepalive?
+        /// Applied per `Belfry-Client` name.
+        public var limits: TerminalLimits
 
         public init(socketPath: String, info: ServerInfo,
-                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive) {
+                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
+                    limits: TerminalLimits = TerminalLimits()) {
             self.socketPath = socketPath
             self.info = info
             self.streamKeepalive = streamKeepalive
+            self.limits = limits
         }
     }
 
@@ -38,13 +42,14 @@ public struct BelfryLocalServer: Sendable {
     /// The only uid let in: the server's own. Settable only from tests.
     let allowedUID: uid_t
 
-    public init(configuration: Configuration, provider: any PTYProvider) {
-        self.init(configuration: configuration, provider: provider, allowedUID: getuid())
+    /// `limiter` defaults to a new one for `configuration.limits`.
+    public init(configuration: Configuration, provider: any PTYProvider, limiter: TerminalLimiter? = nil) {
+        self.init(configuration: configuration, provider: provider, allowedUID: getuid(), limiter: limiter)
     }
 
-    init(configuration: Configuration, provider: any PTYProvider, allowedUID: uid_t) {
+    init(configuration: Configuration, provider: any PTYProvider, allowedUID: uid_t, limiter: TerminalLimiter? = nil) {
         self.configuration = configuration
-        self.tier = LocalTier(provider: provider)
+        self.tier = LocalTier(provider: provider, limiter: limiter ?? TerminalLimiter(limits: configuration.limits))
         self.allowedUID = allowedUID
     }
 
@@ -119,7 +124,6 @@ public struct BelfryLocalServer: Sendable {
 
     func makeRouter() throws -> Router {
         let tier = self.tier
-        let provider = tier.provider
         let info = configuration.info
         return try Router {
             GET(BelfryPaths.info) { _, _ in try BelfryServer.json(info) }
@@ -133,8 +137,7 @@ public struct BelfryLocalServer: Sendable {
                 try await Self.respond {
                     let client = try Self.client(request)
                     let create: CreateTerminalRequest = try await Self.body(request)
-                    try BelfryServer.validate(create)
-                    return try BelfryServer.json(try await provider.create(create, for: client), status: .created)
+                    return try BelfryServer.json(try await tier.create(create, for: client), status: .created)
                 }
             }
             DELETE("\(BelfryPaths.terminals)/:id") { request, context in
@@ -196,6 +199,11 @@ public struct BelfryLocalServer: Sendable {
                     let body: LocalMetadataRequest = try await Self.body(request)
                     try await tier.setMetadata(try Self.id(context), body.metadata, by: try Self.client(request))
                     return HTTPResponse(status: .noContent)
+                }
+            }
+            GET(BelfryLocalPaths.usage) { request, _ in
+                try await Self.respond {
+                    try BelfryServer.json(await tier.usage(for: try Self.client(request)))
                 }
             }
             POST(BelfryLocalPaths.restoreComplete) { request, _ in

@@ -258,27 +258,33 @@ public struct ProcessSecrets: Sendable, Hashable, Codable {
 public struct CreatedTerminal: Sendable, Equatable, Codable {
     public var terminal: TerminalInfo
     public var secrets: ProcessSecrets
+    /// The creator's usage including this terminal; nil from servers older than limits.
+    public var usage: TerminalUsage?
 
-    public init(terminal: TerminalInfo, secrets: ProcessSecrets) {
+    public init(terminal: TerminalInfo, secrets: ProcessSecrets, usage: TerminalUsage? = nil) {
         self.terminal = terminal
         self.secrets = secrets
+        self.usage = usage
     }
 
     public subscript<T>(dynamicMember keyPath: KeyPath<TerminalInfo, T>) -> T {
         terminal[keyPath: keyPath]
     }
 
-    private enum CodingKeys: String, CodingKey { case secrets }
+    private enum CodingKeys: String, CodingKey { case secrets, usage }
 
     public init(from decoder: any Decoder) throws {
         terminal = try TerminalInfo(from: decoder)
-        secrets = try decoder.container(keyedBy: CodingKeys.self).decode(ProcessSecrets.self, forKey: .secrets)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        secrets = try container.decode(ProcessSecrets.self, forKey: .secrets)
+        usage = try container.decodeIfPresent(TerminalUsage.self, forKey: .usage)
     }
 
     public func encode(to encoder: any Encoder) throws {
         try terminal.encode(to: encoder)
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(secrets, forKey: .secrets)
+        try container.encodeIfPresent(usage, forKey: .usage)
     }
 }
 

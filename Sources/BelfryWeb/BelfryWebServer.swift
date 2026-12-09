@@ -19,10 +19,13 @@ public struct BelfryWebServer: Sendable {
     public struct Configuration: Sendable {
         public var port: UInt16
         public var host: String
+        /// The browser is one creator (`.local("browser")`) with the per-creator limits.
+        public var limits: TerminalLimits
 
-        public init(host: String = "127.0.0.1", port: UInt16 = 0) {
+        public init(host: String = "127.0.0.1", port: UInt16 = 0, limits: TerminalLimits = TerminalLimits()) {
             self.host = host
             self.port = port
+            self.limits = limits
         }
     }
 
@@ -39,16 +42,19 @@ public struct BelfryWebServer: Sendable {
     public let configuration: Configuration
     public let provider: any PTYProvider
     public let authenticator: WebAuthenticator
+    public let limiter: TerminalLimiter
     private let assets: WebAssets
     private let origin: String
 
-    public init(configuration: Configuration, provider: any PTYProvider, authenticator: WebAuthenticator) throws(ConfigurationError) {
+    public init(configuration: Configuration, provider: any PTYProvider, authenticator: WebAuthenticator,
+                limiter: TerminalLimiter? = nil) throws(ConfigurationError) {
         guard ["127.0.0.1", "::1", "localhost"].contains(configuration.host) else {
             throw .notLoopback(configuration.host)
         }
         self.configuration = configuration
         self.provider = provider
         self.authenticator = authenticator
+        self.limiter = limiter ?? TerminalLimiter(limits: configuration.limits)
         self.assets = WebAssets.load()
         self.origin = authenticator.configuration.relyingParty.origin
     }
@@ -83,6 +89,7 @@ public struct BelfryWebServer: Sendable {
         let provider = self.provider
         let auth = self.authenticator
         let assets = self.assets
+        let limiter = self.limiter
         let client = ClientIdentity.local("browser")
         return try Router {
             GET("/") { _, _ in assets.response(for: "index.html") }
@@ -134,10 +141,15 @@ public struct BelfryWebServer: Sendable {
             }
             POST("/api/terminals") { request, _ in
                 guard await auth.isSignedIn(cookieHeader: Web.cookie(request)) else { return try Web.unauthorized() }
-                guard let body = try await Web.decode(CreateTerminalRequest.self, request) else { return try Web.badRequest() }
+                guard var body = try await Web.decode(CreateTerminalRequest.self, request) else { return try Web.badRequest() }
                 do {
                     try BelfryServer.validate(body)
-                    return try Web.json(try await provider.create(body, for: client).terminal, status: .created)
+                    body.purpose = .interactive
+                    let create = body
+                    let created = try await limiter.create(.interactive, for: client, in: provider) {
+                        try await provider.create(create, for: client)
+                    }
+                    return try Web.json(created.terminal, status: .created)
                 } catch {
                     return try BelfryServer.failure(error)
                 }
@@ -167,6 +179,7 @@ public struct BelfryWebServer: Sendable {
         let provider = self.provider
         let auth = self.authenticator
         let origin = self.origin
+        let maxObservers = configuration.limits.maxObservers
         let client = ClientIdentity.local("browser")
         return WebSocketUpgrade(path: Web.streamPath, configuration: Web.streamConfiguration,
                                 origin: { $0.origin == origin }) { socket, request in
@@ -179,7 +192,8 @@ public struct BelfryWebServer: Sendable {
             // Signing out or the session expiring ends the stream, not just later requests.
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    try await BelfryServer.serveStream(socket: socket, query: request.query, provider: provider, client: client)
+                    try await BelfryServer.serveStream(socket: socket, query: request.query, provider: provider, client: client,
+                                                       maxObservers: maxObservers)
                 }
                 group.addTask {
                     await auth.waitUntilSessionEnds(cookieHeader: cookie)

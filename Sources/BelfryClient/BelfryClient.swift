@@ -12,6 +12,9 @@ public enum BelfryClientError: Error, Sendable, Equatable {
     /// A 401 from a server bound to its owner's account: sign in (`challenge.error` nil or
     /// `invalidToken`) or sign in again (`insufficientUserAuthentication`, within `maxAge`).
     case unauthorized(BelfryAuthChallenge)
+    /// A create refused for resources: a terminal limit or the create rate (429), or the server
+    /// at capacity (503). Other 429s and 503s stay `http`.
+    case limit(BelfryLimitRefusal)
 }
 
 /// How recent the sign-in behind a token must be.
@@ -80,7 +83,8 @@ public final class BelfryClient: Sendable {
     }
 
     /// Creates a terminal. The result reads like its `TerminalInfo` and carries the process's
-    /// secrets, which only the creator ever gets.
+    /// secrets, which only the creator ever gets, and the device's usage after it. Throws
+    /// `BelfryClientError.limit` when a limit refuses it.
     public func create(_ request: CreateTerminalRequest) async throws -> CreatedTerminal {
         var urlRequest = URLRequest(url: url(BelfryPaths.terminals))
         urlRequest.httpMethod = "POST"
@@ -170,6 +174,10 @@ public final class BelfryClient: Sendable {
         guard let http = response as? HTTPURLResponse else { throw BelfryClientError.invalidResponse }
         if let challenge = challenge(http) { throw BelfryClientError.unauthorized(challenge) }
         guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 429 || http.statusCode == 503,
+               let refusal = try? BelfryJSON.decoder().decode(BelfryLimitRefusal.self, from: data) {
+                throw BelfryClientError.limit(refusal)
+            }
             let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? ""
             throw BelfryClientError.http(status: http.statusCode, message: message)
         }

@@ -126,10 +126,15 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? "HTTP \(code)"
         switch code {
         case 404: throw id.map { LocalTierError.notFound($0) } ?? LocalTierError.failed(message)
-        case 409: throw LocalTierError.refused(message)
+        case 409, 429, 503: throw LocalTierError.refused(Self.refusal(message, data))
         case 400, 413: throw LocalTierError.invalid(message)
         default: throw LocalTierError.failed(message)
         }
+    }
+
+    /// A limit refusal as one line (`terminal limit reached (agent: 16 of 16)`), else `message`.
+    static func refusal(_ message: String, _ data: Data) -> String {
+        (try? BelfryJSON.decoder().decode(BelfryLimitRefusal.self, from: data)).map(\.description) ?? message
     }
 
     /// The socket's folder must be this user's and writable by no one else.

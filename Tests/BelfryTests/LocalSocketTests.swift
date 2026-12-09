@@ -36,10 +36,11 @@ final class LocalSocketServer: Sendable {
 
     /// Starts a server and returns once it listens; throws what `run` throws before that.
     static func start(provider: any PTYProvider, allowedUID: uid_t = getuid(), folder: String? = nil,
-                      ownsFolder: Bool = true) async throws -> LocalSocketServer {
+                      ownsFolder: Bool = true, limits: TerminalLimits = TerminalLimits()) async throws -> LocalSocketServer {
         let folder = try folder ?? makeFolder()
         let path = folder + "/b.sock"
-        let server = BelfryLocalServer(configuration: .init(socketPath: path, info: ServerInfo(name: "test", serverVersion: "0", keyHash: "")),
+        let server = BelfryLocalServer(configuration: .init(socketPath: path, info: ServerInfo(name: "test", serverVersion: "0", keyHash: ""),
+                                                            limits: limits),
                                        provider: provider, allowedUID: allowedUID)
         let (listening, ready) = AsyncStream<Void>.makeStream()
         let (stopped, stopSink) = AsyncStream<Void>.makeStream()

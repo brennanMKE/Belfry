@@ -166,7 +166,7 @@ struct WebServerTests {
         let task: Task<Void, any Error>
     }
 
-    func start() async throws -> Running {
+    func start(limits: TerminalLimits = TerminalLimits()) async throws -> Running {
         let (listening, listened) = AsyncStream<[String]>.makeStream()
         let (stopSignal, stop) = AsyncStream<Void>.makeStream()
         // The origin is fixed before the port is known; the gate compares against it verbatim.
@@ -174,7 +174,7 @@ struct WebServerTests {
         let auth = try WebAuthenticator(configuration: .init(
             ownerLogin: owner, relyingParty: WebAuthnRelyingParty(id: "mini.example.ts.net", origin: origin),
             serverName: "mini", credentialsFile: nil))
-        let server = try BelfryWebServer(configuration: .init(), provider: EchoProvider(), authenticator: auth)
+        let server = try BelfryWebServer(configuration: .init(limits: limits), provider: EchoProvider(), authenticator: auth)
         let task = Task {
             try await server.run(onListening: { listened.yield($0) }) { for await _ in stopSignal { return } }
         }

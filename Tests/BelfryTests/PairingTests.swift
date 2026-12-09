@@ -564,8 +564,9 @@ struct PairingServer {
 
             // Paired, the same key lists, creates and streams; the device is told apart by its key.
             let client = BelfryClient(baseURL: running.url, serverPin: server.pin, identity: clientIdentity)
-            #expect(try await client.device() == DeviceInfo(deviceName: "MacBook", keyHash: clientIdentity.pin.hex,
-                                                            permissions: ["controlOwn", "observeOthers"]))
+            let device = try await client.device()
+            #expect(device.deviceName == "MacBook" && device.keyHash == clientIdentity.pin.hex)
+            #expect(device.permissions == ["controlOwn", "observeOthers"])
             let created = try await client.create(CreateTerminalRequest(command: "echo"))
             #expect(created.creator == .device(name: "MacBook", keyHash: clientIdentity.pin.hex))
             #expect(try await client.terminals().map(\.id) == [created.id])

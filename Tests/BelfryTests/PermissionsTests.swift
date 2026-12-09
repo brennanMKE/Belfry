@@ -127,8 +127,10 @@ extension Caller.Action {
             let local = try await server.provider.create(CreateTerminalRequest(command: "local"),
                                                          for: ClientIdentity(deviceName: "server user"))
             #expect(try await bookClient.terminals().map(\.id) == [created.id])
-            #expect(try await bookClient.device() == DeviceInfo(deviceName: "client", keyHash: book.pin.hex,
-                                                                 permissions: ["controlOwn", "observeOthers"]))
+            let device = try await bookClient.device()
+            #expect(device.deviceName == "client" && device.keyHash == book.pin.hex)
+            #expect(device.permissions == ["controlOwn", "observeOthers"])
+            #expect(device.usage?.active == 1)
 
             // Another standard device sees and observes it, but may not control, end or forget it.
             #expect(try await airClient.terminals().map(\.id) == [created.id])

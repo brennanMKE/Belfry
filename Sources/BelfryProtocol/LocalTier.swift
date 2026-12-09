@@ -10,6 +10,8 @@ public enum BelfryLocalPaths {
     public static let terminals = "/v1/local/terminals"
     /// POST `LocalRestoreCompleteRequest`, answered with `LocalRestoreCompleteResponse`.
     public static let restoreComplete = "/v1/local/restore-complete"
+    /// GET: the calling client's `TerminalUsage` (per `Belfry-Client` name).
+    public static let usage = "/v1/local/usage"
 
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
     /// POST `LocalSignalRequest`; the control secret on a `creatorOnly` process.
@@ -48,12 +50,14 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
     public var kind: TerminalKind
     public var controllerPolicy: ControllerPolicy
     public var exportSecrets: [SecretScope]
+    /// Nil is `agent` on the local tier.
+    public var purpose: TerminalPurpose?
 
     public init(arguments: [String], environment: [String: String] = [:], workingDirectory: String? = nil,
                 displayName: String? = nil, id: String? = nil, clientMetadata: String? = nil, columns: Int = 80,
                 rows: Int = 24, pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:],
                 kind: TerminalKind = .terminal, controllerPolicy: ControllerPolicy = .any,
-                exportSecrets: [SecretScope] = [.status]) {
+                exportSecrets: [SecretScope] = [.status], purpose: TerminalPurpose? = nil) {
         self.arguments = arguments
         self.environment = environment
         self.workingDirectory = workingDirectory
@@ -68,6 +72,7 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
         self.kind = kind
         self.controllerPolicy = controllerPolicy
         self.exportSecrets = exportSecrets
+        self.purpose = purpose
     }
 
     /// Why this is invalid, or nil.

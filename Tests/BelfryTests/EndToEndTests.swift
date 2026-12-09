@@ -20,7 +20,8 @@ struct LoopbackServer {
 
     static func start(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
                       permissions: DevicePermissions = .standard,
-                      account: AccountBinding? = nil) async throws -> LoopbackServer {
+                      account: AccountBinding? = nil, limits: TerminalLimits = TerminalLimits(),
+                      limiter: TerminalLimiter? = nil) async throws -> LoopbackServer {
         let serverIdentity = try serverIdentity ?? DeviceIdentity.ephemeral(name: "server")
         let devices = InMemoryPairedDeviceStore(pairedClients.enumerated().map { index, client in
             PairedDevice(pin: client.pin, name: index == 0 ? "client" : "client \(index + 1)", pairedAt: Date(),
@@ -30,8 +31,9 @@ struct LoopbackServer {
         let server = BelfryServer(
             configuration: try .init(host: "127.0.0.1", port: 0,
                                  identity: serverIdentity,
-                                 info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex)),
-            provider: provider, devices: devices, pairing: nil, account: account)
+                                 info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex),
+                                 limits: limits),
+            provider: provider, devices: devices, pairing: nil, account: account, limiter: limiter)
         let (listening, listeningContinuation) = AsyncStream<[String]>.makeStream()
         let (stopSignal, stop) = AsyncStream<Void>.makeStream()
         let task = Task {
@@ -52,9 +54,10 @@ struct LoopbackServer {
     /// Runs `body` against a fresh server and always shuts it down.
     static func with(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
                      permissions: DevicePermissions = .standard, account: AccountBinding? = nil,
+                     limits: TerminalLimits = TerminalLimits(), limiter: TerminalLimiter? = nil,
                      _ body: (LoopbackServer) async throws -> Void) async throws {
         let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity, permissions: permissions,
-                                     account: account)
+                                     account: account, limits: limits, limiter: limiter)
         do {
             try await body(server)
             try await server.shutdown()

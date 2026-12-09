@@ -96,6 +96,16 @@ belfry output "$id" --lines 20
 Only processes running as you can use the socket: the server checks each caller's uid, and
 `belfry` checks the server's. See [`docs/agent-cli.md`](docs/agent-cli.md).
 
+## Limits
+
+So agents can't run a Mac out of terminals, each creator (a paired Mac, a local client
+name such as the one `belfry` sends from `BELFRY_CLIENT`, or the browser) may have 32 running terminals, 16 of them started as
+agents (the local tier's default), and may create 3 at once and then 6 a minute; the whole server
+allows 128 running terminals and 30 creates a minute, and 8 observers per terminal. Ended terminals
+don't count; their scrollback is cut to the last 64 KiB, and past 256 of them (or 64 MiB) the
+oldest are forgotten. A refused create says which limit and when to retry. Details and the wire
+format: [`docs/batty-integration.md`](docs/batty-integration.md), "Limits".
+
 ## Contributing
 
 Agent and contributor guidance is in [`AGENTS.md`](AGENTS.md).

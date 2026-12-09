@@ -236,30 +236,32 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | Request | Response |
 |---|---|
 | `GET /v1/info` | `ServerInfo`: name, version, protocol range, server key hash |
-| `GET /v1/device` | `DeviceInfo`: the calling device's name, key hash and permission names |
+| `GET /v1/device` | `DeviceInfo`: the calling device's name, key hash, permission names and `usage` (see "Limits") |
 | `GET /v1/terminals[?label=k=v...]` | `[TerminalInfo]` the calling device may see; repeated `label` filters AND together (`400` if one isn't `key=value` with a valid key) |
-| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets`; `400 working directory not found` when `workingDirectory` isn't a directory on the server (no fallback to home; omit it for home) |
+| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` and `usage`; `400 working directory not found` when `workingDirectory` isn't a directory on the server (no fallback to home; omit it for home); `429` / `503` when a limit refuses it (see "Limits") |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
 
-An exited terminal stays listed (state `exited(code)`, scrollback still replayable to new observers) until it is forgotten; providers never drop it on their own. Records live in the serving process: a restart of the server (belfry-host, BattyHost) loses them, so a client that finds an id gone (`404`) should treat it as forgotten.
+An exited terminal stays listed (state `exited(code)`) until it is forgotten or evicted: providers keep a bounded number of ended records and evict the oldest (see "Limits"). Records live in the serving process: a restart of the server (belfry-host, BattyHost) loses them, so a client that finds an id gone (`404`, including on `forget`) should treat it as forgotten.
 
 Errors: JSON `ErrorBody { error }` with `400` (invalid body, labels or filter;
 `PTYProviderError.invalidRequest`), `404` (no such terminal, or one this device may not see),
-`409` (not permitted, or the terminal's state doesn't allow it) or `500`. **Belfry never sends `403`**: over a
+`409` (not permitted, or the terminal's state doesn't allow it), `429` (a terminal limit or the create rate), `503`
+(the server at capacity) or `500`. **Belfry never sends `403`**: over a
 client-certificate connection, Apple's URL loading reports any 403 as
 `NSURLErrorClientCertificateRequired` (-1206) and drops the body.
 
 `CreateTerminalRequest`: `workingDirectory`, `command`, `columns`, `rows`, `pixelWidth`,
 `pixelHeight`, `labels` (default empty), `kind` (`terminal` default, `pipe`), `controllerPolicy`
-(`any` default, `creatorOnly`), `exportSecrets` (`[status]` default; see "Agent processes").
+(`any` default, `creatorOnly`), `exportSecrets` (`[status]` default; see "Agent processes"), `purpose`
+(`interactive` or `agent`; omitted takes the server's default, see "Limits").
 Every new field may be omitted. Remote clients never send argv or environment: the server builds
 the spawn environment (see "Local tier").
 
 `TerminalInfo`: `id`, `title`, `workingDirectory`, `command`, `pid`, `createdAt`, `lastOutputAt`,
 `columns`, `rows`, `pixelWidth`, `pixelHeight`, `controller` (display name, nil when none), `observerCount`, `state`
 (`running` / `exited(code)`), `creator`, `labels`, `kind`, `controllerPolicy`, `attention`,
-`status`, and the legacy `owner`. Decoding fills defaults for any of the new fields that are
+`status`, `purpose`, and the legacy `owner`. Decoding fills defaults for any of the new fields that are
 missing, so older servers still decode.
 
 `creator` (`TerminalCreator`) replaces `owner`. JSON is flat: `{"type":"device","deviceName",
@@ -437,6 +439,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `PUT /v1/local/terminals/{id}/status` | `LocalStatusRequest` → 204 | status or control secret |
 | `PATCH /v1/local/terminals/{id}/labels` | `LocalLabelsRequest` → `LocalLabelsResponse` | control secret |
 | `GET`/`PUT /v1/local/terminals/{id}/metadata` | `LocalMetadataRequest` (≤ 64 KiB) | the creator (by client name) |
+| `GET /v1/local/usage` | → `TerminalUsage` for the caller's `Belfry-Client` name | |
 | `POST /v1/local/restore-complete` | `LocalRestoreCompleteRequest` → `LocalRestoreCompleteResponse` | ends only the caller's own unclaimed running processes |
 | `GET /v1/stream?terminal=&role=` | WebSocket, frames as on TCP | controller attach on `creatorOnly` needs the creator and control secret |
 
@@ -463,6 +466,65 @@ folder of its own; its clients send `Belfry-Client: batty`; restore calls
 `POST /v1/local/restore-complete` with the ids it reclaimed; kolo sets `BELFRY_CLIENT=kolo` and
 `BELFRY_SOCKET` and needs its Seatbelt profile to allow the socket path. Bump Belfry (it brings
 the PhotonHTTP 0.0.3 pin). The TLS `BelfryServer` and its wire are unchanged.
+
+## Limits
+
+Built and tested (issue 0020; agreed with Batty, its `docs/design/belfry-terminals-ux.md` Revision 3).
+Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes through a
+`TerminalLimiter`, so agents creating remote terminals can't run a server out of resources.
+
+- **Creator.** Limits are per creator: a paired device (its TLS key) on the TLS API, a
+  `Belfry-Client` name on the local tier, and the owner's browser (`.local("browser")`) in the web
+  UI. On a server bound to its owner (account binding) there is one owner, so the server-wide limit
+  is the account's; there is no third counter.
+- **Active terminals** (running only; ended ones never count): 32 per creator, 128 on the server
+  (every running terminal the provider lists, whoever made it, Batty's local tabs included).
+- **Purpose.** `CreateTerminalRequest.purpose` / `LocalCreateRequest.purpose`: `interactive` or
+  `agent` (`TerminalPurpose`). Omitted, it is `interactive` on the TLS API and in the browser (which
+  always creates `interactive`), and `agent` on the local tier. A value Belfry doesn't know decodes as
+  `agent` (fail-safe). Agents have a sub-limit of 16 inside the creator's 32: an agent create is
+  refused at 16 running agents or when the 32 are full; an interactive one only at 32, so agents
+  never block a person. Shown as `TerminalInfo.purpose` (missing decodes as `interactive`). It is
+  client-asserted: Belfry can't verify it, so it is a budget, not a security boundary.
+- **Create rate:** a token bucket per creator, 6 per minute with a burst of 3, and one for the whole
+  server, 30 per minute with a burst of 10. A create spends one token from each, only once the
+  active limits pass; refused creates spend none. Tokens are not refunded when the provider fails.
+- **Observers:** at most 8 per terminal (the controller doesn't count). A further observer attach
+  is refused like other stream refusals: one `error("terminal <id> already has 8 observers")`
+  frame, then close 1008 (the 409 class). Controller attaches are never refused by it.
+- **Refusals** (never 403), JSON bodies (`BelfryLimitRefusal`):
+  - `429 {"error":"terminal limit reached","limit":N,"active":N,"scope":"device"|"agent"|"server","usage":{...}}`
+  - `429 {"error":"create rate limit","retryAfterSeconds":N,"usage":{...}}` with `Retry-After: N`
+  - `503 {"error":"server at capacity"}`: the provider's own hard ceiling. `ShellProvider`'s
+    `maxTerminals` (now 128, was 64) throws `BelfryLimitRefusal.atCapacity`; a Batty provider
+    should throw the same when BattyHost is full.
+  Other 429s (too many pairing attempts) and 503s (account keys never fetched) keep their old bodies.
+- **Usage** (`TerminalUsage`): `{active, activeLimit, agentActive, agentLimit, createsRemaining,
+  refillSeconds, server: {active, limit}}`. Per calling creator plus the server-wide total, never
+  per process: an agent can't see what each other process on its Mac used, only its creator's
+  totals. `createsRemaining` is the smaller of the creator's and the server's buckets;
+  `refillSeconds` is the time to the creator's next token (0 when full). It is in
+  `GET /v1/device` (`DeviceInfo.usage`), in `CreatedTerminal.usage` (after this create), in every
+  429 body, and on the local tier at `GET /v1/local/usage` (per `Belfry-Client`). Older servers
+  send none (nil).
+- **Ended records.** When a terminal exits, `ShellProvider` trims its scrollback to the last
+  64 KiB, and keeps at most 256 ended records or 64 MiB of ended scrollback in all, evicting the
+  oldest ended first. Eviction is forgetting: it leaves the list, lookups and `forget` answer 404
+  (treat as forgotten). `EndedTerminalRetention` (BelfryServer) has the defaults and
+  `evictions(_:)` for other providers; BattyHost should do the same.
+- **Server API.** `TerminalLimits(activePerCreator: 32, agentPerCreator: 16, activeServer: 128,
+  createRate: .init(perMinute: 6, burst: 3), serverCreateRate: .init(perMinute: 30, burst: 10),
+  maxObservers: 8)` in `BelfryServer.Configuration.limits`, `BelfryLocalServer.Configuration.limits`
+  and `BelfryWebServer.Configuration.limits`. Each server makes its own `TerminalLimiter`; pass
+  `limiter:` to share one (one server-wide bucket across servers) or to inject a clock
+  (`TerminalLimiter(limits:now:)`). `LocalTier(provider:limiter:)` applies it to in-process callers
+  too (`create`, `usage(for:)`). Creates through one limiter run one at a time, so concurrent
+  creates can't overshoot. A provider should record `purpose` from the request (`ShellProvider`
+  does); the limiter also remembers what it created, so counts hold if a provider doesn't.
+- **Client.** `BelfryClientError.limit(BelfryLimitRefusal)`: `.terminalLimit(limit:active:scope:usage:)`,
+  `.rateLimited(retryAfterSeconds:usage:)`, `.atCapacity`. The `belfry` CLI reports them as
+  refusals (`terminal limit reached (agent: 16 of 16)`, `create rate limit; retry in 7 s`), and the
+  web UI shows the reason when "New terminal" is refused.
 
 ## Builds
 
@@ -530,7 +592,8 @@ revision of https://github.com/brennanMKE/Belfry.
   public. No wire change; Batty needs no code change, only the Belfry bump (it also brings the
   PhotonHTTP 0.0.2 pin).
 - 2026-12-08: `POST /v1/terminals` refuses a missing `workingDirectory` with `400 working directory
-  not found` (was: silently started in home). Exited terminals are kept until forgotten (documented).
+  not found` (was: silently started in home). Exited terminals are kept until forgotten (documented;
+  since 0020, until forgotten or evicted).
 - 2026-12-08: local tier (issue 0011), see "Local tier": PhotonHTTP pinned `from: "0.0.3"`;
   `BelfryLocalServer`, `BelfryLocalServerError` (BelfryServer); `LocalPTYProvider` gains
   `clientMetadata(for:)` and `setClientMetadata(_:_:)`; `LocalTier.metadata`, `setMetadata`,
@@ -554,6 +617,24 @@ revision of https://github.com/brennanMKE/Belfry.
   `TLSIdentity(secIdentity: identity.secIdentity)` with the identity itself (adding `try` before
   `.init`/`Configuration(`), pass `identity:` instead of `identity.secIdentity` to
   `BelfryClient`, and drop the test-only PhotonHTTP / `NetworkTransport` dependency.
+
+- 2026-12-08: limits on terminal creation (issue 0020), see "Limits": `TerminalPurpose`,
+  `TerminalUsage`, `ServerUsage`, `LimitScope`, `BelfryLimitRefusal` (BelfryProtocol);
+  `CreateTerminalRequest.purpose` and `LocalCreateRequest.purpose` (optional), `TerminalInfo.purpose`,
+  `DeviceInfo.usage`, `CreatedTerminal.usage`, `BelfryLocalPaths.usage` (`GET /v1/local/usage`);
+  `TerminalLimits`, `TerminalLimiter`, `EndedTerminalRetention`, `BelfryServer.checkObservers`,
+  `Configuration.limits` on `BelfryServer`, `BelfryLocalServer` and `BelfryWebServer`, `limiter:` on
+  their inits, `BelfryServer.limiter`, `LocalTier(provider:limiter:)`, `LocalTier.create(_:
+  CreateTerminalRequest, for:)`, `LocalTier.usage(for:)`, `serveStream(..., maxObservers:)`;
+  `ShellProvider.Configuration.maxTerminals` default 128 (was 64) and throws
+  `BelfryLimitRefusal.atCapacity` (was `conflict`), `endedRetention`; `BelfryClientError.limit`.
+  Wire: 429/503 refusal bodies and `Retry-After`, `purpose` on create and terminal JSON, `usage` on
+  `/v1/device` and create. Exited terminals are now kept until forgotten **or evicted**.
+  **Batty changes:** handle `BelfryClientError.limit` (show the reason, back off by
+  `retryAfterSeconds`); send `purpose: agent` for terminals agents create; an exhaustive `switch` on
+  `BelfryClientError` needs the new case; its `PTYProvider` should record `request.purpose` (default
+  `interactive`) and throw `BelfryLimitRefusal.atCapacity` at BattyHost's ceiling; BattyHost should
+  trim and evict ended records per `EndedTerminalRetention`; treat a 404 on `forget` as forgotten.
 
 ## Later: multiplexed connection
 

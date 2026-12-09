@@ -62,11 +62,14 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
     /// created), `observeOthers` (observe terminals other devices created), `observeLocal`
     /// (observe terminals the server's own user opened), `mcp`. Ignore names you don't know.
     public var permissions: [String]
+    /// What this device has used of its create limits; nil from servers older than limits.
+    public var usage: TerminalUsage?
 
-    public init(deviceName: String, keyHash: String, permissions: [String]) {
+    public init(deviceName: String, keyHash: String, permissions: [String], usage: TerminalUsage? = nil) {
         self.deviceName = deviceName
         self.keyHash = keyHash
         self.permissions = permissions
+        self.usage = usage
     }
 }
 
@@ -118,12 +121,15 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var controllerPolicy: ControllerPolicy
     public var attention: TerminalAttention
     public var status: TerminalStatus?
+    /// As the creator declared it at create; `interactive` when missing.
+    public var purpose: TerminalPurpose
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running,
                 creator: TerminalCreator? = nil, labels: [String: String] = [:], kind: TerminalKind = .terminal,
-                controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil) {
+                controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
+                purpose: TerminalPurpose = .interactive) {
         self.id = id
         self.title = title
         self.workingDirectory = workingDirectory
@@ -144,6 +150,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.controllerPolicy = controllerPolicy
         self.attention = attention
         self.status = status
+        self.purpose = purpose
     }
 
     /// The device creator as a `TerminalOwner`; nil for local or unknown creators.
@@ -163,7 +170,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
-        case controller, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status
+        case controller, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
     }
 
     public init(from decoder: any Decoder) throws {
@@ -192,6 +199,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         controllerPolicy = try c.decodeIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any
         attention = try c.decodeIfPresent(TerminalAttention.self, forKey: .attention) ?? .none
         status = try c.decodeIfPresent(TerminalStatus.self, forKey: .status)
+        purpose = try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose) ?? .interactive
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -218,6 +226,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encode(controllerPolicy, forKey: .controllerPolicy)
         try c.encode(attention, forKey: .attention)
         try c.encodeIfPresent(status, forKey: .status)
+        try c.encode(purpose, forKey: .purpose)
     }
 }
 
@@ -235,10 +244,14 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     /// Which of the process's secrets go into its environment (`BelfryEnvironment`). The creator
     /// gets both in the response either way.
     public var exportSecrets: [SecretScope]
+    /// Which limit the create counts against. Nil takes the server's default: `interactive` on
+    /// the TLS API and in the browser, `agent` on the local tier.
+    public var purpose: TerminalPurpose?
 
     public init(workingDirectory: String? = nil, command: String? = nil, columns: Int = 80, rows: Int = 24,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:], kind: TerminalKind = .terminal,
-                controllerPolicy: ControllerPolicy = .any, exportSecrets: [SecretScope] = [.status]) {
+                controllerPolicy: ControllerPolicy = .any, exportSecrets: [SecretScope] = [.status],
+                purpose: TerminalPurpose? = nil) {
         self.workingDirectory = workingDirectory
         self.command = command
         self.columns = columns
@@ -249,10 +262,11 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
         self.kind = kind
         self.controllerPolicy = controllerPolicy
         self.exportSecrets = exportSecrets
+        self.purpose = purpose
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workingDirectory, command, columns, rows, pixelWidth, pixelHeight, labels, kind, controllerPolicy, exportSecrets
+        case workingDirectory, command, columns, rows, pixelWidth, pixelHeight, labels, kind, controllerPolicy, exportSecrets, purpose
     }
 
     public init(from decoder: any Decoder) throws {
@@ -266,7 +280,8 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
                   labels: try c.decodeIfPresent([String: String].self, forKey: .labels) ?? [:],
                   kind: try c.decodeIfPresent(TerminalKind.self, forKey: .kind) ?? .terminal,
                   controllerPolicy: try c.decodeIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any,
-                  exportSecrets: try c.decodeIfPresent([SecretScope].self, forKey: .exportSecrets) ?? [.status])
+                  exportSecrets: try c.decodeIfPresent([SecretScope].self, forKey: .exportSecrets) ?? [.status],
+                  purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose))
     }
 }
 
