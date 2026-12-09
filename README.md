@@ -55,6 +55,17 @@ loopback only, so nothing reaches it except through Tailscale Serve. Passkeys ar
 `--tailnet-port` must match the HTTPS port Tailscale Serve listens on, because passkeys are
 bound to the exact origin. `--local-only` tries it on this Mac at `http://localhost:7620`.
 
+To keep it running, install it as a launchd agent: it starts at login, restarts if it exits, and
+is shared on the tailnet at port 7620 (local port 7621, since Tailscale Serve holds 7620):
+
+```bash
+scripts/install-agent.sh              # build, install, start; run again to upgrade
+cat ~/Library/Logs/Belfry/belfry-host.log   # URL and setup code
+scripts/install-agent.sh --uninstall
+```
+
+Upgrading restarts belfry-host, which ends its shells.
+
 ## Contributing
 
 Agent and contributor guidance is in [`AGENTS.md`](AGENTS.md).
