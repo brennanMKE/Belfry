@@ -308,6 +308,4 @@ Work milestones in order; the issue number is only filing order. Each issue's No
 | M3 Local socket tier | 0011 (needs a PhotonHTTP change) |
 | M4 Discovery | 0012 |
 | M5 Account binding | 0013 (four decisions pending) |
-| M6 Agent CLI | 0014 (awaiting the owner's approval) |
-
-Issues awaiting approval stay design-only in `docs/` until the owner approves them.
+| M6 Agent CLI | 0014 |
