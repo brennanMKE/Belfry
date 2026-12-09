@@ -220,9 +220,11 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `GET /v1/info` | `ServerInfo`: name, version, protocol range, server key hash |
 | `GET /v1/device` | `DeviceInfo`: the calling device's name, key hash and permission names |
 | `GET /v1/terminals[?label=k=v...]` | `[TerminalInfo]` the calling device may see; repeated `label` filters AND together (`400` if one isn't `key=value` with a valid key) |
-| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` |
+| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets`; `400 working directory not found` when `workingDirectory` isn't a directory on the server (no fallback to home; omit it for home) |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
+
+An exited terminal stays listed (state `exited(code)`, scrollback still replayable to new observers) until it is forgotten; providers never drop it on their own. Records live in the serving process: a restart of the server (belfry-host, BattyHost) loses them, so a client that finds an id gone (`404`) should treat it as forgotten.
 
 Errors: JSON `ErrorBody { error }` with `400` (invalid body, labels or filter;
 `PTYProviderError.invalidRequest`), `404` (no such terminal, or one this device may not see),
@@ -465,6 +467,8 @@ revision of https://github.com/brennanMKE/Belfry.
   `PairingCoordinator.acceptsNewDevices` (nonisolated); `BelfryServer.connectionPin(_:)` is
   public. No wire change; Batty needs no code change, only the Belfry bump (it also brings the
   PhotonHTTP 0.0.2 pin).
+- 2026-12-08: `POST /v1/terminals` refuses a missing `workingDirectory` with `400 working directory
+  not found` (was: silently started in home). Exited terminals are kept until forgotten (documented).
 
 ## Later: multiplexed connection
 

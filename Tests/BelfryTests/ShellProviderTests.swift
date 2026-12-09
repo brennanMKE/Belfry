@@ -26,6 +26,15 @@ struct ShellProviderTests {
         throw LoopbackError.streamEnded
     }
 
+    @Test func refusesAMissingWorkingDirectory() async throws {
+        let provider = makeProvider()
+        let missing = NSTemporaryDirectory() + "belfry-missing-\(UUID().uuidString)"
+        await #expect(throws: PTYProviderError.invalidRequest("working directory not found")) {
+            _ = try await provider.create(CreateTerminalRequest(workingDirectory: missing, command: "true"), for: client)
+        }
+        #expect(await provider.terminals().isEmpty)
+    }
+
     @Test func runsAProcessOnAPTY() async throws {
         let provider = makeProvider()
         let info = try await provider.create(CreateTerminalRequest(command: "cat", columns: 90, rows: 20), for: client)

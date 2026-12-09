@@ -112,7 +112,10 @@ public actor ShellProvider: PTYProvider {
         for scope in Set(request.exportSecrets) {
             environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
         }
-        let directory = request.workingDirectory.flatMap { Self.isDirectory($0) ? $0 : nil } ?? configuration.homeDirectory
+        let directory = request.workingDirectory ?? configuration.homeDirectory
+        guard Self.isDirectory(directory) else {
+            throw PTYProviderError.invalidRequest("working directory not found")
+        }
         let process: PTYProcess
         do {
             process = try PTYProcess(path: configuration.shell, arguments: arguments,
