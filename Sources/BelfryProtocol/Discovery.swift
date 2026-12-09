@@ -1,0 +1,110 @@
+// Discovery.swift
+
+import Foundation
+
+public enum BelfryDiscovery {
+    /// The DNS-SD service type a Belfry server advertises.
+    public static let serviceType = "_belfry._tcp"
+    /// Hex characters of the server's key hash carried in TXT. A hint for matching a discovered
+    /// server to a paired one, never trust: the TLS handshake checks the full `KeyPin`.
+    public static let keyHashPrefixLength = 16
+}
+
+/// Where to advertise or browse: every interface, or this Mac only (tests, local tools).
+public enum DiscoveryScope: Sendable, Hashable {
+    case allInterfaces
+    case localOnly
+}
+
+/// The TXT record of a `_belfry._tcp` service: `txtvers=1`, `pmin`, `pmax` (protocol range) and
+/// `kh` (key-hash prefix). Unknown keys are ignored.
+public struct BelfryServiceTXT: Sendable, Hashable {
+    public var protocolMin: Int
+    public var protocolMax: Int
+    public var keyHashPrefix: String
+
+    public init(protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported, keyHash: String) {
+        self.protocolMin = protocolRange.lowerBound
+        self.protocolMax = protocolRange.upperBound
+        self.keyHashPrefix = String(keyHash.lowercased().prefix(BelfryDiscovery.keyHashPrefixLength))
+    }
+
+    public init(info: ServerInfo) {
+        self.init(protocolRange: info.protocolRange, keyHash: info.keyHash)
+    }
+
+    public var protocolRange: ClosedRange<Int> { protocolMin...max(protocolMin, protocolMax) }
+
+    /// Whether this client can speak to the advertised server at all.
+    public var isCompatible: Bool { BelfryProtocolVersion.negotiate(remote: protocolRange) != nil }
+
+    /// Whether a full key hash (hex) could be this server's. Only a hint.
+    public func mayMatch(keyHash: String) -> Bool {
+        !keyHashPrefix.isEmpty && keyHash.lowercased().hasPrefix(keyHashPrefix)
+    }
+
+    public var pairs: [String: String] {
+        ["txtvers": "1", "pmin": String(protocolMin), "pmax": String(protocolMax), "kh": keyHashPrefix]
+    }
+
+    /// Nil when a required key is missing or malformed.
+    public init?(pairs: [String: String]) {
+        guard let min = pairs["pmin"].flatMap(Int.init), let max = pairs["pmax"].flatMap(Int.init), min <= max,
+              let prefix = pairs["kh"]?.lowercased(), !prefix.isEmpty,
+              prefix.count <= 64, prefix.allSatisfy(\.isHexDigit) else { return nil }
+        self.protocolMin = min
+        self.protocolMax = max
+        self.keyHashPrefix = prefix
+    }
+
+    /// DNS TXT wire format: length-prefixed `key=value` strings, sorted by key.
+    public var recordData: Data {
+        DNSTXTRecord.encode(pairs)
+    }
+
+    public init?(recordData: Data) {
+        self.init(pairs: DNSTXTRecord.decode(recordData))
+    }
+}
+
+/// DNS TXT record data (RFC 6763 section 6) to and from key/value pairs.
+public enum DNSTXTRecord {
+    public static func encode(_ pairs: [String: String]) -> Data {
+        var data = Data()
+        for (key, value) in pairs.sorted(by: { $0.key < $1.key }) {
+            let entry = Data("\(key)=\(value)".utf8).prefix(255)
+            data.append(UInt8(entry.count))
+            data.append(entry)
+        }
+        return data
+    }
+
+    /// Keys are case-insensitive and lowercased; the first occurrence of a key wins; a key with
+    /// no `=` has an empty value; a truncated entry ends the record.
+    public static func decode(_ data: Data) -> [String: String] {
+        var pairs: [String: String] = [:]
+        let bytes = [UInt8](data)
+        var index = 0
+        while index < bytes.count {
+            let length = Int(bytes[index])
+            index += 1
+            guard index + length <= bytes.count else { break }
+            let entry = bytes[index..<index + length]
+            index += length
+            guard !entry.isEmpty else { continue }
+            let key: String
+            let value: String
+            if let equals = entry.firstIndex(of: UInt8(ascii: "=")) {
+                key = String(decoding: entry[entry.startIndex..<equals], as: UTF8.self)
+                value = String(decoding: entry[(equals + 1)...], as: UTF8.self)
+            } else {
+                key = String(decoding: entry, as: UTF8.self)
+                value = ""
+            }
+            guard !key.isEmpty else { continue }
+            let lowered = key.lowercased()
+            if pairs[lowered] == nil { pairs[lowered] = value }
+        }
+        return pairs
+    }
+}

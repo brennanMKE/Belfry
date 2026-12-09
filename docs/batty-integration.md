@@ -122,6 +122,35 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   one device another's permissions. 0007 makes `connectionPin` return the pin of the connection's
   leaf certificate, and everything above applies with no other change.
 
+## Discovery
+
+Built and tested (issue 0012). Discovery says where a server might be; it is never trust. Connect
+with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS handshake decides.
+
+- Server: once `BelfryServer` is listening, `let advertiser = BelfryAdvertiser(info:port:name:)`
+  and `try await advertiser.start()` registers `_belfry._tcp` on that port (registration only, no
+  socket; `name` nil uses the computer name, a conflict is renamed and the returned
+  `Registration.name` says what was used). `stop()` withdraws it; so does releasing it.
+- TXT (`BelfryServiceTXT`): `txtvers=1`, `pmin`, `pmax` (protocol range) and `kh`, the first 16
+  hex characters of the server's key hash. `isCompatible` checks the range against this build;
+  `mayMatch(keyHash:)` is a hint only. Unknown keys are ignored; a record missing `pmin`, `pmax`
+  or `kh` decodes as nil.
+- Client: `for try await event in BelfryBrowser.browse()` yields `.found(DiscoveredServer)` once
+  per service (resolved to host, port and TXT, whatever interfaces it is on) and
+  `.lost(name:domain:)` when it is gone from all of them; browsing stops when iteration stops.
+  `DiscoveredServer.baseURL` is `https://host:port`; `possibleMatches(in: pairedServers)` narrows
+  paired servers by the TXT prefix (all of them when there is no TXT) to choose which pin to try.
+  `txt == nil` on a Bonjour result means a malformed record.
+- Tailnet: Belfry never runs `tailscale`. BattyGateway gets the JSON of `tailscale status --json`
+  (or the LocalAPI `/localapi/v0/status`, same shape) and passes it to `TailnetStatus(json:)`,
+  which throws `notRunning(backendState:)` unless Tailscale is running and signed in.
+  `candidates(port:)` returns a `DiscoveredServer` for each peer that is online and owned by the
+  same tailnet user as this Mac (so shared-in, tagged and other people's nodes are left out;
+  `sameUserOnly: false` / `onlineOnly: false` widen it), at its MagicDNS name or else its IPv4
+  address. There is no TXT, so try the pins of paired servers; Belfry has no default TLS port yet,
+  so pass the one BattyGateway listens on.
+- `DiscoveryScope.localOnly` (advertiser and browser) keeps everything on this Mac; tests use it.
+
 ## REST
 
 | Request | Response |
@@ -254,6 +283,9 @@ revision of https://github.com/brennanMKE/Belfry.
   `Caller`; `DevicePermissions.names` / `init(names:)`; refused streams get an `error` frame before
   the 1008 close; `LiveStreams.register` drop closures take a reason, `drop(_:reason:)`. Until 0007
   terminal routes and streams refuse every caller (the server can't identify it).
+- 2026-12-08: discovery (issue 0012): `BelfryAdvertiser` (BelfryServer), `BelfryBrowser`,
+  `DiscoveredServer`, `TailnetStatus` (BelfryClient), `BelfryDiscovery`, `BelfryServiceTXT`,
+  `DNSTXTRecord`, `DiscoveryScope` (BelfryProtocol). See "Discovery". No wire change.
 
 ## Later: multiplexed connection
 

@@ -60,10 +60,10 @@ is the tower where bats live: Batty's terminals live in it.
 
 | Product | Contents | State |
 |---|---|---|
-| `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths | done, tested |
+| `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths, `BelfryServiceTXT` / `DNSTXTRecord` (discovery TXT) | done, tested |
 | `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
-| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009) | runs end to end over mTLS with an injected caller pin in tests; until PhotonHTTP exposes the peer certificate (0007) the server can't identify the caller, so terminal routes and streams refuse everyone, and pairing a new device over TLS waits for it too |
-| `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream` | runs end to end over mTLS |
+| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012) | runs end to end over mTLS with an injected caller pin in tests; until PhotonHTTP exposes the peer certificate (0007) the server can't identify the caller, so terminal routes and streams refuse everyone, and pairing a new device over TLS waits for it too |
+| `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream`, `BelfryBrowser`, `TailnetStatus`, `DiscoveredServer` (0012) | runs end to end over mTLS; Bonjour advertise/browse tested on the local-only interface |
 | `BelfryWebUI` (to add) | static dashboard assets served by the server | not started |
 
 API, as scaffolded:
@@ -140,8 +140,11 @@ brings the web UI forward from phase 4, with browser control included; its secur
    exchange (the client commits to its nonce first and signs the transcript), code confirmation
    on both sides, paired-device store persisted (`FilePairedDeviceStore`), revoke drops live
    streams, rate limits. See docs/batty-integration.md, "Pairing".
-3. **Discovery:** Bonjour `_belfry._tcp` (TXT: protocol version, key-hash prefix), tailnet peers
-   from `tailscale status --json` tried on the Belfry port, same-tailnet-user filter.
+3. **Discovery** (done, 0012): Bonjour `_belfry._tcp` (TXT: protocol version, key-hash prefix), tailnet peers
+   from `tailscale status --json` tried on the Belfry port, same-tailnet-user filter. The
+   libraries take the status JSON as input and never run `tailscale`. Discovered servers are
+   candidates only; trust stays the paired `KeyPin`. Open: Belfry has no default TLS port yet,
+   so tailnet candidates take the port from the caller.
 4. **Web UI (status):** list of terminals per server with live status events, Terminate,
    Detach controller. Served behind `tailscale serve` and on localhost with a one-time token.
 5. **Batty integration** (in the Batty repo, behind `FeatureFlags.remoteTerminals`): `BattyGateway`

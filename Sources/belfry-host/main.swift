@@ -1,5 +1,6 @@
 // main.swift
 
+import BelfryClient
 import BelfryProtocol
 import BelfryServer
 import BelfryShell
@@ -71,7 +72,8 @@ struct TailnetSelf {
     var login: String
 }
 
-/// What this Mac's Tailscale says about itself: its MagicDNS name and the signed-in login.
+/// What this Mac's Tailscale says about itself: its MagicDNS name and the signed-in login. The
+/// libraries never run `tailscale`; this executable does and hands the JSON to `TailnetStatus`.
 func tailnetSelf() -> TailnetSelf? {
     let candidates = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
                       "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
@@ -85,13 +87,8 @@ func tailnetSelf() -> TailnetSelf? {
     guard (try? process.run()) != nil else { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
-    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let me = json["Self"] as? [String: Any], let dnsName = me["DNSName"] as? String,
-          let userID = me["UserID"] as? NSNumber, let users = json["User"] as? [String: Any],
-          let user = users[userID.stringValue] as? [String: Any], let login = user["LoginName"] as? String else {
-        return nil
-    }
-    return TailnetSelf(dnsName: dnsName.hasSuffix(".") ? String(dnsName.dropLast()) : dnsName, login: login)
+    guard let status = try? TailnetStatus(json: data), let login = status.me.login else { return nil }
+    return TailnetSelf(dnsName: status.me.dnsName, login: login)
 }
 
 setvbuf(stdout, nil, _IOLBF, 0)
