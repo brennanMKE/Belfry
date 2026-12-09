@@ -443,12 +443,14 @@ final class TokenSource: Sendable {
                 _ = try await mallory.terminals()
             }
 
-            // The token is not a substitute for the device key.
-            server.caller.set(nil)
-            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: the server can't identify this device")) {
-                _ = try await client.terminals()
+            // The token is not a substitute for the device key: no key, or one that isn't paired,
+            // fails the handshake.
+            await #expect(throws: (any Error).self) {
+                _ = try await server.client(nil, token: tokens.provider).terminals()
             }
-            server.caller.set(book.pin)
+            await #expect(throws: (any Error).self) {
+                _ = try await server.client(try .ephemeral(name: "stranger"), token: tokens.provider).terminals()
+            }
 
             server.server.unbindOwner()
             await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: the server's owner hasn't signed in on it")) {
@@ -512,7 +514,7 @@ final class TokenSource: Sendable {
         let events = await coordinator.events()
         await coordinator.open()
         let running = try await PairingServer.start(
-            try pairingTests.makeServer(identity: serverIdentity, devices: devices, tls: false, pairing: coordinator,
+            try pairingTests.makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: coordinator,
                                         account: issuer.boundBinding()))
         do {
             await #expect(throws: BelfryClientError.unauthorized(BelfryAuthChallenge(description: "sign in: this server needs its owner's token"))) {
@@ -531,6 +533,17 @@ final class TokenSource: Sendable {
             _ = try await pairing.confirm()
             #expect(try await serverSide.value == pairing.code)
             #expect(devices.device(for: clientIdentity.pin)?.name == "MacBook")
+
+            // The newly paired device needs both its key and the owner's token.
+            let tokens = TokenSource(issuer: issuer)
+            let client = BelfryClient(baseURL: running.url, serverPin: pairing.serverPin, identity: clientIdentity.secIdentity,
+                                      token: tokens.provider)
+            let created = try await client.create(CreateTerminalRequest(command: "echo"))
+            #expect(created.creator == .device(name: "MacBook", keyHash: clientIdentity.pin.hex))
+            let anonymous = BelfryClient(baseURL: running.url, serverPin: pairing.serverPin, identity: clientIdentity.secIdentity)
+            await #expect(throws: BelfryClientError.unauthorized(BelfryAuthChallenge(description: "sign in: this server needs its owner's token"))) {
+                _ = try await anonymous.terminals()
+            }
             try await running.shutdown()
         } catch {
             try? await running.shutdown()

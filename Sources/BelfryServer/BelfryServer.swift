@@ -12,8 +12,11 @@ import WebSockets
 
 /// The Belfry HTTP server: a REST API for listing, creating and ending terminals, and a
 /// WebSocket stream per attached client. Over TLS, every connection must present a client
-/// certificate whose key is in `devices`; the handshake fails otherwise, before any HTTP is
-/// parsed. Every terminal route and stream is checked against the calling device's
+/// certificate whose key is in `devices`, or, while `pairing` is open, any key (to pair it); the
+/// handshake fails otherwise, before any HTTP is parsed. The caller is the device whose key is
+/// the connection's client certificate (`connectionPin`), looked up in `devices` on every
+/// request, so a key that isn't paired reaches only `GET /v1/info` and the pairing routes.
+/// Every terminal route and stream is checked against the calling device's
 /// `DevicePermissions` (see `Caller`). With a `PairingCoordinator`, the server also serves the
 /// pairing exchange (`/v1/pairing`). With an `AccountBinding`, every request but `GET /v1/info`
 /// also needs the owner's bearer token (see `AccountGate`).
@@ -56,24 +59,13 @@ public struct BelfryServer: Sendable {
     /// Open terminal streams, so unpairing a device can drop them.
     public let liveStreams = LiveStreams()
 
-    /// The pin of a connection's client certificate. Tests inject one; see `connectionPin`.
-    let identify: @Sendable (ConnectionInfo) -> KeyPin?
-
     public init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
                 pairing: PairingCoordinator? = nil, account: AccountBinding? = nil) {
-        self.init(configuration: configuration, provider: provider, devices: devices, pairing: pairing,
-                  account: account, identify: Self.connectionPin)
-    }
-
-    init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
-         pairing: PairingCoordinator?, account: AccountBinding? = nil,
-         identify: @escaping @Sendable (ConnectionInfo) -> KeyPin?) {
         self.configuration = configuration
         self.provider = provider
         self.devices = devices
         self.pairing = pairing
         self.account = account
-        self.identify = identify
     }
 
     /// Records the owner from a recent sign-in on this Mac (see `AccountBinding.bindOwner`).
@@ -121,20 +113,20 @@ public struct BelfryServer: Sendable {
     public func run(onListening: @escaping @Sendable ([String]) -> Void = { _ in },
                     until shutdown: @escaping @Sendable () async -> Void) async throws {
         let devices = self.devices
+        let pairing = self.pairing
         var tls: TLSConfiguration?
         if let identity = configuration.identity {
             tls = TLSConfiguration(
                 identity: identity,
                 minimumVersion: .v1_3,
-                // 0007: to pair over TLS, also accept an unknown key while `pairing` is open, and
-                // then serve such a connection only the pairing routes (checked against the
-                // connection's client-certificate pin). Until handlers can see that pin, only
-                // paired keys get in, so pairing works over TLS only for re-pairing.
+                // The handshake proves the client holds the key. An unpaired key gets in only
+                // while pairing is open, and then reaches only `/v1/info` and pairing: every
+                // other route resolves the caller against `devices` and refuses it.
                 clientAuthentication: .init(required: true) { chain in
                     guard let leaf = chain.first, let pin = try? KeyPin(certificateDER: Data(leaf)) else {
                         return false
                     }
-                    return devices.device(for: pin) != nil
+                    return devices.device(for: pin) != nil || pairing?.acceptsNewDevices == true
                 })
         }
         let listener = try TCPListener(configuration: .init(host: configuration.host, port: configuration.port), tls: tls)
@@ -173,9 +165,8 @@ public struct BelfryServer: Sendable {
         let info = served(configuration.info)
         let pairing = self.pairing
         let devices = self.devices
-        let identify = self.identify
         @Sendable func caller(_ context: RouteContext) throws(PTYProviderError) -> Caller {
-            try Caller.resolve(identify(context.connection), in: devices)
+            try Caller.resolve(Self.connectionPin(context.connection), in: devices)
         }
         return try Router {
             GET(BelfryPaths.info) { _, _ in
@@ -235,7 +226,7 @@ public struct BelfryServer: Sendable {
                     return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
                 }
                 do {
-                    return try Self.json(try await pairing.start(start, connectionPin: identify(context.connection)), status: .created)
+                    return try Self.json(try await pairing.start(start, connectionPin: Self.connectionPin(context.connection)), status: .created)
                 } catch {
                     return try Self.pairingFailure(error)
                 }
@@ -293,13 +284,12 @@ public struct BelfryServer: Sendable {
         let provider = self.provider
         let liveStreams = self.liveStreams
         let devices = self.devices
-        let identify = self.identify
         return WebSocketUpgrade(path: BelfryPaths.stream,
                                 configuration: Self.streamConfiguration(keepalive: configuration.streamKeepalive)) { socket, request in
             let query = Self.queryItems(request.query)
             let caller: Caller
             do throws(PTYProviderError) {
-                caller = try Caller.resolve(identify(request.connection), in: devices)
+                caller = try Caller.resolve(Self.connectionPin(request.connection), in: devices)
                 if let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") {
                     try caller.check(role == .controller ? .control : .observe, on: try await Self.terminal(id, in: provider))
                 }
@@ -485,11 +475,12 @@ public struct BelfryServer: Sendable {
         }
     }
 
-    /// The pin of the connection's client certificate, which the TLS layer already checked is
-    /// paired. Nil until PhotonHTTP exposes the peer certificate to handlers, so every terminal
-    /// route and stream is refused until then; only `/v1/info` and pairing answer.
-    // 0007: return `KeyPin(certificateDER:)` of the connection's leaf certificate.
-    static func connectionPin(_ connection: ConnectionInfo) -> KeyPin? { nil }
+    /// The pin of the connection's client certificate (the leaf the TLS layer verified), or nil
+    /// on a cleartext connection, which is then refused every terminal route and stream.
+    public static func connectionPin(_ connection: ConnectionInfo) -> KeyPin? {
+        guard let leaf = connection.peerCertificateChain?.first else { return nil }
+        return try? KeyPin(certificateDER: Data(leaf))
+    }
 
     static func decode<T: Decodable>(_ request: HTTPRequest) async throws -> T? {
         let body = try await request.body.collect(upTo: 64 * 1024)

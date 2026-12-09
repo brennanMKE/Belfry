@@ -4,6 +4,7 @@ import BelfryIdentity
 import BelfryProtocol
 import Foundation
 import os
+import Synchronization
 
 public enum PairingError: Error, Sendable, Equatable {
     /// The server's user hasn't opened pairing, or the window has closed.
@@ -69,7 +70,7 @@ public actor PairingCoordinator {
     public nonisolated let serverPin: KeyPin
     public nonisolated let devices: any PairedDeviceStore
     public nonisolated let limits: Limits
-    private let now: @Sendable () -> Date
+    private nonisolated let now: @Sendable () -> Date
     private let schedulesExpiry: Bool
 
     private struct Pending {
@@ -84,7 +85,11 @@ public actor PairingCoordinator {
         var waiters: [CheckedContinuation<Result<PairingResult, PairingError>, Never>] = []
     }
 
-    private var expiresAt: Date?
+    private var expiresAt: Date? {
+        didSet { deadline.withLock { $0 = expiresAt } }
+    }
+    /// `expiresAt`, readable outside the actor: the TLS layer asks synchronously.
+    private nonisolated let deadline = Mutex<Date?>(nil)
     private var generation = 0
     private var attempts = 0
     private var pending: [String: Pending] = [:]
@@ -138,6 +143,13 @@ public actor PairingCoordinator {
         return now() < expiresAt
     }
 
+    /// Whether a device that isn't paired yet may connect, to pair: true while the window is
+    /// open. Synchronous, for the TLS client-certificate check.
+    public nonisolated var acceptsNewDevices: Bool {
+        guard let deadline = deadline.withLock({ $0 }) else { return false }
+        return now() < deadline
+    }
+
     /// Pairings whose code is showing and that the server's user hasn't answered.
     public var requests: [Request] {
         pending.compactMap { id, entry in
@@ -180,8 +192,8 @@ public actor PairingCoordinator {
 
     // MARK: - The client, over HTTP
 
-    /// Step 1. `connectionPin` is the key of the connection's client certificate, nil until
-    /// PhotonHTTP exposes it (issue 0007); when known it must be the key being paired.
+    /// Step 1. `connectionPin` is the key of the connection's client certificate (nil only on a
+    /// cleartext connection); when known it must be the key being paired.
     public func start(_ request: PairingStartRequest, connectionPin: KeyPin?) throws(PairingError) -> PairingStartResponse {
         expireIfNeeded()
         try checkOpen()

@@ -5,18 +5,9 @@ import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
 import Foundation
+import HTTPCore
 import NetworkTransport
-import Synchronization
 import Testing
-
-/// Which paired device the server takes the caller to be, standing in for the client-certificate
-/// pin the server can't read yet (issue 0007). The TLS handshake still admits only paired keys.
-final class CallerPin: Sendable {
-    private let pin: Mutex<KeyPin?>
-    init(_ pin: KeyPin?) { self.pin = Mutex(pin) }
-    func set(_ pin: KeyPin?) { self.pin.withLock { $0 = pin } }
-    func get() -> KeyPin? { pin.withLock { $0 } }
-}
 
 /// A BelfryServer on loopback with mutual TLS and real self-signed identities.
 struct LoopbackServer {
@@ -25,8 +16,6 @@ struct LoopbackServer {
     let provider: EchoProvider
     let server: BelfryServer
     let devices: InMemoryPairedDeviceStore
-    /// The caller is the first paired client until a test changes it.
-    let caller: CallerPin
     private let stop: AsyncStream<Void>.Continuation
     private let task: Task<Void, any Error>
 
@@ -39,12 +28,11 @@ struct LoopbackServer {
                          permissions: permissions)
         })
         let provider = EchoProvider()
-        let caller = CallerPin(pairedClients.first?.pin)
         let server = BelfryServer(
             configuration: .init(host: "127.0.0.1", port: 0,
                                  identity: try TLSIdentity(secIdentity: serverIdentity.secIdentity),
                                  info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex)),
-            provider: provider, devices: devices, pairing: nil, account: account, identify: { _ in caller.get() })
+            provider: provider, devices: devices, pairing: nil, account: account)
         let (listening, listeningContinuation) = AsyncStream<[String]>.makeStream()
         let (stopSignal, stop) = AsyncStream<Void>.makeStream()
         let task = Task {
@@ -59,7 +47,7 @@ struct LoopbackServer {
             throw LoopbackError.notListening
         }
         return LoopbackServer(port: port, serverIdentity: serverIdentity, provider: provider, server: server,
-                              devices: devices, caller: caller, stop: stop, task: task)
+                              devices: devices, stop: stop, task: task)
     }
 
     /// Runs `body` against a fresh server and always shuts it down.
@@ -116,6 +104,68 @@ final class FrameReader {
         let again = try DeviceIdentity(privateKey: identity.privateKey, name: "renamed")
         #expect(again.pin == identity.pin)
         #expect(again.certificateDER != identity.certificateDER)
+    }
+
+    @Test func connectionPinIsTheLeafClientCertificatesKey() throws {
+        let identity = try DeviceIdentity.ephemeral(name: "book")
+        let other = try DeviceIdentity.ephemeral(name: "air")
+        let chain = [[UInt8](identity.certificateDER), [UInt8](other.certificateDER)]
+        #expect(BelfryServer.connectionPin(ConnectionInfo(isSecure: true, peerCertificateChain: chain)) == identity.pin)
+        #expect(BelfryServer.connectionPin(ConnectionInfo(isSecure: true)) == nil)
+        #expect(BelfryServer.connectionPin(ConnectionInfo()) == nil)
+        #expect(BelfryServer.connectionPin(ConnectionInfo(isSecure: true, peerCertificateChain: [[1, 2, 3]])) == nil)
+    }
+
+    @Test func twoPairedDevicesAreToldApart() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        let air = try DeviceIdentity.ephemeral(name: "air")
+        try await LoopbackServer.with(pairedClients: [book, air]) { server in
+            let bookClient = server.client(book)
+            let airClient = server.client(air)
+            #expect(try await bookClient.device().keyHash == book.pin.hex)
+            #expect(try await bookClient.device().deviceName == "client")
+            #expect(try await airClient.device().keyHash == air.pin.hex)
+            #expect(try await airClient.device().deviceName == "client 2")
+
+            let mine = try await bookClient.create(CreateTerminalRequest(command: "echo"))
+            let theirs = try await airClient.create(CreateTerminalRequest(command: "echo"))
+            #expect(mine.creator == .device(name: "client", keyHash: book.pin.hex))
+            #expect(theirs.creator == .device(name: "client 2", keyHash: air.pin.hex))
+
+            // Each controls only its own; with observeOthers each sees both.
+            #expect(Set(try await bookClient.terminals().map(\.id)) == [mine.id, theirs.id])
+            let notTheirs = BelfryClientError.http(status: 409,
+                                                   message: "not permitted: only the device that created this terminal may do that")
+            await #expect(throws: notTheirs) { try await bookClient.terminate(theirs.id) }
+            await #expect(throws: notTheirs) { try await airClient.terminate(mine.id) }
+            try await airClient.terminate(theirs.id)
+        }
+    }
+
+    @Test func unpairingDropsOnlyThatDevicesStreams() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        let air = try DeviceIdentity.ephemeral(name: "air")
+        try await LoopbackServer.with(pairedClients: [book, air]) { server in
+            let bookClient = server.client(book)
+            let airClient = server.client(air)
+            let created = try await bookClient.create(CreateTerminalRequest(command: "echo"))
+            let bookStream = bookClient.stream(created.id, role: .controller)
+            let bookFrames = FrameReader(bookStream)
+            #expect(try await bookFrames.next() == .replayEnd)
+            _ = try await bookFrames.next()
+            let airFrames = FrameReader(airClient.stream(created.id, role: .observer))
+            #expect(try await airFrames.next() == .replayEnd)
+            _ = try await airFrames.next()
+            #expect(server.server.liveStreams.count == 2)
+
+            #expect(server.server.unpair(air.pin) == 1)
+            await #expect(throws: (any Error).self) {
+                while true { _ = try await airFrames.next() }
+            }
+            #expect(server.server.liveStreams.count == 1)
+            try await bookStream.send(.input(Data("still here".utf8)))
+            #expect(try await bookFrames.next() == .output(Data("still here".utf8)))
+        }
     }
 
     @Test func restAndStreamsOverMutualTLS() async throws {

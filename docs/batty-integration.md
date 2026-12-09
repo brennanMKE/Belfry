@@ -46,8 +46,7 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
 
 ## Pairing
 
-Built and tested (issue 0008), except that pairing a *new* device over TLS waits for issue 0007
-(see "Not yet over TLS" below).
+Built and tested (issues 0008, 0007), including pairing a new device over mutual TLS.
 
 - Server: create a `PairingCoordinator(serverName:serverPin:devices:)` with the same
   `PairedDeviceStore` the server uses, and pass it as `BelfryServer(..., pairing:)`. Pairing is
@@ -84,10 +83,13 @@ Built and tested (issue 0008), except that pairing a *new* device over TLS waits
   can't search for colliding codes, and signs the transcript with its device key, so it can only
   pair a key it holds. Over HTTPS the client uses the server key from the handshake and refuses
   if `serverKeyHash` differs; cleartext is accepted only on loopback (tests).
-- Not yet over TLS: the server's TLS layer admits only paired keys, so an unpaired device can't
-  reach `/v1/pairing` over HTTPS until 0007 lets the server accept unknown keys during the window
-  and restrict those connections to the pairing routes (seams marked `0007` in
-  `BelfryServer.swift`). Re-pairing an already paired device works over TLS today.
+- Over TLS (0007): the client presents its device certificate during pairing too (the
+  handshake proves it holds the key, and `start` refuses a request for any other key). While the
+  window is open the server's TLS layer also admits keys that aren't paired yet; such a
+  connection reaches only `GET /v1/info` and the pairing routes, and every other request answers
+  `409 not permitted: this device is not paired` (streams: an `error` frame, then 1008). Once
+  paired, the same key works at once, even on the connection it paired on. With the window
+  closed an unknown key fails the handshake, as does a connection with no client certificate.
 
 ## Permissions
 
@@ -116,12 +118,12 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   permissions: [String] }`; names are `controlOwn`, `observeOthers`, `observeLocal`, `mcp`
   (`DevicePermissions(names:)` / `.names`); ignore names you don't know. Use it to hide actions
   the device can't take. Only the server's user changes permissions; there is no remote API.
-- **Until 0007**: the server can't read the client certificate yet (`BelfryServer.connectionPin`
-  returns nil), so it can't tell which paired device is calling and **refuses every terminal
-  request and stream** with `409 not permitted: the server can't identify this device`. Only
-  `GET /v1/info` and the pairing routes answer. This fails closed on purpose: guessing would hand
-  one device another's permissions. 0007 makes `connectionPin` return the pin of the connection's
-  leaf certificate, and everything above applies with no other change.
+- The caller is the device whose key is the connection's leaf client certificate
+  (`BelfryServer.connectionPin`, from PhotonHTTP's `ConnectionInfo.peerCertificateChain`; issue
+  0007), looked up in the store on every request. A connection with no client certificate (only
+  possible on a cleartext test server) is refused with `409 not permitted: the server can't
+  identify this device`; it is never guessed. `unpair` and `setPermissions` drop only that
+  device's streams.
 
 ## Account binding
 
@@ -425,8 +427,7 @@ revision of https://github.com/brennanMKE/Belfry.
   against the caller's `DevicePermissions` (see "Permissions"); `GET /v1/terminals` filtered;
   `GET /v1/device` / `DeviceInfo` / `BelfryClient.device()`; `BelfryServer.setPermissions(_:for:)`;
   `Caller`; `DevicePermissions.names` / `init(names:)`; refused streams get an `error` frame before
-  the 1008 close; `LiveStreams.register` drop closures take a reason, `drop(_:reason:)`. Until 0007
-  terminal routes and streams refuse every caller (the server can't identify it).
+  the 1008 close; `LiveStreams.register` drop closures take a reason, `drop(_:reason:)`.
 - 2026-12-08: discovery (issue 0012): `BelfryAdvertiser` (BelfryServer), `BelfryBrowser`,
   `DiscoveredServer`, `TailnetStatus` (BelfryClient), `BelfryDiscovery`, `BelfryServiceTXT`,
   `DNSTXTRecord`, `DiscoveryScope` (BelfryProtocol). See "Discovery". No wire change.
@@ -455,6 +456,15 @@ revision of https://github.com/brennanMKE/Belfry.
   `/v1/info` when the server is bound; 401 + `WWW-Authenticate`, 503 without keys.
 - 2026-12-08: `KeychainDeviceKey` deprecated; the gateway holds the only device key, in
   `FileDeviceKeyStore`.
+- 2026-12-08: peer identity (issue 0007): PhotonHTTP pinned `from: "0.0.2"`. The server now
+  identifies each caller by its client certificate, so terminal routes and streams work over TLS
+  for paired devices (no more blanket `409 ... can't identify this device`), `creator`/`owner`
+  name the real device, and `unpair`/`setPermissions` drop only that device's streams. A new
+  device pairs over HTTPS: while `PairingCoordinator` is open the TLS layer admits unknown keys,
+  which reach only `/v1/info` and `/v1/pairing` (`409 ... this device is not paired` elsewhere).
+  `PairingCoordinator.acceptsNewDevices` (nonisolated); `BelfryServer.connectionPin(_:)` is
+  public. No wire change; Batty needs no code change, only the Belfry bump (it also brings the
+  PhotonHTTP 0.0.2 pin).
 
 ## Later: multiplexed connection
 

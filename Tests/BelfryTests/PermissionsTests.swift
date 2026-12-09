@@ -113,7 +113,6 @@ extension Caller.Action {
             let bookClient = server.client(book)
             let airClient = server.client(air)
 
-            server.caller.set(book.pin)
             let created = try await bookClient.create(CreateTerminalRequest(command: "echo"))
             #expect(created.creator == .device(name: "client", keyHash: book.pin.hex))
             let local = try await server.provider.create(CreateTerminalRequest(command: "local"),
@@ -123,7 +122,6 @@ extension Caller.Action {
                                                                  permissions: ["controlOwn", "observeOthers"]))
 
             // Another standard device sees and observes it, but may not control, end or forget it.
-            server.caller.set(air.pin)
             #expect(try await airClient.terminals().map(\.id) == [created.id])
             let notTheirs = "not permitted: only the device that created this terminal may do that"
             await #expect(throws: BelfryClientError.http(status: 409, message: notTheirs)) {
@@ -156,7 +154,6 @@ extension Caller.Action {
             }
 
             // The owner still controls and ends its own.
-            server.caller.set(book.pin)
             let controller = FrameReader(bookClient.stream(created.id, role: .controller))
             #expect(try await controller.next() == .replayEnd)
             _ = try await controller.next()
@@ -166,24 +163,18 @@ extension Caller.Action {
         }
     }
 
-    @Test func unidentifiedAndUnpairedCallersAreRefused() async throws {
+    @Test func unknownAndUnpairedCallersAreRefused() async throws {
         let book = try DeviceIdentity.ephemeral(name: "book")
+        let stranger = try DeviceIdentity.ephemeral(name: "stranger")
         try await LoopbackServer.with(pairedClients: [book]) { server in
             let client = server.client(book)
             let created = try await client.create(CreateTerminalRequest())
 
-            server.caller.set(nil)
-            #expect(try await client.info().name == "loopback")
-            let unidentified = "not permitted: the server can't identify this device"
-            await #expect(throws: BelfryClientError.http(status: 409, message: unidentified)) { _ = try await client.terminals() }
-            await #expect(throws: BelfryClientError.http(status: 409, message: unidentified)) { _ = try await client.device() }
-            await #expect(throws: BelfryClientError.http(status: 409, message: unidentified)) {
-                _ = try await client.create(CreateTerminalRequest())
-            }
-            try await expectRefused(client.stream(created.id, role: .observer), unidentified)
+            // An unknown key, or none, fails the handshake: nothing is served, not even info.
+            await #expect(throws: (any Error).self) { _ = try await server.client(stranger).info() }
+            await #expect(throws: (any Error).self) { _ = try await server.client(nil).info() }
 
             // A device unpaired while its connection stays open is refused on that connection.
-            server.caller.set(book.pin)
             server.devices.remove(book.pin)
             await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: this device is not paired")) {
                 try await client.terminate(created.id)
@@ -201,7 +192,6 @@ extension Caller.Action {
             #expect(try await mine.next() == .replayEnd)
             _ = try await mine.next()
 
-            server.caller.set(air.pin)
             let airClient = server.client(air)
             let watching = FrameReader(airClient.stream(created.id, role: .observer))
             #expect(try await watching.next() == .replayEnd)

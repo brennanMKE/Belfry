@@ -77,8 +77,7 @@ public struct Caller: Sendable, Hashable {
 
 extension Caller {
     /// Who is calling, from the connection's client-certificate pin: the paired device with
-    /// that key, or a refusal. A missing pin (the server can't read client certificates yet,
-    /// issue 0007, or a cleartext test server) is refused, never trusted.
+    /// that key, or a refusal. A missing pin (a cleartext connection) is refused, never trusted.
     static func resolve(_ pin: KeyPin?, in devices: any PairedDeviceStore) throws(PTYProviderError) -> Caller {
         guard let pin else { throw .notPermitted("the server can't identify this device") }
         guard let device = devices.device(for: pin) else { throw .notPermitted("this device is not paired") }

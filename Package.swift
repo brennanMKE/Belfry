@@ -19,7 +19,7 @@ let package = Package(
     ],
     dependencies: [
         // Move to the first published release tag once it is out.
-        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", from: "0.0.1"),
+        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", from: "0.0.2"),
     ],
     targets: [
         .target(name: "BelfryProtocol"),
@@ -61,6 +61,7 @@ let package = Package(
             name: "BelfryTests",
             dependencies: [
                 "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit",
+                .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),
             ]),
     ]

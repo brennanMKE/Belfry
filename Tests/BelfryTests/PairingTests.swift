@@ -277,10 +277,10 @@ struct PairingServer {
 
 @Suite(.timeLimit(.minutes(1))) struct PairingEndToEndTests {
     func makeServer(identity: DeviceIdentity, devices: any PairedDeviceStore, tls: Bool,
-                    pairing: PairingCoordinator?, caller: KeyPin? = nil, account: AccountBinding? = nil) throws -> BelfryServer {
+                    pairing: PairingCoordinator?, account: AccountBinding? = nil) throws -> BelfryServer {
         BelfryServer(configuration: .init(identity: tls ? try TLSIdentity(secIdentity: identity.secIdentity) : nil,
                                           info: ServerInfo(name: "mini", serverVersion: "test", keyHash: identity.pin.hex)),
-                     provider: EchoProvider(), devices: devices, pairing: pairing, account: account, identify: { _ in caller })
+                     provider: EchoProvider(), devices: devices, pairing: pairing, account: account)
     }
 
     /// Answers the next pairing request on the server, after checking its code is `expected`.
@@ -405,12 +405,88 @@ struct PairingServer {
         }
     }
 
+    @Test func pairsANewDeviceOverTLSAndItIsThenUsable() async throws {
+        let serverIdentity = try DeviceIdentity.ephemeral(name: "mini")
+        let clientIdentity = try DeviceIdentity.ephemeral(name: "book")
+        let devices = InMemoryPairedDeviceStore()
+        let coordinator = PairingCoordinator(serverName: "mini", serverPin: serverIdentity.pin, devices: devices)
+        let events = await coordinator.events()
+        await coordinator.open()
+        let running = try await PairingServer.start(
+            try makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: coordinator))
+        do {
+            // While the window is open an unknown key gets through the handshake, but only to
+            // info and pairing.
+            let early = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)
+            #expect(try await early.info().keyHash == serverIdentity.pin.hex)
+            let notPaired = BelfryClientError.http(status: 409, message: "not permitted: this device is not paired")
+            await #expect(throws: notPaired) { _ = try await early.terminals() }
+            await #expect(throws: notPaired) { _ = try await early.device() }
+            await #expect(throws: notPaired) { _ = try await early.create(CreateTerminalRequest()) }
+            let refused = FrameReader(early.stream("any", role: .observer))
+            #expect(try await refused.next() == .error("not permitted: this device is not paired"))
+            // A connection without a client certificate is still refused.
+            let anonymous = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: nil)
+            await #expect(throws: (any Error).self) { _ = try await anonymous.info() }
+
+            let serverSide = answer(coordinator, events: events, accept: true)
+            let pairing = try await BelfryPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook")
+            let server = try await pairing.confirm()
+            #expect(try await serverSide.value == pairing.code)
+            #expect(server.pin == serverIdentity.pin)
+            #expect(await coordinator.isOpen == false)
+
+            // Paired, the same key lists, creates and streams; the device is told apart by its key.
+            let client = BelfryClient(baseURL: running.url, serverPin: server.pin, identity: clientIdentity.secIdentity)
+            #expect(try await client.device() == DeviceInfo(deviceName: "MacBook", keyHash: clientIdentity.pin.hex,
+                                                            permissions: ["controlOwn", "observeOthers"]))
+            let created = try await client.create(CreateTerminalRequest(command: "echo"))
+            #expect(created.creator == .device(name: "MacBook", keyHash: clientIdentity.pin.hex))
+            #expect(try await client.terminals().map(\.id) == [created.id])
+            let stream = client.stream(created.id, role: .controller)
+            let frames = FrameReader(stream)
+            #expect(try await frames.next() == .replayEnd)
+            _ = try await frames.next()
+            try await stream.send(.input(Data("hi".utf8)))
+            #expect(try await frames.next() == .output(Data("hi".utf8)))
+
+            // The window closed with the pairing, so another unknown key fails the handshake.
+            let late = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin,
+                                    identity: try DeviceIdentity.ephemeral(name: "late").secIdentity)
+            await #expect(throws: (any Error).self) { _ = try await late.info() }
+            try await running.shutdown()
+        } catch {
+            try? await running.shutdown()
+            throw error
+        }
+    }
+
+    @Test func anUnknownKeyIsRefusedWhileTheWindowIsClosed() async throws {
+        let serverIdentity = try DeviceIdentity.ephemeral(name: "mini")
+        let clientIdentity = try DeviceIdentity.ephemeral(name: "book")
+        let devices = InMemoryPairedDeviceStore()
+        let coordinator = PairingCoordinator(serverName: "mini", serverPin: serverIdentity.pin, devices: devices)
+        let running = try await PairingServer.start(
+            try makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: coordinator))
+        do {
+            await #expect(throws: (any Error).self) {
+                _ = try await BelfryPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook")
+            }
+            let client = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)
+            await #expect(throws: (any Error).self) { _ = try await client.info() }
+            #expect(devices.all().isEmpty)
+            try await running.shutdown()
+        } catch {
+            try? await running.shutdown()
+            throw error
+        }
+    }
+
     @Test func unpairingDropsLiveStreamsAndTheNextHandshake() async throws {
         let clientIdentity = try DeviceIdentity.ephemeral(name: "book")
         let serverIdentity = try DeviceIdentity.ephemeral(name: "mini")
         let devices = InMemoryPairedDeviceStore([PairedDevice(pin: clientIdentity.pin, name: "MacBook", pairedAt: Date())])
-        let server = try makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: nil,
-                                    caller: clientIdentity.pin)
+        let server = try makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: nil)
         let running = try await PairingServer.start(server)
         do {
             let setup = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)

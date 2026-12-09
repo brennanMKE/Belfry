@@ -20,7 +20,8 @@ public final class LiveStreams: Sendable {
 
     public init() {}
 
-    /// `pin` is nil when the server can't tell which device the connection belongs to. `drop`
+    /// `pin` is nil when the caller can't tell which device the stream belongs to (`BelfryServer`
+    /// always knows). `drop`
     /// gets the reason.
     public func register(_ pin: KeyPin?, drop: @escaping @Sendable (String) -> Void) -> Registration {
         let id = UUID()

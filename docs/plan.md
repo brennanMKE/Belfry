@@ -2,7 +2,8 @@
 
 Status (2026-12-08): scaffolded; Phase 0 S1 (identity) and S2 (mutual TLS on loopback) done, and
 Phase 1 end-to-end tests pass with real self-signed identities and an in-process echo provider.
-S3 (PhotonHTTP peer identity) is in progress in PhotonHTTP. The Batty contract is in
+S3 (PhotonHTTP peer identity) is done: PhotonHTTP 0.0.2 exposes the client certificate and the
+server identifies each device by it (0007). The Batty contract is in
 `docs/batty-integration.md`. This file is the plan of record; `docs/background/` holds the Batty design docs it
 grew from, which predate the decisions below and are superseded where they disagree.
 
@@ -81,7 +82,7 @@ the owner's bearer token. Contract: docs/batty-integration.md, "Account binding"
 |---|---|---|
 | `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths, `BelfryServiceTXT` / `DNSTXTRecord` (discovery TXT) | done, tested |
 | `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
-| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012), `AccountBinding` / `JWKSCache` / `JWT` (OIDC account binding, 0013) | runs end to end over mTLS with an injected caller pin in tests; until PhotonHTTP exposes the peer certificate (0007) the server can't identify the caller, so terminal routes and streams refuse everyone, and pairing a new device over TLS waits for it too |
+| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012), `AccountBinding` / `JWKSCache` / `JWT` (OIDC account binding, 0013) | runs end to end over mTLS in tests, the caller identified by its client certificate (0007); new devices pair over TLS while the window is open |
 | `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream`, `BelfryBrowser`, `TailnetStatus`, `DiscoveredServer` (0012), `BelfryTokenProvider` (0013) | runs end to end over mTLS; Bonjour advertise/browse tested on the local-only interface |
 | `BelfryWebUI` (to add) | static dashboard assets served by the server | not started |
 
@@ -104,11 +105,11 @@ API, as scaffolded:
 1. **Peer identity in handlers.** `TLSConfiguration.ClientAuthentication.verify` can accept or
    reject a client chain, but `ConnectionInfo` doesn't expose the client certificate (or its key)
    to handlers. Belfry needs it to know *which* paired device is calling (ownership, permissions,
-   audit). Proposed: `ConnectionInfo.peerCertificateChain: [[UInt8]]?` (or a verified-peer value
-   the verify block returns). Until then the server uses a placeholder `ClientIdentity`.
+   audit). Done in PhotonHTTP 0.0.2: `ConnectionInfo.peerCertificateChain: [[UInt8]]?` (leaf
+   first, macOS TCP+TLS only); `BelfryServer.connectionPin` pins the leaf (0007).
 2. **WebSocket path parameters.** `WebSocketUpgrade(path:)` matches an exact path, so terminal id
    and role travel in the query. Fine; noting it in case path patterns are added later.
-3. Pin the first PhotonHTTP release once published (`Package.swift` uses `from: "0.0.1"`).
+3. Pin PhotonHTTP releases by version (`Package.swift` uses `from: "0.0.2"`).
 
 ## Local transport (for Batty 1.6, decided 2026-12-08 with the Batty session)
 
@@ -153,12 +154,12 @@ brings the web UI forward from phase 4, with browser control included; its secur
      Keychain key. Keys are app-data Keychain items, never a code-signing identity.
    - S2 mutual TLS end to end on loopback: server rejects an unknown client key during the
      handshake; client rejects a server whose key doesn't match its pin; hostname ignored.
-   - S3 PhotonHTTP peer identity (requirement 1), as a PhotonHTTP change.
+   - S3 PhotonHTTP peer identity (requirement 1), as a PhotonHTTP change (done, 0.0.2; wired in 0007).
 1. **Server and client end to end** with an in-memory test provider (an echo terminal) in the
    test target: REST, stream, replay ordering, role enforcement, second controller demotes the
    first, detach keeps the terminal, terminate ends it, protocol mismatch error. No sleeps: await
    `waitUntilRunning`, stream frames and explicit completion signals.
-2. **Pairing** (0008, built; new devices over TLS need 0007): server-side pairing window, nonce
+2. **Pairing** (0008, built; over TLS for new devices since 0007): server-side pairing window, nonce
    exchange (the client commits to its nonce first and signs the transcript), code confirmation
    on both sides, paired-device store persisted (`FilePairedDeviceStore`), revoke drops live
    streams, rate limits. See docs/batty-integration.md, "Pairing".
@@ -188,5 +189,8 @@ brings the web UI forward from phase 4, with browser control included; its secur
   "Permissions".
 - Nothing listens until the host app turns it on (Batty: Settings opt-in, progressive
   disclosure). Bind to LAN and tailnet addresses, never all interfaces by default.
-- TLS 1.3 only. Unpaired peers never reach the HTTP parser.
+- TLS 1.3 only. Unpaired peers never reach the HTTP parser, except while the server's user has
+  a pairing window open; then an unpaired key (the handshake still proves the client holds it)
+  reaches only `/v1/info` and the pairing routes. The caller is always the key of the
+  connection's client certificate, checked against the store on every request (0007).
 - A security review of pairing and the server is required before anything ships outside Beta.
