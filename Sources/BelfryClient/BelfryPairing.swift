@@ -1,0 +1,173 @@
+// BelfryPairing.swift
+
+import BelfryIdentity
+import BelfryProtocol
+import Foundation
+import Security
+import Synchronization
+
+public enum BelfryPairingError: Error, Sendable, Equatable {
+    /// The key the server presented in the TLS handshake isn't the one it claims.
+    case serverKeyMismatch
+    /// The server presented no key: pairing needs HTTPS, except over cleartext loopback.
+    case noServerKey
+    case signingFailed
+}
+
+/// The client side of pairing with one server. `start` runs the exchange up to the code; show
+/// `code` and `serverName`, and call `confirm` once the user has checked the server shows the
+/// same code (or `cancel` if not). `confirm` returns the server as a `PairedDevice` (no
+/// permissions) to keep in the store of servers this device trusts, and `serverPin` is what
+/// `BelfryClient(baseURL:serverPin:identity:)` pins from then on.
+///
+/// Over HTTPS the server's key is taken from the TLS handshake, which is unverified until the
+/// codes match; that is what the code is for. Cleartext `http` is accepted only on loopback,
+/// for tests, and then the server's claimed key is used.
+public final class BelfryPairing: Sendable {
+    public let pairingID: String
+    public let serverName: String
+    public let serverPin: KeyPin
+    public let code: String
+    public let expiresAt: Date
+
+    private let baseURL: URL
+    private let session: URLSession
+
+    private init(pairingID: String, serverName: String, serverPin: KeyPin, code: String, expiresAt: Date,
+                 baseURL: URL, session: URLSession) {
+        self.pairingID = pairingID
+        self.serverName = serverName
+        self.serverPin = serverPin
+        self.code = code
+        self.expiresAt = expiresAt
+        self.baseURL = baseURL
+        self.session = session
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    /// Starts pairing with the server at `baseURL`, which must have pairing open. `identity` is
+    /// this device's; its key is the one paired.
+    public static func start(baseURL: URL, identity: DeviceIdentity, deviceName: String) async throws -> BelfryPairing {
+        let isLoopbackCleartext = baseURL.scheme == "http" && ["127.0.0.1", "::1", "localhost"].contains(baseURL.host() ?? "")
+        let delegate = PairingTrustDelegate(identity: identity.secIdentity)
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        do {
+            let clientNonce = PairingCode.makeNonce()
+            let start = PairingStartRequest(deviceName: deviceName, publicKey: identity.publicKeyBytes,
+                                            nonceCommitment: PairingCode.commitment(to: clientNonce))
+            let started: PairingStartResponse = try await send(session, baseURL, "POST", BelfryPaths.pairing, body: start)
+
+            let serverPin: KeyPin
+            if let observed = delegate.observedPin {
+                guard observed == KeyPin(hex: started.serverKeyHash) else { throw BelfryPairingError.serverKeyMismatch }
+                serverPin = observed
+            } else if isLoopbackCleartext {
+                serverPin = KeyPin(hex: started.serverKeyHash)
+            } else {
+                throw BelfryPairingError.noServerKey
+            }
+
+            let message = PairingCode.proofMessage(serverPin: serverPin, clientPin: identity.pin,
+                                                   serverNonce: started.serverNonce, clientNonce: clientNonce)
+            guard let signature = PairingCode.sign(message, with: identity.privateKey) else {
+                throw BelfryPairingError.signingFailed
+            }
+            let _: Empty = try await send(session, baseURL, "POST", BelfryPaths.pairingReveal(started.pairingID),
+                                          body: PairingRevealRequest(nonce: clientNonce, signature: signature))
+            let code = PairingCode.derive(serverPin: serverPin, clientPin: identity.pin,
+                                          serverNonce: started.serverNonce, clientNonce: clientNonce)
+            return BelfryPairing(pairingID: started.pairingID, serverName: started.serverName, serverPin: serverPin,
+                                 code: code, expiresAt: started.expiresAt, baseURL: baseURL, session: session)
+        } catch {
+            session.invalidateAndCancel()
+            throw error
+        }
+    }
+
+    /// The user confirmed the code. Waits for the server's user to confirm too, until the
+    /// server's pairing window closes; throws `BelfryClientError.http` if they reject it.
+    public func confirm() async throws -> PairedDevice {
+        let wait = max(expiresAt.timeIntervalSinceNow + 15, 15)
+        let result: PairingResult = try await Self.send(session, baseURL, "POST", BelfryPaths.pairingConfirm(pairingID),
+                                                        body: Optional<Empty>.none, timeout: wait)
+        return PairedDevice(pin: serverPin, name: result.serverName, pairedAt: result.pairedAt, permissions: [])
+    }
+
+    /// The user rejected the code or gave up.
+    public func cancel() async {
+        let _: Empty? = try? await Self.send(session, baseURL, "DELETE", BelfryPaths.pairing(pairingID),
+                                             body: Optional<Empty>.none)
+    }
+
+    private struct Empty: Codable {}
+
+    private static func send<Body: Encodable, Response: Decodable>(
+        _ session: URLSession, _ baseURL: URL, _ method: String, _ path: String, body: Body?,
+        timeout: TimeInterval = 60
+    ) async throws -> Response {
+        var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: timeout)
+        request.httpMethod = method
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try BelfryJSON.encoder().encode(body)
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw BelfryClientError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? ""
+            throw BelfryClientError.http(status: http.statusCode, message: message)
+        }
+        if data.isEmpty, let empty = Empty() as? Response { return empty }
+        return try BelfryJSON.decoder().decode(Response.self, from: data)
+    }
+}
+
+/// Accepts whatever key the server presents and records it, for the code to confirm. Used only
+/// by `BelfryPairing`; every other connection pins a known key (`PinningDelegate`).
+final class PairingTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, Sendable {
+    nonisolated(unsafe) let identity: SecIdentity
+    private let observed = Mutex<KeyPin?>(nil)
+
+    init(identity: SecIdentity) {
+        self.identity = identity
+    }
+
+    var observedPin: KeyPin? { observed.withLock { $0 } }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
+        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        handle(challenge)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge) async
+        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        handle(challenge)
+    }
+
+    private func handle(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        switch challenge.protectionSpace.authenticationMethod {
+        case NSURLAuthenticationMethodServerTrust:
+            guard let trust = challenge.protectionSpace.serverTrust,
+                  let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+                  let leaf = chain.first, let key = SecCertificateCopyKey(leaf),
+                  let pin = try? KeyPin(publicKey: key) else {
+                return (.cancelAuthenticationChallenge, nil)
+            }
+            // One server per pairing: a different key later in the exchange fails it.
+            let accepted = observed.withLock { current in
+                if let current { return current == pin }
+                current = pin
+                return true
+            }
+            guard accepted else { return (.cancelAuthenticationChallenge, nil) }
+            return (.useCredential, URLCredential(trust: trust))
+        case NSURLAuthenticationMethodClientCertificate:
+            return (.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
+        default:
+            return (.performDefaultHandling, nil)
+        }
+    }
+}

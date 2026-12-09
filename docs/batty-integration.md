@@ -43,6 +43,52 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
 - Server: `TLSIdentity(secIdentity: identity.secIdentity)` in `BelfryServer.Configuration`.
   Client: `BelfryClient(baseURL:serverPin:identity: identity.secIdentity)`.
 
+## Pairing
+
+Built and tested (issue 0008), except that pairing a *new* device over TLS waits for issue 0007
+(see "Not yet over TLS" below).
+
+- Server: create a `PairingCoordinator(serverName:serverPin:devices:)` with the same
+  `PairedDeviceStore` the server uses, and pass it as `BelfryServer(..., pairing:)`. Pairing is
+  refused (`409`) unless the user has opened it: `open()` starts a 2-minute window
+  (`Limits(window:maxAttempts:)`, default 120 s and 5 attempts; more attempts get `429`);
+  `close()` ends it; a completed pairing closes it (one device per window).
+- Server UI: subscribe to `events()` (`opened`, `request(Request)`, `clientConfirmed`,
+  `paired(PairedDevice)`, `failed(id, PairingError)`, `closed`). Show each `Request`'s
+  `deviceName` and `code`, then call `confirm(id)` or `reject(id)`. `requests` lists the ones
+  waiting. A new device gets `DevicePermissions.standard`; re-pairing a known key keeps its
+  permissions.
+- Client: `BelfryPairing.start(baseURL:identity:deviceName:)` runs the exchange up to the code.
+  Show `pairing.code` and `pairing.serverName`; when the user confirms, `try await
+  pairing.confirm()` waits for the server's user (until the window closes) and returns the
+  server as a `PairedDevice` with no permissions; on mismatch, `await pairing.cancel()`. A
+  rejection or expiry throws `BelfryClientError.http(409, reason)`. From then on use
+  `BelfryClient(baseURL:serverPin: pairing.serverPin, identity:)`.
+- Keep two stores on each Mac: the devices allowed to use this Mac's server, and the servers
+  this Mac paired with. Pairing with a server never lets that server in.
+  `FilePairedDeviceStore(url:)` persists either as JSON (0600 file in a 0700 folder, for example
+  `~/Library/Application Support/<bundle id>/Belfry/paired-devices.json` and
+  `.../paired-servers.json`); it throws on an unreadable file rather than starting empty.
+- Unpair: `BelfryServer.unpair(pin)` removes the device and drops its open streams (close code
+  1008, "device unpaired"); its next handshake fails. Until 0007 the server can't tell streams
+  apart, so it drops every open stream and paired clients reconnect; a revoked device's
+  already-open keep-alive REST connection also lasts until it closes. Client-side unpair is
+  removing the server from the client's store.
+- Wire (all JSON, `Data` as base64): `POST /v1/pairing` `PairingStartRequest { deviceName,
+  publicKey (X9.63), nonceCommitment (SHA-256 of the nonce) }` → `201 PairingStartResponse {
+  pairingID, serverName, serverKeyHash, serverNonce, expiresAt }`; `POST /v1/pairing/{id}/reveal`
+  `PairingRevealRequest { nonce, signature }` → `204`; `POST /v1/pairing/{id}/confirm` →
+  `PairingResult { serverName, serverKeyHash, pairedAt }` (waits for the server's user);
+  `DELETE /v1/pairing/{id}` → `204`. The code is `PairingCode.derive` over both pins and both
+  nonces; the client commits to its nonce before it sees the server's, so a machine in the middle
+  can't search for colliding codes, and signs the transcript with its device key, so it can only
+  pair a key it holds. Over HTTPS the client uses the server key from the handshake and refuses
+  if `serverKeyHash` differs; cleartext is accepted only on loopback (tests).
+- Not yet over TLS: the server's TLS layer admits only paired keys, so an unpaired device can't
+  reach `/v1/pairing` over HTTPS until 0007 lets the server accept unknown keys during the window
+  and restrict those connections to the pairing routes (seams marked `0007` in
+  `BelfryServer.swift`). Re-pairing an already paired device works over TLS today.
+
 ## REST
 
 | Request | Response |
@@ -160,6 +206,11 @@ revision of https://github.com/brennanMKE/Belfry.
   `TerminalInfo`; `metadata` frame; `exited` carries `runtimeMilliseconds`;
   `POST /v1/terminals/{id}/forget`; `PTYProviderError.conflict`; no 403 responses; local tier
   decided (HostProtocol v1 mapping above).
+
+- 2026-12-08: pairing (issue 0008): `PairingCoordinator`, `BelfryServer(pairing:)`,
+  `BelfryServer.unpair(_:)`, `LiveStreams`, `/v1/pairing` routes and models, `BelfryPairing`,
+  `FilePairedDeviceStore`, `DeviceIdentity.publicKeyBytes`, `PairingCode.commitment/sign/verify`.
+  `serveStream` takes an optional `liveStreams`.
 
 ## Later: multiplexed connection
 

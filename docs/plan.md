@@ -62,7 +62,7 @@ is the tower where bats live: Batty's terminals live in it.
 |---|---|---|
 | `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths | done, tested |
 | `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
-| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering) | runs end to end over mTLS; caller identity is a placeholder until PhotonHTTP exposes the peer certificate |
+| `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams) | runs end to end over mTLS; caller identity is a placeholder until PhotonHTTP exposes the peer certificate; pairing a new device over TLS waits for that too (0007) |
 | `BelfryClient` | `BelfryClient` (URLSession, pinning + client certificate delegate), `BelfryStream` | runs end to end over mTLS |
 | `BelfryWebUI` (to add) | static dashboard assets served by the server | not started |
 
@@ -135,8 +135,10 @@ brings the web UI forward from phase 4, with browser control included; its secur
    test target: REST, stream, replay ordering, role enforcement, second controller demotes the
    first, detach keeps the terminal, terminate ends it, protocol mismatch error. No sleeps: await
    `waitUntilRunning`, stream frames and explicit completion signals.
-2. **Pairing:** server-side pairing window, nonce exchange, code confirmation on both sides,
-   paired-device store persisted, revoke drops live connections, rate limits.
+2. **Pairing** (0008, built; new devices over TLS need 0007): server-side pairing window, nonce
+   exchange (the client commits to its nonce first and signs the transcript), code confirmation
+   on both sides, paired-device store persisted (`FilePairedDeviceStore`), revoke drops live
+   streams, rate limits. See docs/batty-integration.md, "Pairing".
 3. **Discovery:** Bonjour `_belfry._tcp` (TXT: protocol version, key-hash prefix), tailnet peers
    from `tailscale status --json` tried on the Belfry port, same-tailnet-user filter.
 4. **Web UI (status):** list of terminals per server with live status events, Terminate,

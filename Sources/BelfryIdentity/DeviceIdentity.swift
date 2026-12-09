@@ -38,6 +38,11 @@ public struct DeviceIdentity: @unchecked Sendable {
 
     public var certificateDER: Data { SecCertificateCopyData(certificate) as Data }
 
+    /// The public key, X9.63 (65 bytes): what `pin` hashes, and what pairing sends.
+    public var publicKeyBytes: Data {
+        SecKeyCopyPublicKey(privateKey).flatMap { SecKeyCopyExternalRepresentation($0, nil) as Data? } ?? Data()
+    }
+
     /// A new identity whose key lives only in memory, for tests and short-lived tools.
     public static func ephemeral(name: String) throws(Error) -> DeviceIdentity {
         let attributes: [String: Any] = [

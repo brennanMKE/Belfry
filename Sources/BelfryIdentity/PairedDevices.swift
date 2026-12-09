@@ -1,6 +1,7 @@
 // PairedDevices.swift
 
 import Foundation
+import os
 
 public struct DevicePermissions: OptionSet, Codable, Sendable, Hashable {
     public let rawValue: Int
@@ -56,4 +57,92 @@ public final class InMemoryPairedDeviceStore: PairedDeviceStore, @unchecked Send
     public func all() -> [PairedDevice] { lock.withLock { Array(devices.values) } }
     public func save(_ device: PairedDevice) { lock.withLock { devices[device.pin] = device } }
     public func remove(_ pin: KeyPin) { lock.withLock { _ = devices.removeValue(forKey: pin) } }
+}
+
+/// Paired devices in a JSON file only the user can read (0600 in a 0700 folder), loaded once
+/// and rewritten on every change. Holds public-key hashes and names, no secrets. A server keeps
+/// the devices allowed to use it in one store; a client keeps the servers it paired with in
+/// another, so pairing with a server never lets that server in.
+public final class FilePairedDeviceStore: PairedDeviceStore, @unchecked Sendable {
+    public enum Error: Swift.Error, Equatable {
+        case unreadable(String)
+    }
+
+    public let url: URL
+    private let lock = NSLock()
+    private var devices: [KeyPin: PairedDevice]
+
+    /// Loads `url`, or starts empty when it doesn't exist. Throws when it exists and can't be
+    /// read, rather than starting empty and forgetting every pairing on the next save.
+    public init(url: URL) throws(Error) {
+        self.url = url
+        guard let data = FileManager.default.contents(atPath: url.path) else {
+            devices = [:]
+            return
+        }
+        do {
+            let list = try JSONDecoder.pairedDevices.decode([PairedDevice].self, from: data)
+            devices = Dictionary(list.map { ($0.pin, $0) }, uniquingKeysWith: { _, new in new })
+        } catch {
+            throw .unreadable("\(error)")
+        }
+    }
+
+    public func device(for pin: KeyPin) -> PairedDevice? { lock.withLock { devices[pin] } }
+    public func all() -> [PairedDevice] { lock.withLock { Array(devices.values) } }
+
+    public func save(_ device: PairedDevice) {
+        lock.withLock {
+            devices[device.pin] = device
+            write()
+        }
+    }
+
+    public func remove(_ pin: KeyPin) {
+        lock.withLock {
+            guard devices.removeValue(forKey: pin) != nil else { return }
+            write()
+        }
+    }
+
+    private static let logger = Logger(subsystem: "Belfry", category: "PairedDevices")
+
+    private func write() {
+        let list = devices.values.sorted { $0.pairedAt < $1.pairedAt }
+        do {
+            let data = try JSONEncoder.pairedDevices.encode(list)
+            let folder = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let temporary = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString)")
+            guard FileManager.default.createFile(atPath: temporary.path, contents: data,
+                                                 attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            guard rename(temporary.path, url.path) == 0 else {
+                let code = errno
+                try? FileManager.default.removeItem(at: temporary)
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
+        } catch {
+            Self.logger.error("Couldn't save paired devices: \(String(describing: error), privacy: .public)")
+        }
+    }
+}
+
+extension JSONEncoder {
+    fileprivate static var pairedDevices: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        return encoder
+    }
+}
+
+extension JSONDecoder {
+    fileprivate static var pairedDevices: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
 }
