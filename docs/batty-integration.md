@@ -41,8 +41,12 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
     default. Needs a keychain access group, so only a bundled app with a provisioning profile can
     use it. Untested; Batty does not use it. Only the gateway holds the device key.
 - `swift test` uses in-memory keys and temporary files only; nothing needs an entitlement.
-- Server: `TLSIdentity(secIdentity: identity.secIdentity)` in `BelfryServer.Configuration`.
-  Client: `BelfryClient(baseURL:serverPin:identity: identity.secIdentity)`.
+- Server: `try BelfryServer.Configuration(host:port:identity: deviceIdentity, info:)` (issue
+  0019; throws if the identity can't be used for TLS). Client: `BelfryClient(baseURL:serverPin:
+  identity: deviceIdentity, token:)`; `BelfryPairing.start(baseURL:identity:deviceName:)` already
+  takes a `DeviceIdentity`. None of these needs `import NetworkTransport` or a PhotonHTTP
+  dependency. The `TLSIdentity?` and `SecIdentity?` initializers remain (a nil identity is
+  cleartext, for tests).
 
 ## Pairing
 
@@ -544,6 +548,12 @@ revision of https://github.com/brennanMKE/Belfry.
   client gets `500 the server couldn't save the pairing`). **Batty changes:** add `try` at those
   call sites; a custom `PairedDeviceStore`/`AccountStore` marks `save`/`remove`/`update`
   `throws`; handle `PairingError.storeFailed` in the pairing UI.
+- 2026-12-08: `DeviceIdentity` initializers (issue 0019): `BelfryServer.Configuration(host:port:
+  identity: DeviceIdentity, info:streamKeepalive:) throws` and `BelfryClient(baseURL:serverPin:
+  identity: DeviceIdentity, token:)`. Existing initializers unchanged. **Batty changes:** replace
+  `TLSIdentity(secIdentity: identity.secIdentity)` with the identity itself (adding `try` before
+  `.init`/`Configuration(`), pass `identity:` instead of `identity.secIdentity` to
+  `BelfryClient`, and drop the test-only PhotonHTTP / `NetworkTransport` dependency.
 
 ## Later: multiplexed connection
 

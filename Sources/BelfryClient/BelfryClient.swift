@@ -46,6 +46,11 @@ public final class BelfryClient: Sendable {
         self.session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
     }
 
+    /// Presents this Mac's device identity as the client certificate.
+    public convenience init(baseURL: URL, serverPin: KeyPin?, identity: DeviceIdentity, token: BelfryTokenProvider? = nil) {
+        self.init(baseURL: baseURL, serverPin: serverPin, identity: identity.secIdentity, token: token)
+    }
+
     deinit {
         session.invalidateAndCancel()
     }

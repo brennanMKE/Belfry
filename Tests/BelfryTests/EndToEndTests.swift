@@ -6,7 +6,6 @@ import BelfryProtocol
 @testable import BelfryServer
 import Foundation
 import HTTPCore
-import NetworkTransport
 import Testing
 
 /// A BelfryServer on loopback with mutual TLS and real self-signed identities.
@@ -29,8 +28,8 @@ struct LoopbackServer {
         })
         let provider = EchoProvider()
         let server = BelfryServer(
-            configuration: .init(host: "127.0.0.1", port: 0,
-                                 identity: try TLSIdentity(secIdentity: serverIdentity.secIdentity),
+            configuration: try .init(host: "127.0.0.1", port: 0,
+                                 identity: serverIdentity,
                                  info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex)),
             provider: provider, devices: devices, pairing: nil, account: account)
         let (listening, listeningContinuation) = AsyncStream<[String]>.makeStream()

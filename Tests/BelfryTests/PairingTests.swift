@@ -5,7 +5,6 @@ import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
 import Foundation
-import NetworkTransport
 import Synchronization
 import Testing
 
@@ -374,9 +373,9 @@ struct PairingServer {
 @Suite(.timeLimit(.minutes(1))) struct PairingEndToEndTests {
     func makeServer(identity: DeviceIdentity, devices: any PairedDeviceStore, tls: Bool,
                     pairing: PairingCoordinator?, account: AccountBinding? = nil) throws -> BelfryServer {
-        BelfryServer(configuration: .init(identity: tls ? try TLSIdentity(secIdentity: identity.secIdentity) : nil,
-                                          info: ServerInfo(name: "mini", serverVersion: "test", keyHash: identity.pin.hex)),
-                     provider: EchoProvider(), devices: devices, pairing: pairing, account: account)
+        let info = ServerInfo(name: "mini", serverVersion: "test", keyHash: identity.pin.hex)
+        return BelfryServer(configuration: tls ? try .init(identity: identity, info: info) : .init(info: info),
+                            provider: EchoProvider(), devices: devices, pairing: pairing, account: account)
     }
 
     /// Answers the next pairing request on the server, after checking its code is `expected`.
@@ -424,7 +423,7 @@ struct PairingServer {
             try makeServer(identity: serverIdentity, devices: serverDevices, tls: true, pairing: nil))
         do {
             let pinned = try #require(clientServers.all().first)
-            let client = BelfryClient(baseURL: secure.url, serverPin: pinned.pin, identity: clientIdentity.secIdentity)
+            let client = BelfryClient(baseURL: secure.url, serverPin: pinned.pin, identity: clientIdentity)
             #expect(try await client.info().keyHash == serverIdentity.pin.hex)
             try await secure.shutdown()
         } catch {
@@ -544,7 +543,7 @@ struct PairingServer {
         do {
             // While the window is open an unknown key gets through the handshake, but only to
             // info and pairing.
-            let early = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)
+            let early = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
             #expect(try await early.info().keyHash == serverIdentity.pin.hex)
             let notPaired = BelfryClientError.http(status: 409, message: "not permitted: this device is not paired")
             await #expect(throws: notPaired) { _ = try await early.terminals() }
@@ -564,7 +563,7 @@ struct PairingServer {
             #expect(await coordinator.isOpen == false)
 
             // Paired, the same key lists, creates and streams; the device is told apart by its key.
-            let client = BelfryClient(baseURL: running.url, serverPin: server.pin, identity: clientIdentity.secIdentity)
+            let client = BelfryClient(baseURL: running.url, serverPin: server.pin, identity: clientIdentity)
             #expect(try await client.device() == DeviceInfo(deviceName: "MacBook", keyHash: clientIdentity.pin.hex,
                                                             permissions: ["controlOwn", "observeOthers"]))
             let created = try await client.create(CreateTerminalRequest(command: "echo"))
@@ -579,7 +578,7 @@ struct PairingServer {
 
             // The window closed with the pairing, so another unknown key fails the handshake.
             let late = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin,
-                                    identity: try DeviceIdentity.ephemeral(name: "late").secIdentity)
+                                    identity: try DeviceIdentity.ephemeral(name: "late"))
             await #expect(throws: (any Error).self) { _ = try await late.info() }
             try await running.shutdown()
         } catch {
@@ -599,7 +598,7 @@ struct PairingServer {
             await #expect(throws: (any Error).self) {
                 _ = try await BelfryPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook")
             }
-            let client = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)
+            let client = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
             await #expect(throws: (any Error).self) { _ = try await client.info() }
             #expect(devices.all().isEmpty)
             try await running.shutdown()
@@ -616,9 +615,9 @@ struct PairingServer {
         let server = try makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: nil)
         let running = try await PairingServer.start(server)
         do {
-            let setup = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)
+            let setup = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
             let created = try await setup.create(CreateTerminalRequest(command: "echo"))
-            let streaming = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)
+            let streaming = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
             let stream = streaming.stream(created.id, role: .controller)
             let frames = FrameReader(stream)
             #expect(try await frames.next() == .replayEnd)
@@ -630,7 +629,7 @@ struct PairingServer {
             await #expect(throws: (any Error).self) {
                 while true { _ = try await frames.next() }
             }
-            let fresh = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity.secIdentity)
+            let fresh = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
             await #expect(throws: (any Error).self) { try await fresh.info() }
             try await running.shutdown()
         } catch {

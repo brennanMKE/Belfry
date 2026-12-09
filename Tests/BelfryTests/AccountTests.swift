@@ -570,11 +570,11 @@ final class TokenSource: Sendable {
 
             // The newly paired device needs both its key and the owner's token.
             let tokens = TokenSource(issuer: issuer)
-            let client = BelfryClient(baseURL: running.url, serverPin: pairing.serverPin, identity: clientIdentity.secIdentity,
+            let client = BelfryClient(baseURL: running.url, serverPin: pairing.serverPin, identity: clientIdentity,
                                       token: tokens.provider)
             let created = try await client.create(CreateTerminalRequest(command: "echo"))
             #expect(created.creator == .device(name: "MacBook", keyHash: clientIdentity.pin.hex))
-            let anonymous = BelfryClient(baseURL: running.url, serverPin: pairing.serverPin, identity: clientIdentity.secIdentity)
+            let anonymous = BelfryClient(baseURL: running.url, serverPin: pairing.serverPin, identity: clientIdentity)
             await #expect(throws: BelfryClientError.unauthorized(BelfryAuthChallenge(description: "sign in: this server needs its owner's token"))) {
                 _ = try await anonymous.terminals()
             }

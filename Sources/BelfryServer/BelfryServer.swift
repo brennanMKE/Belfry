@@ -39,6 +39,14 @@ public struct BelfryServer: Sendable {
             self.info = info
             self.streamKeepalive = streamKeepalive
         }
+
+        /// Serves TLS with this Mac's device identity, so callers needn't build a `TLSIdentity`.
+        /// Throws when the identity can't be used for TLS.
+        public init(host: String = "127.0.0.1", port: UInt16 = 0, identity: DeviceIdentity, info: ServerInfo,
+                    streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive) throws {
+            self.init(host: host, port: port, identity: try TLSIdentity(secIdentity: identity.secIdentity), info: info,
+                      streamKeepalive: streamKeepalive)
+        }
     }
 
     /// Ping after 20 s of silence, drop 10 s later: a vanished peer is gone within about 30 s.
