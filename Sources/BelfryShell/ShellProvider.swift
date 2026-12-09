@@ -77,6 +77,8 @@ public actor ShellProvider: LocalPTYProvider {
         let secrets: ProcessSecrets
         var clientMetadata: String?
         var scrollback = Data()
+        /// Output was dropped from the front of `scrollback`.
+        var trimmed = false
         var attachments: [UUID: ShellAttachment] = [:]
         var controller: UUID?
         var grid: TerminalGrid
@@ -234,6 +236,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.info.labels = labels
             frame = .metadata(TerminalMetadata(labels: labels))
         case .attention(let attention):
+            if attention != session.info.attention { session.info.lastAttentionAt = Date() }
             session.info.attention = attention
             frame = .status(session.info.statusReport)
         case .status(let status):
@@ -247,6 +250,13 @@ public actor ShellProvider: LocalPTYProvider {
 
     public func secrets(for id: String) async -> ProcessSecrets? {
         sessions[id]?.secrets
+    }
+
+    public func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail {
+        guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        return TerminalOutputTail(bytes: Data(session.scrollback.suffix(max(0, maxBytes))), grid: session.grid,
+                                  state: session.info.state, lastOutputAt: session.info.lastOutputAt,
+                                  truncated: session.trimmed || session.scrollback.count > maxBytes)
     }
 
     public func terminate(_ id: String, by client: ClientIdentity) async throws {
@@ -298,9 +308,13 @@ public actor ShellProvider: LocalPTYProvider {
         switch frame {
         case .input(let bytes):
             session.process.write(bytes)
+            session.info.lastInputAt = Date()
+            sessions[id] = session
         case .sequencedInput(let seq, let bytes):
             guard let outlet = session.attachments[attachment]?.outlet else { return }
             session.process.write(bytes) { outlet.yield(.inputAck(seq: seq)) }
+            session.info.lastInputAt = Date()
+            sessions[id] = session
         case .closeInput:
             session.attachments[attachment]?.outlet.yield(.error("closeInput applies only to pipe processes"))
         case .resize(let grid):
@@ -337,6 +351,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.scrollback.append(bytes)
             if session.scrollback.count > configuration.scrollbackLimit {
                 session.scrollback.removeFirst(session.scrollback.count - configuration.scrollbackLimit)
+                session.trimmed = true
             }
             session.info.lastOutputAt = Date()
             send(.output(bytes), to: Array(session.attachments.keys), in: &session)
@@ -359,7 +374,10 @@ public actor ShellProvider: LocalPTYProvider {
             session.info.controller = nil
             Self.updateCounts(&session)
             let keep = configuration.endedRetention.scrollbackBytes
-            if session.scrollback.count > keep { session.scrollback = Data(session.scrollback.suffix(keep)) }
+            if session.scrollback.count > keep {
+                session.scrollback = Data(session.scrollback.suffix(keep))
+                session.trimmed = true
+            }
             exits += 1
             session.endedOrder = exits
             notify = true

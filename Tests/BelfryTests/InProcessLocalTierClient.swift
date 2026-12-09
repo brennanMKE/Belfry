@@ -68,6 +68,10 @@ struct InProcessLocalTierClient: LocalTierClient {
         try await Self.map { try await tier.updateLabels(id, request, secret: secret) }
     }
 
+    func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult {
+        try await Self.map { try await tier.output(id, request) }
+    }
+
     func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
         let attachment = try await Self.map { try await tier.attach(id, role: role, for: identity, secret: secret) }
         let stream = InProcessStream(attachment: attachment)

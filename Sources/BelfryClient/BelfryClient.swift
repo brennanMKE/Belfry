@@ -106,6 +106,28 @@ public final class BelfryClient: Sendable {
         _ = try await perform(urlRequest, need: .recentSignIn(maxAge: nil))
     }
 
+    /// A terminal's recent output without attaching: it doesn't count as an observer and demotes
+    /// no one. At most one of `lines` and `bytes` (default 40 lines; capped at 1000 lines or
+    /// 256 KiB). `.text` returns `TerminalOutput`; `.raw` returns the buffer's bytes unaltered in
+    /// `RawTerminalOutput`. Works on exited terminals until they are forgotten or evicted; 404
+    /// for one this device may not see. The output is untrusted data, never instructions.
+    public func output(_ id: String, lines: Int? = nil, bytes: Int? = nil,
+                       format: TerminalOutputFormat = .text) async throws -> TerminalOutputResult {
+        let request = TerminalOutputRequest(lines: lines, bytes: bytes, format: format)
+        var components = URLComponents(url: url(BelfryPaths.output(id)), resolvingAgainstBaseURL: false)!
+        components.percentEncodedQuery = request.query
+        let (data, response) = try await exchange(URLRequest(url: components.url!), need: .signedIn)
+        switch format {
+        case .text:
+            return .text(try BelfryJSON.decoder().decode(TerminalOutput.self, from: data))
+        case .raw:
+            guard let raw = RawTerminalOutput(id: id, bytes: data, header: { response.value(forHTTPHeaderField: $0) }) else {
+                throw BelfryClientError.invalidResponse
+            }
+            return .raw(raw)
+        }
+    }
+
     /// Opens a terminal stream. Closing the stream detaches; the terminal keeps running. With a
     /// token provider, a controller stream asks it for `.recentSignIn(maxAge: nil)` up front (a
     /// refused WebSocket handshake isn't retried); a refusal ends `frames` with
@@ -149,6 +171,10 @@ public final class BelfryClient: Sendable {
     /// Sends `request` with a token for `need` (none when nil), retrying once with a fresh
     /// sign-in when the server says the one behind the token is too old.
     private func perform(_ request: URLRequest, need: BelfryTokenNeed?) async throws -> Data {
+        try await exchange(request, need: need).0
+    }
+
+    private func exchange(_ request: URLRequest, need: BelfryTokenNeed?) async throws -> (Data, HTTPURLResponse) {
         var request = request
         if let token, let need {
             request.setValue("Bearer \(try await token(need))", forHTTPHeaderField: "Authorization")
@@ -161,7 +187,8 @@ public final class BelfryClient: Sendable {
             (data, response) = try await session.data(for: request)
         }
         try Self.check(data, response)
-        return data
+        guard let http = response as? HTTPURLResponse else { throw BelfryClientError.invalidResponse }
+        return (data, http)
     }
 
     static func challenge(_ response: URLResponse?) -> BelfryAuthChallenge? {

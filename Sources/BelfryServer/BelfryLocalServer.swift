@@ -16,7 +16,7 @@ import WebSockets
 /// 0700, and every request and stream upgrade is refused unless the peer's uid (from the kernel)
 /// is the server's. Callers name themselves in `Belfry-Client` and pass a per-process secret in
 /// `Belfry-Secret`; `LocalTier` applies the rules. Serves the `BelfryLocalPaths` routes, the
-/// terminal list, create, end and forget routes, `GET /v1/info` and `/v1/stream`. Never logs
+/// terminal list, output, create, end and forget routes, `GET /v1/info` and `/v1/stream`. Never logs
 /// argv, env, secrets or terminal input and output.
 public struct BelfryLocalServer: Sendable {
     public struct Configuration: Sendable {
@@ -150,6 +150,12 @@ public struct BelfryLocalServer: Sendable {
                 try await Self.respond {
                     try await tier.forget(try Self.id(context), by: try Self.client(request))
                     return HTTPResponse(status: .noContent)
+                }
+            }
+            GET("\(BelfryPaths.terminals)/:id/output") { request, context in
+                try await Self.respond {
+                    let read = try TerminalOutputReader.request(fromQuery: request.string(of: request.query))
+                    return try TerminalOutputReader.response(try await tier.output(try Self.id(context), read))
                 }
             }
             POST(BelfryLocalPaths.terminals) { request, _ in

@@ -87,6 +87,9 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String] {
         try await base.updateLabels(id, request, secret: secret)
     }
+    func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult {
+        try await base.output(id, request)
+    }
     func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
         let stream = try await base.attach(id, role: role, secret: secret)
         attached.yield(id)

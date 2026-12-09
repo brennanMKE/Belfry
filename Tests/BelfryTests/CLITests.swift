@@ -49,7 +49,8 @@ final class CLIFixture: Sendable {
     }
 
     func run(_ arguments: [String], env: [String: String] = [:], socket: Bool = true, stdin: String = "",
-             files: [String: String] = [:], sleep: @escaping @Sendable (Duration) async throws -> Void = never) async -> CLIOutput {
+             files: [String: String] = [:], sleep: @escaping @Sendable (Duration) async throws -> Void = never,
+             now: @escaping @Sendable () -> Date = { Date() }) async -> CLIOutput {
         var environment = env
         if socket, environment["BELFRY_SOCKET"] == nil { environment["BELFRY_SOCKET"] = server?.path ?? "/tmp/belfry-test.sock" }
         let tier = tier
@@ -67,7 +68,8 @@ final class CLIFixture: Sendable {
             connect: { path, client in
                 guard server != nil else { return InProcessLocalTierClient(tier: tier, client: client, attached: sink) }
                 return AnnouncingLocalTierClient(base: UnixSocketLocalTierClient(socketPath: path, client: client), attached: sink)
-            })
+            },
+            now: now)
         return await BelfryCLI.run(arguments, context: context)
     }
 
@@ -220,9 +222,9 @@ final class CLIFixture: Sendable {
         let build = try await fixture.create(client: "kolo", labels: ["role": "build", "task": "1"])
         let review = try await fixture.create(client: "batty", labels: ["role": "review"])
 
-        let all = await fixture.run(["list"])
-        #expect(all.stdout.hasPrefix("ID\tSTATE\tKIND\tCREATOR\tATTENTION\tTITLE\tLABELS\n"))
-        #expect(all.stdout.contains("\(build.id)\trunning\tterminal\tlocal:kolo\tnone\tclaude\trole=build,task=1\n"))
+        let all = await fixture.run(["list"], now: { build.createdAt.addingTimeInterval(125) })
+        #expect(all.stdout.hasPrefix("ID\tSTATE\tKIND\tCREATOR\tATTENTION\tIDLE\tTITLE\tLABELS\n"))
+        #expect(all.stdout.contains("\(build.id)\trunning\tterminal\tlocal:kolo\tnone\t2m\tclaude\trole=build,task=1\n"))
 
         let filtered = await fixture.run(["list", "--label", "role=build", "--label", "task=1", "--json"])
         let terminals = try BelfryJSON.decoder().decode([TerminalInfo].self, from: Data(filtered.stdout.utf8))
@@ -263,7 +265,9 @@ final class CLIFixture: Sendable {
         let raw = await fixture.run(["output", created.id, "--raw"]).stdout
         #expect(Array(raw.utf8).starts(with: Array("\u{1B}[1mhello\u{1B}[0m\r\na".utf8)))
         let json = await fixture.run(["output", created.id, "--json", "--lines", "1"])
-        #expect(json.stdout == #"{"id":"\#(created.id)","text":"-n"}"# + "\n")
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(json.stdout.utf8)) as? [String: Any])
+        #expect(Set(object.keys) == ["id", "state", "truncated", "text"])
+        #expect(object["id"] as? String == created.id && object["text"] as? String == "-n" && object["truncated"] as? Bool == true)
 
         #expect(await fixture.run(["send", "nope", "x"]).exitCode == .notFound)
         #expect(await fixture.run(["send"]).exitCode == .usage)

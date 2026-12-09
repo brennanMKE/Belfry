@@ -20,6 +20,8 @@ public struct CLIContext: Sendable {
     public var writePrivateFile: @Sendable (String, Data) throws -> Void
     public var sleep: @Sendable (Duration) async throws -> Void
     public var connect: @Sendable (_ socketPath: String, _ client: String) -> any LocalTierClient
+    /// The time `list` measures idle time from.
+    public var now: @Sendable () -> Date
 
     public init(environment: [String: String], readStandardInput: @escaping @Sendable () -> Data = { Data() },
                 readFile: @escaping @Sendable (String) throws -> Data = { try Data(contentsOf: URL(fileURLWithPath: $0)) },
@@ -27,13 +29,15 @@ public struct CLIContext: Sendable {
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 connect: @escaping @Sendable (String, String) -> any LocalTierClient = {
                     UnixSocketLocalTierClient(socketPath: $0, client: $1)
-                }) {
+                },
+                now: @escaping @Sendable () -> Date = { Date() }) {
         self.environment = environment
         self.readStandardInput = readStandardInput
         self.readFile = readFile
         self.writePrivateFile = writePrivateFile
         self.sleep = sleep
         self.connect = connect
+        self.now = now
     }
 
     public static func live() -> CLIContext {
@@ -52,8 +56,21 @@ public struct CLIContext: Sendable {
 /// What a run printed and how it exited.
 public struct CLIOutput: Sendable, Equatable {
     public var exitCode: ExitCode
-    public var stdout: String
+    /// Exactly what goes to stdout; `output --raw` bytes need not be UTF-8.
+    public var stdoutData: Data
     public var stderr: String
+
+    init(exitCode: ExitCode, stdout: String, stderr: String) {
+        self.init(exitCode: exitCode, stdoutData: Data(stdout.utf8), stderr: stderr)
+    }
+
+    init(exitCode: ExitCode, stdoutData: Data, stderr: String) {
+        self.exitCode = exitCode
+        self.stdoutData = stdoutData
+        self.stderr = stderr
+    }
+
+    public var stdout: String { String(decoding: stdoutData, as: UTF8.self) }
 }
 
 struct CLIFailure: Error {
@@ -68,10 +85,8 @@ public enum BelfryCLI {
     public static let defaultTimeout: Duration = .seconds(60)
 
     public static func run(_ arguments: [String], context: CLIContext) async -> CLIOutput {
-        var output = ""
         do {
-            output = try await dispatch(arguments, context: context)
-            return CLIOutput(exitCode: .ok, stdout: output, stderr: "")
+            return CLIOutput(exitCode: .ok, stdoutData: try await dispatch(arguments, context: context), stderr: "")
         } catch let failure as CLIFailure {
             return CLIOutput(exitCode: failure.code, stdout: "", stderr: "belfry: \(oneLine(failure.message))\n")
         } catch let error as UsageError {
@@ -88,26 +103,26 @@ public enum BelfryCLI {
         text.split(whereSeparator: \.isNewline).joined(separator: " ")
     }
 
-    private static func dispatch(_ arguments: [String], context: CLIContext) async throws -> String {
+    private static func dispatch(_ arguments: [String], context: CLIContext) async throws -> Data {
         guard let name = arguments.first else {
             throw UsageError("no verb; run `belfry capabilities`")
         }
-        if name == "--help" || name == "-h" { return Verbs.capabilities }
+        if name == "--help" || name == "-h" { return Data(Verbs.capabilities.utf8) }
         guard let verb = Verbs.named(name) else { throw UsageError("unknown verb \(name); run `belfry capabilities`") }
         let parsed = try ArgumentParser.parse(Array(arguments.dropFirst()), flags: verb.flags + Verbs.globalFlags)
-        if parsed.has("help") { return Verbs.help(for: verb) }
+        if parsed.has("help") { return Data(Verbs.help(for: verb).utf8) }
         let json = parsed.has("json")
 
         switch verb.name {
         case "capabilities":
-            return json ? try encode(Verbs.all) : Verbs.capabilities
+            return Data((json ? try encode(Verbs.all) : Verbs.capabilities).utf8)
         case "help":
-            guard let topic = parsed.positionals.first else { return Verbs.capabilities }
+            guard let topic = parsed.positionals.first else { return Data(Verbs.capabilities.utf8) }
             guard let spec = Verbs.named(topic) else { throw UsageError("unknown verb \(topic)") }
-            return Verbs.help(for: spec)
+            return Data(Verbs.help(for: spec).utf8)
         case "context":
             let text = Verbs.context(terminalID: context.environment[BelfryEnvironment.terminalID])
-            return json ? try encode(["text": text]) : text
+            return Data((json ? try encode(["text": text]) : text).utf8)
         default:
             break
         }

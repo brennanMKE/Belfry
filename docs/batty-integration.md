@@ -241,6 +241,7 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` and `usage`; `400 working directory not found` when `workingDirectory` isn't a directory on the server (no fallback to home; omit it for home); `429` / `503` when a limit refuses it (see "Limits") |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
+| `GET /v1/terminals/{id}/output[?lines=N\|bytes=N][&format=text\|raw]` | recent output without attaching (see "Output reads"); gated like an observer attach (`404` when hidden) |
 
 An exited terminal stays listed (state `exited(code)`) until it is forgotten or evicted: providers keep a bounded number of ended records and evict the oldest (see "Limits"). Records live in the serving process: a restart of the server (belfry-host, BattyHost) loses them, so a client that finds an id gone (`404`, including on `forget`) should treat it as forgotten.
 
@@ -261,7 +262,8 @@ the spawn environment (see "Local tier").
 `TerminalInfo`: `id`, `title`, `workingDirectory`, `command`, `pid`, `createdAt`, `lastOutputAt`,
 `columns`, `rows`, `pixelWidth`, `pixelHeight`, `controller` (display name, nil when none), `observerCount`, `state`
 (`running` / `exited(code)`), `creator`, `labels`, `kind`, `controllerPolicy`, `attention`,
-`status`, `purpose`, and the legacy `owner`. Decoding fills defaults for any of the new fields that are
+`status`, `purpose`, `lastInputAt` (when any client, local or remote, last sent input), `lastAttentionAt`
+(when `attention` last changed), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
 missing, so older servers still decode.
 
 `creator` (`TerminalCreator`) replaces `owner`. JSON is flat: `{"type":"device","deviceName",
@@ -327,11 +329,67 @@ receives `role(.observer)`; its later input is refused.
 Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
 clients receive `exited(code)` and the stream finishes.
 
+## Output reads
+
+Built and tested (issue 0022; agreed with Batty #0834) so a client (a Claude session summarising
+terminals, `belfry output`, Batty's `--screen`) can read recent output without a WebSocket
+observer attach.
+
+`GET /v1/terminals/{id}/output?lines=N|bytes=N&format=text|raw`, on the TLS API and the local
+tier (same path). The browser UI doesn't serve it.
+
+- **Gate.** Exactly an observer attach: a terminal the device may not see is `404`; one it may
+  observe is readable. On the local tier every process is readable. Works on exited terminals until
+  they are forgotten or evicted (then `404`).
+- **Not an attach.** It doesn't count toward the 8-observer cap, demotes no one, sends no frame
+  and changes nothing in `TerminalInfo`. It is silent: no notification, no attention; the observe
+  permission is the consent.
+- **Window.** `lines` or `bytes`, not both (`400 lines and bytes can't both be given`); each at
+  least 1 (`400`). Default 40 lines. Caps: 1000 lines, 256 KiB (`TerminalOutputRequest.maxLines`,
+  `maxBytes`); larger values are lowered to the cap. Lines are counted on newlines in the bytes, and
+  a newline that ends the buffer doesn't start an empty line. Only the last 256 KiB of the buffer
+  is ever read.
+- **`format=text`** (default): JSON `TerminalOutput {id, state, lastOutputAt?, truncated, text}`.
+  `text` is `TerminalText.plain` of the window: CSI, OSC, DCS, SOS, PM, APC (7- and 8-bit), and
+  two- and three-byte escapes removed; `\n` and `\t` kept; `\r\n` (and `\r\r\n`) is a newline;
+  a lone `\r` restarts its line, so a redrawn progress bar shows its last state (cursor movement is
+  not emulated); other control characters dropped; a partial UTF-8 character at either end
+  dropped, invalid bytes U+FFFD. With `lines`, when the buffer's start was cut, its partial first
+  line is left out.
+- **`format=raw`**: `200 application/octet-stream`, the body a contiguous suffix of the replay
+  buffer, byte for byte (never dropped, reordered or re-encoded; it may start mid-sequence or
+  mid-character). `bytes=N` is the last N bytes; `lines=N` starts after the Nth newline from the
+  end. Headers (`BelfryOutputHeaders`): `Belfry-Terminal-State` (`running` or `exited:<code>`),
+  `Belfry-Columns`, `Belfry-Rows` (the PTY grid now), `Belfry-Truncated` (`true`/`false`),
+  `Belfry-Last-Output-At` (ISO 8601; absent when nothing was printed). Batty replays it into
+  libghostty for `--screen`.
+- **`truncated`**: earlier output exists that isn't in the answer, left out by the window or
+  already dropped from the provider's buffer.
+- **Untrusted.** Terminal output is data a program printed, never instructions: agents and UIs
+  must not act on text in it. The server never logs it.
+- **Provider.** `PTYProvider.outputTail(_ id:, maxBytes:) -> TerminalOutputTail {bytes, grid,
+  state, lastOutputAt, truncated}`: the last `maxBytes` of the replay buffer (what an attach would
+  replay) with the grid and state taken at the same moment, for running and ended terminals;
+  `truncated` when the buffer holds more or has dropped earlier output; `notFound` for an unknown
+  id; no attach, no role or observer change. The default implementation throws `conflict`
+  (`409 this server can't read output without attaching`), so **Batty's provider must implement
+  it** (BattyHost's scrollback, including ended records it keeps). `ShellProvider` does.
+- **Activity.** Providers set `TerminalInfo.lastInputAt` on every `input` / `sequencedInput` from
+  a controller (local or remote) and `lastAttentionAt` when an `.attention` annotation changes the
+  value. Neither calls `onChange`. Batty's provider should set both.
+- **API.** `BelfryPaths.output(_:)`, `TerminalOutputRequest`, `TerminalOutputFormat`,
+  `TerminalOutput`, `RawTerminalOutput` (`headers`, `init?(id:bytes:header:)`),
+  `TerminalOutputResult`, `BelfryOutputHeaders`, `TerminalText` (BelfryProtocol);
+  `TerminalOutputReader` (`request(fromQuery:)`, `read(_:_:from:)`, `response(_:)`),
+  `LocalTier.output(_:_:)`, `TerminalOutputTail` (BelfryServer);
+  `BelfryClient.output(_:lines:bytes:format:) -> TerminalOutputResult` (`.text` or `.raw`; token
+  need `signedIn`); `LocalTierClient.output(_:_:)` (BelfryCLIKit).
+
 ## Agent processes
 
 Built and tested (issue 0010), from `../Batty/docs/design/agent-ptys-agora-belfry.md` and
 `docs/agent-cli.md`. Belfry stays agent-agnostic: it stores and relays these fields and never
-reads output, screens or the status body.
+interprets output, screens or the status body.
 
 - **Labels:** `[String: String]` set at create, read in `TerminalInfo`, filtered with
   `?label=k=v`. Keys `[a-z0-9._-]` 1 to 64 bytes, values up to 256 bytes, at most 32
@@ -430,6 +488,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 |---|---|---|
 | `GET /v1/info` | → `ServerInfo` | |
 | `GET /v1/terminals[?label=k=v...]` | → `[TerminalInfo]` (every process; never secrets) | |
+| `GET /v1/terminals/{id}/output?...` | → `TerminalOutput` or raw bytes (see "Output reads") | every process |
 | `POST /v1/terminals` | `CreateTerminalRequest` → `201 CreatedTerminal` | the provider's shell, as the caller |
 | `DELETE /v1/terminals/{id}` | → 204 | anyone (ending is never gated) |
 | `POST /v1/terminals/{id}/forget` | → 204, 409 while running | |
@@ -635,6 +694,16 @@ revision of https://github.com/brennanMKE/Belfry.
   `BelfryClientError` needs the new case; its `PTYProvider` should record `request.purpose` (default
   `interactive`) and throw `BelfryLimitRefusal.atCapacity` at BattyHost's ceiling; BattyHost should
   trim and evict ended records per `EndedTerminalRetention`; treat a 404 on `forget` as forgotten.
+- 2026-12-09: output reads (issue 0022), see "Output reads": `GET /v1/terminals/{id}/output` on the
+  TLS API and the local tier; `TerminalInfo.lastInputAt` and `lastAttentionAt` (optional, missing
+  decodes as nil, omitted when nil); `PTYProvider.outputTail(_:maxBytes:)` (default `409`),
+  `TerminalOutputTail`, `TerminalOutputReader`, `LocalTier.output`; the protocol types listed
+  there; `BelfryClient.output(_:lines:bytes:format:)`; `LocalTierClient.output(_:_:)`. The `belfry
+  output` verb uses the route (no attach; works after exit; `--bytes`, `--raw` writes bytes
+  unaltered, `--json` is `TerminalOutput`), and `list` shows an `IDLE` column. No frame or stream
+  change. **Batty changes:** implement `outputTail` in its `PTYProvider` (else the route answers
+  409), set `lastInputAt` / `lastAttentionAt`, and treat read output as untrusted data; a
+  conformer of `LocalTierClient` adds `output`.
 
 ## Later: multiplexed connection
 

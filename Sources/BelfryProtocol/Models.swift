@@ -27,6 +27,8 @@ public enum BelfryPaths {
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
     /// POST: drop an exited terminal's record once the client has shown it.
     public static func forget(_ id: String) -> String { "\(terminals)/\(id)/forget" }
+    /// GET with `TerminalOutputRequest.query`: recent output without attaching.
+    public static func output(_ id: String) -> String { "\(terminals)/\(id)/output" }
 }
 
 public struct ServerInfo: Codable, Sendable, Equatable {
@@ -123,13 +125,17 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var status: TerminalStatus?
     /// As the creator declared it at create; `interactive` when missing.
     public var purpose: TerminalPurpose
+    /// When any client, local or remote, last sent input; nil when none has (or from older servers).
+    public var lastInputAt: Date?
+    /// When `attention` last changed; nil when it never has (or from older servers).
+    public var lastAttentionAt: Date?
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running,
                 creator: TerminalCreator? = nil, labels: [String: String] = [:], kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
-                purpose: TerminalPurpose = .interactive) {
+                purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil) {
         self.id = id
         self.title = title
         self.workingDirectory = workingDirectory
@@ -151,6 +157,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.attention = attention
         self.status = status
         self.purpose = purpose
+        self.lastInputAt = lastInputAt
+        self.lastAttentionAt = lastAttentionAt
     }
 
     /// The device creator as a `TerminalOwner`; nil for local or unknown creators.
@@ -171,6 +179,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
+        case lastInputAt, lastAttentionAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -200,6 +209,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         attention = try c.decodeIfPresent(TerminalAttention.self, forKey: .attention) ?? .none
         status = try c.decodeIfPresent(TerminalStatus.self, forKey: .status)
         purpose = try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose) ?? .interactive
+        lastInputAt = try c.decodeIfPresent(Date.self, forKey: .lastInputAt)
+        lastAttentionAt = try c.decodeIfPresent(Date.self, forKey: .lastAttentionAt)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -227,6 +238,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encode(attention, forKey: .attention)
         try c.encodeIfPresent(status, forKey: .status)
         try c.encode(purpose, forKey: .purpose)
+        try c.encodeIfPresent(lastInputAt, forKey: .lastInputAt)
+        try c.encodeIfPresent(lastAttentionAt, forKey: .lastAttentionAt)
     }
 }
 

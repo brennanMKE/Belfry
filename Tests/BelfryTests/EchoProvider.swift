@@ -74,6 +74,7 @@ actor EchoProvider: LocalPTYProvider {
             terminal.info.labels = labels
             frame = .metadata(TerminalMetadata(labels: labels))
         case .attention(let attention):
+            if attention != terminal.info.attention { terminal.info.lastAttentionAt = Date() }
             terminal.info.attention = attention
             frame = .status(terminal.info.statusReport)
         case .status(let status):
@@ -85,6 +86,24 @@ actor EchoProvider: LocalPTYProvider {
     }
 
     func secrets(for id: String) async -> ProcessSecrets? { terminals[id]?.secrets }
+
+    func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail {
+        guard let terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
+        let info = terminal.info
+        return TerminalOutputTail(bytes: terminal.scrollback.suffix(maxBytes),
+                                  grid: TerminalGrid(columns: UInt16(info.columns), rows: UInt16(info.rows)),
+                                  state: info.state, lastOutputAt: info.lastOutputAt,
+                                  truncated: terminal.scrollback.count > maxBytes)
+    }
+
+    /// Appends `bytes` to the scrollback as if the process printed them.
+    func print(_ bytes: Data, to id: String) {
+        guard var terminal = terminals[id] else { return }
+        terminal.scrollback.append(bytes)
+        terminal.info.lastOutputAt = Date()
+        for attachment in terminal.attachments.values { attachment.continuation.yield(.output(bytes)) }
+        terminals[id] = terminal
+    }
 
     func terminate(_ id: String, by client: ClientIdentity) async throws {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
@@ -127,6 +146,8 @@ actor EchoProvider: LocalPTYProvider {
 
     func receive(_ frame: StreamFrame, from attachment: UUID, terminal id: String) {
         guard var terminal = terminals[id], terminal.controller == attachment else { return }
+        if case .input = frame { terminal.info.lastInputAt = Date() }
+        if case .sequencedInput = frame { terminal.info.lastInputAt = Date() }
         switch frame {
         case .input(let bytes) where bytes.starts(with: Data("title ".utf8)):
             let title = String(decoding: bytes.dropFirst(6), as: UTF8.self)

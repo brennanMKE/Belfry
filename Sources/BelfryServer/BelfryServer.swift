@@ -237,6 +237,19 @@ public struct BelfryServer: Sendable {
                     return try Self.failure(error)
                 }
             }
+            GET("\(BelfryPaths.terminals)/:id/output") { request, context in
+                guard let id = context.params["id"] else {
+                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                }
+                do {
+                    let caller = try caller(context)
+                    try caller.check(.observe, on: try await Self.terminal(id, in: provider))
+                    let read = try TerminalOutputReader.request(fromQuery: request.string(of: request.query))
+                    return try TerminalOutputReader.response(try await TerminalOutputReader.read(id, read, from: provider))
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
             POST("\(BelfryPaths.terminals)/:id/forget") { _, context in
                 guard let id = context.params["id"] else {
                     return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)

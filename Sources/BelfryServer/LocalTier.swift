@@ -133,6 +133,12 @@ public struct LocalTier: Sendable {
         return local
     }
 
+    /// Recent output without attaching (`TerminalOutputReader`); every process is visible here.
+    public func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult {
+        _ = try await terminal(id)
+        return try await TerminalOutputReader.read(id, request, from: provider)
+    }
+
     /// Attaches after the `creatorOnly` check for a controller. The caller sends
     /// `openingFrames(for:)` before the attachment's live frames.
     public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity, secret: String?) async throws

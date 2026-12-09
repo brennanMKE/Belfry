@@ -15,6 +15,8 @@ public protocol LocalTierClient: Sendable {
     func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws
     func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String]
+    /// `GET /v1/terminals/{id}/output`: recent output without attaching.
+    func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult
     /// Frames in the order of `/v1/stream`: replay, `replayEnd`, geometry, status if set, live.
     func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream
 }

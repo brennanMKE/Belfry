@@ -10,12 +10,15 @@ struct Command {
     let context: CLIContext
     let client: any LocalTierClient
 
-    func run(_ verb: String) async throws -> String {
+    func run(_ verb: String) async throws -> Data {
+        verb == "output" ? try await output() : Data(try await runText(verb).utf8)
+    }
+
+    func runText(_ verb: String) async throws -> String {
         switch verb {
         case "list": try await list()
         case "info": try await info()
         case "create": try await create()
-        case "output": try await output()
         case "send": try await send()
         case "wait": try await wait()
         case "attention": try await attention()
@@ -104,7 +107,9 @@ struct Command {
         }
         if json { return try BelfryCLI.encode(terminals) }
         guard !terminals.isEmpty else { return "" }
-        let rows = [["ID", "STATE", "KIND", "CREATOR", "ATTENTION", "TITLE", "LABELS"]] + terminals.map(Format.row)
+        let now = context.now()
+        let rows = [["ID", "STATE", "KIND", "CREATOR", "ATTENTION", "IDLE", "TITLE", "LABELS"]]
+            + terminals.map { Format.row($0, now: now) }
         return rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
     }
 
@@ -170,30 +175,29 @@ struct Command {
         return json ? try BelfryCLI.encode(created.terminal) : created.id + "\n"
     }
 
-    func output() async throws -> String {
+    /// Recent output through the output route: never attaches, so it works on exited processes
+    /// and demotes no one. `--raw` writes the buffer's bytes unaltered.
+    func output() async throws -> Data {
         try noExtraPositionals(1)
         let id = try terminalID(parsed.positionals.first)
-        let lines = try parsed.value("lines").map { text in
-            guard let count = Int(text), count > 0 else { throw UsageError("--lines needs a positive number") }
-            return count
-        }
-        let stream = try await client.attach(id, role: .observer, secret: nil)
-        var replay = Data()
-        do {
-            for try await frame in stream.frames {
-                if case .replay(let bytes) = frame { replay.append(bytes) }
-                if case .replayEnd = frame { break }
+        func count(_ flag: String) throws -> Int? {
+            try parsed.value(flag).map { text in
+                guard let count = Int(text), count > 0 else { throw UsageError("--\(flag) needs a positive number") }
+                return count
             }
-        } catch {
-            await stream.close()
-            throw error
         }
-        await stream.close()
-        var text = String(decoding: replay, as: UTF8.self)
-        if !parsed.has("raw") { text = ANSI.strip(text) }
-        if let lines { text = Format.lastLines(text, lines) }
-        if json { return try BelfryCLI.encode(["id": id, "text": text]) }
-        return text.isEmpty || text.hasSuffix("\n") ? text : text + "\n"
+        let request = TerminalOutputRequest(lines: try count("lines"), bytes: try count("bytes"),
+                                            format: parsed.has("raw") ? .raw : .text)
+        if request.lines != nil && request.bytes != nil { throw UsageError("--lines and --bytes can't both be given") }
+        if parsed.has("raw") && json { throw UsageError("--raw writes bytes; leave out --json") }
+        switch try await client.output(id, request) {
+        case .raw(let raw):
+            return raw.bytes
+        case .text(let output):
+            if json { return Data(try BelfryCLI.encode(output).utf8) }
+            let text = output.text
+            return Data((text.isEmpty || text.hasSuffix("\n") ? text : text + "\n").utf8)
+        }
     }
 
     func send() async throws -> String {

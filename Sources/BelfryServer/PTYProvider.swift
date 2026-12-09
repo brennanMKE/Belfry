@@ -87,6 +87,36 @@ public protocol PTYProvider: Sendable {
     func annotate(_ id: String, _ annotation: TerminalAnnotation) async throws
     /// The secrets made at create, for the server to check a caller's secret against.
     func secrets(for id: String) async -> ProcessSecrets?
+    /// The last `maxBytes` of the terminal's replay buffer (what an attach would replay), with
+    /// its grid and state taken at the same moment. Works on exited terminals until they are
+    /// forgotten or evicted. Must not attach, count as an observer, or change any role. Throws
+    /// `notFound` for an unknown id. The default throws `conflict` (409).
+    func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail
+}
+
+extension PTYProvider {
+    public func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail {
+        throw PTYProviderError.conflict("this server can't read output without attaching")
+    }
+}
+
+/// A suffix of a terminal's replay buffer, from `PTYProvider.outputTail`.
+public struct TerminalOutputTail: Sendable, Equatable {
+    /// The newest bytes, unaltered, oldest first.
+    public var bytes: Data
+    public var grid: TerminalGrid
+    public var state: TerminalState
+    public var lastOutputAt: Date?
+    /// Output older than `bytes` exists or existed: the buffer holds more, or has dropped some.
+    public var truncated: Bool
+
+    public init(bytes: Data, grid: TerminalGrid, state: TerminalState, lastOutputAt: Date?, truncated: Bool) {
+        self.bytes = bytes
+        self.grid = grid
+        self.state = state
+        self.lastOutputAt = lastOutputAt
+        self.truncated = truncated
+    }
 }
 
 public protocol TerminalAttachment: Sendable {

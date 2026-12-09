@@ -72,6 +72,23 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         return response.labels
     }
 
+    public func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult {
+        let path = BelfryPaths.output(Self.escape(id)) + "?" + request.query
+        let (data, headers) = try await exchangeResponse(HTTPClientRequest(method: .get, path: path, headers: headers(secret: nil)),
+                                                         id: id)
+        switch request.format {
+        case .text:
+            return .text(try Self.decode(data))
+        case .raw:
+            let raw = RawTerminalOutput(id: id, bytes: data) { name in
+                var name = name
+                return name.withUTF8 { headers.firstIndex(named: $0.span) }.map { headers.string(of: headers[$0].valueView) }
+            }
+            guard let raw else { throw LocalTierError.failed("unexpected response from the server") }
+            return .raw(raw)
+        }
+    }
+
     public func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
         try checkFolder()
         let path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(role.rawValue)"
@@ -101,6 +118,10 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
     }
 
     private func exchange(_ request: HTTPClientRequest, id: String?) async throws -> Data {
+        try await exchangeResponse(request, id: id).0
+    }
+
+    private func exchangeResponse(_ request: HTTPClientRequest, id: String?) async throws -> (Data, HTTPFields) {
         try checkFolder()
         let connection: HTTPClientConnection
         do {
@@ -122,7 +143,7 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         await connection.close()
         let data = response.body.withUnsafeReadableBytes { Data($0) }
         let code = response.status.code
-        if (200..<300).contains(code) { return data }
+        if (200..<300).contains(code) { return (data, response.headers) }
         let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? "HTTP \(code)"
         switch code {
         case 404: throw id.map { LocalTierError.notFound($0) } ?? LocalTierError.failed(message)

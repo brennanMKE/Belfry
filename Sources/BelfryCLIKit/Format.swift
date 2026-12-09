@@ -39,9 +39,23 @@ enum Format {
         text.split(whereSeparator: \.isNewline).joined(separator: " ").replacingOccurrences(of: "\t", with: " ")
     }
 
-    static func row(_ terminal: TerminalInfo) -> [String] {
+    static func row(_ terminal: TerminalInfo, now: Date) -> [String] {
         [terminal.id, state(terminal.state), terminal.kind.rawValue, creator(terminal.creator),
-         terminal.attention.level.rawValue, oneLine(terminal.title), labels(terminal.labels)]
+         terminal.attention.level.rawValue, idle(terminal, now: now), oneLine(terminal.title), labels(terminal.labels)]
+    }
+
+    /// Time since the last input or output (or the start, when neither) of a running process,
+    /// rounded down to the largest unit: `42s`, `5m`, `3h`, `2d`. `-` once it has exited.
+    static func idle(_ terminal: TerminalInfo, now: Date) -> String {
+        guard terminal.state == .running else { return "-" }
+        let last = [terminal.createdAt, terminal.lastOutputAt, terminal.lastInputAt].compactMap { $0 }.max() ?? terminal.createdAt
+        let seconds = max(0, Int(now.timeIntervalSince(last)))
+        switch seconds {
+        case ..<60: return "\(seconds)s"
+        case ..<3600: return "\(seconds / 60)m"
+        case ..<86400: return "\(seconds / 3600)h"
+        default: return "\(seconds / 86400)d"
+        }
     }
 
     static func details(_ terminal: TerminalInfo) -> String {
@@ -60,13 +74,10 @@ enum Format {
         if let command = terminal.command { lines.append("command: \(oneLine(command))") }
         if let cwd = terminal.workingDirectory { lines.append("cwd: \(cwd)") }
         if let pid = terminal.pid { lines.append("pid: \(pid)") }
+        if let date = terminal.lastOutputAt { lines.append("last output: \(date.formatted(.iso8601))") }
+        if let date = terminal.lastInputAt { lines.append("last input: \(date.formatted(.iso8601))") }
+        if let date = terminal.lastAttentionAt { lines.append("attention changed: \(date.formatted(.iso8601))") }
         return lines.joined(separator: "\n") + "\n"
-    }
-
-    static func lastLines(_ text: String, _ count: Int) -> String {
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.last == "" { lines.removeLast() }
-        return lines.suffix(count).joined(separator: "\n")
     }
 
     static func seconds(_ duration: Duration) -> String {
