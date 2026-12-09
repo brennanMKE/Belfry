@@ -2,8 +2,35 @@
 
 import Foundation
 
+/// A PTY's size in cells and in pixels (the `winsize` the PTY gets). Pixel sizes are 0 when
+/// unknown; terminals use them for image protocols.
+public struct TerminalGrid: Sendable, Hashable, Codable {
+    public var columns: UInt16
+    public var rows: UInt16
+    public var pixelWidth: UInt16
+    public var pixelHeight: UInt16
+
+    public init(columns: UInt16, rows: UInt16, pixelWidth: UInt16 = 0, pixelHeight: UInt16 = 0) {
+        self.columns = columns
+        self.rows = rows
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+    }
+}
+
+/// Live changes to a terminal's descriptive fields. Nil fields are unchanged.
+public struct TerminalMetadata: Sendable, Hashable, Codable {
+    public var title: String?
+    public var workingDirectory: String?
+
+    public init(title: String? = nil, workingDirectory: String? = nil) {
+        self.title = title
+        self.workingDirectory = workingDirectory
+    }
+}
+
 /// One binary WebSocket message on a terminal stream: a 1-byte type, then the payload.
-/// WebSocket already delimits messages, so there is no length prefix.
+/// WebSocket already delimits messages, so there is no length prefix. Integers are big-endian.
 public enum StreamFrame: Sendable, Equatable {
     /// Server → client: scrollback captured before this client attached. Sent first, then
     /// `.replayEnd`. Clients must not answer terminal queries (DA, DSR) found in replay.
@@ -16,18 +43,20 @@ public enum StreamFrame: Sendable, Equatable {
     /// Client → server: keystrokes and pastes. Refused from observers.
     case input(Data)
     /// Client → server: the controller's new grid. Refused from observers.
-    case resize(columns: UInt16, rows: UInt16)
+    case resize(TerminalGrid)
     /// Server → client: the PTY's grid, sent on attach and whenever the controller resizes.
-    case geometry(columns: UInt16, rows: UInt16)
-    /// Server → client: the process ended.
-    case exited(code: Int32)
+    case geometry(TerminalGrid)
+    /// Server → client: the process ended, with its exit status and how long it ran.
+    case exited(code: Int32, runtimeMilliseconds: UInt64)
     /// Server → client: this client's role changed (e.g. a new controller demoted it).
     case role(TerminalRole)
     /// Server → client: a refused frame or another problem; the stream stays open.
     case error(String)
+    /// Server → client: the title or working directory changed. JSON payload.
+    case metadata(TerminalMetadata)
 
     enum Kind: UInt8 {
-        case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd
+        case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd, metadata
     }
 
     public enum DecodeError: Error, Equatable {
@@ -50,23 +79,25 @@ public enum StreamFrame: Sendable, Equatable {
         case .input(let bytes):
             data.append(Kind.input.rawValue)
             data.append(bytes)
-        case .resize(let columns, let rows):
+        case .resize(let grid):
             data.append(Kind.resize.rawValue)
-            data.appendBigEndian(columns)
-            data.appendBigEndian(rows)
-        case .geometry(let columns, let rows):
+            data.appendGrid(grid)
+        case .geometry(let grid):
             data.append(Kind.geometry.rawValue)
-            data.appendBigEndian(columns)
-            data.appendBigEndian(rows)
-        case .exited(let code):
+            data.appendGrid(grid)
+        case .exited(let code, let runtime):
             data.append(Kind.exited.rawValue)
             data.appendBigEndian(UInt32(bitPattern: code))
+            data.appendBigEndian(runtime)
         case .role(let role):
             data.append(Kind.role.rawValue)
             data.append(Data(role.rawValue.utf8))
         case .error(let message):
             data.append(Kind.error.rawValue)
             data.append(Data(message.utf8))
+        case .metadata(let metadata):
+            data.append(Kind.metadata.rawValue)
+            data.append((try? BelfryJSON.encoder().encode(metadata)) ?? Data("{}".utf8))
         }
         return data
     }
@@ -86,13 +117,14 @@ public enum StreamFrame: Sendable, Equatable {
         case .input:
             self = .input(payload)
         case .resize, .geometry:
-            guard payload.count == 4 else { throw .malformed(first) }
-            let columns = payload.bigEndianUInt16(at: 0)
-            let rows = payload.bigEndianUInt16(at: 2)
-            self = kind == .resize ? .resize(columns: columns, rows: rows) : .geometry(columns: columns, rows: rows)
+            guard payload.count == 8 else { throw .malformed(first) }
+            let grid = TerminalGrid(columns: payload.bigEndian(at: 0), rows: payload.bigEndian(at: 2),
+                                    pixelWidth: payload.bigEndian(at: 4), pixelHeight: payload.bigEndian(at: 6))
+            self = kind == .resize ? .resize(grid) : .geometry(grid)
         case .exited:
-            guard payload.count == 4 else { throw .malformed(first) }
-            self = .exited(code: Int32(bitPattern: payload.bigEndianUInt32(at: 0)))
+            guard payload.count == 12 else { throw .malformed(first) }
+            let code: UInt32 = payload.bigEndian(at: 0)
+            self = .exited(code: Int32(bitPattern: code), runtimeMilliseconds: payload.bigEndian(at: 4))
         case .role:
             guard let role = TerminalRole(rawValue: String(decoding: payload, as: UTF8.self)) else {
                 throw .malformed(first)
@@ -100,6 +132,11 @@ public enum StreamFrame: Sendable, Equatable {
             self = .role(role)
         case .error:
             self = .error(String(decoding: payload, as: UTF8.self))
+        case .metadata:
+            guard let metadata = try? BelfryJSON.decoder().decode(TerminalMetadata.self, from: payload) else {
+                throw .malformed(first)
+            }
+            self = .metadata(metadata)
         }
     }
 
@@ -117,13 +154,12 @@ extension Data {
         Swift.withUnsafeBytes(of: value.bigEndian) { append(contentsOf: $0) }
     }
 
-    fileprivate func bigEndianUInt16(at offset: Int) -> UInt16 {
-        let start = startIndex + offset
-        return UInt16(self[start]) << 8 | UInt16(self[start + 1])
+    fileprivate mutating func appendGrid(_ grid: TerminalGrid) {
+        for value in [grid.columns, grid.rows, grid.pixelWidth, grid.pixelHeight] { appendBigEndian(value) }
     }
 
-    fileprivate func bigEndianUInt32(at offset: Int) -> UInt32 {
+    fileprivate func bigEndian<T: FixedWidthInteger>(at offset: Int) -> T {
         let start = startIndex + offset
-        return (0..<4).reduce(UInt32(0)) { $0 << 8 | UInt32(self[start + $1]) }
+        return (0..<MemoryLayout<T>.size).reduce(T(0)) { $0 << 8 | T(self[start + $1]) }
     }
 }

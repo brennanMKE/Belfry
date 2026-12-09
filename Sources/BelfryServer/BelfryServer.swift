@@ -102,6 +102,17 @@ public struct BelfryServer: Sendable {
                     return try Self.failure(error)
                 }
             }
+            POST("\(BelfryPaths.terminals)/:id/forget") { _, context in
+                guard let id = context.params["id"] else {
+                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                }
+                do {
+                    try await provider.forget(id, by: client)
+                    return HTTPResponse(status: .noContent)
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
             DELETE("\(BelfryPaths.terminals)/:id") { _, context in
                 guard let id = context.params["id"] else {
                     return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
@@ -177,7 +188,7 @@ public struct BelfryServer: Sendable {
             return .replay(Data(replay[start..<min(start + replayChunkSize, replay.endIndex)]))
         }
         frames.append(.replayEnd)
-        frames.append(.geometry(columns: attachment.columns, rows: attachment.rows))
+        frames.append(.geometry(attachment.grid))
         return frames
     }
 
@@ -191,7 +202,10 @@ public struct BelfryServer: Sendable {
     static func failure(_ error: any Error) throws -> HTTPResponse {
         switch error as? PTYProviderError {
         case .notFound(let id): try json(ErrorBody(error: "no terminal \(id)"), status: HTTPStatus(code: 404))
-        case .notPermitted(let why): try json(ErrorBody(error: why), status: HTTPStatus(code: 403))
+        // Never 403: over a client-certificate connection, Apple's URL loading reports any 403
+        // as NSURLErrorClientCertificateRequired (-1206) and drops the body.
+        case .notPermitted(let why): try json(ErrorBody(error: "not permitted: \(why)"), status: HTTPStatus(code: 409))
+        case .conflict(let why): try json(ErrorBody(error: why), status: HTTPStatus(code: 409))
         case .spawnFailed(let why): try json(ErrorBody(error: why), status: HTTPStatus(code: 500))
         case nil: try json(ErrorBody(error: "\(error)"), status: HTTPStatus(code: 500))
         }

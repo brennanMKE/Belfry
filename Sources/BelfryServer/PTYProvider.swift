@@ -22,7 +22,11 @@ public struct ClientIdentity: Sendable, Hashable {
 
 public enum PTYProviderError: Error, Sendable, Equatable {
     case notFound(String)
+    /// The calling device may not do this.
     case notPermitted(String)
+    /// The terminal's state doesn't allow it (forgetting a running terminal, attaching to an
+    /// exited one).
+    case conflict(String)
     case spawnFailed(String)
 }
 
@@ -32,6 +36,8 @@ public protocol PTYProvider: Sendable {
     func terminals() async -> [TerminalInfo]
     func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> TerminalInfo
     func terminate(_ id: String, by client: ClientIdentity) async throws
+    /// Drops an exited terminal's record. Throws `conflict` while it is still running.
+    func forget(_ id: String, by client: ClientIdentity) async throws
     /// Opens a stream and enforces one controller per terminal (a second controller demotes
     /// the first with `.role(.observer)`). The replay snapshot and the live subscription must be
     /// taken atomically, so no output is lost or repeated between them.
@@ -44,9 +50,8 @@ public protocol TerminalAttachment: Sendable {
     /// `.replayEnd`, then `.geometry`, then `frames`.
     var replay: Data { get }
     /// The PTY's grid at attach.
-    var columns: UInt16 { get }
-    var rows: UInt16 { get }
-    /// Live frames after attach: `.output`, `.geometry`, `.role`, `.exited`, `.error`. Finishes
+    var grid: TerminalGrid { get }
+    /// Live frames after attach: `.output`, `.geometry`, `.metadata`, `.role`, `.exited`, `.error`. Finishes
     /// when the terminal exits or the attachment ends. Replay frames here are dropped.
     var frames: AsyncStream<StreamFrame> { get }
     /// A frame from the client, already checked by `StreamGate`.
@@ -60,7 +65,7 @@ public enum StreamGate {
     /// Whether a provider's live frame may go to the client.
     public static func isLiveServerFrame(_ frame: StreamFrame) -> Bool {
         switch frame {
-        case .output, .geometry, .exited, .role, .error: true
+        case .output, .geometry, .metadata, .exited, .role, .error: true
         case .replay, .replayEnd, .input, .resize: false
         }
     }

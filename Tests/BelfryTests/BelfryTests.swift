@@ -10,9 +10,10 @@ import Testing
     @Test(arguments: [
         StreamFrame.output(Data("hello\r\n".utf8)),
         .input(Data([0x1b, 0x5b, 0x41])),
-        .resize(columns: 120, rows: 40),
-        .geometry(columns: 80, rows: 24),
-        .exited(code: -9),
+        .resize(TerminalGrid(columns: 120, rows: 40, pixelWidth: 1440, pixelHeight: 960)),
+        .geometry(TerminalGrid(columns: 80, rows: 24)),
+        .exited(code: -9, runtimeMilliseconds: 86_400_123),
+        .metadata(TerminalMetadata(title: "vim", workingDirectory: "/tmp")),
         .role(.observer),
         .error("nope"),
         .replay(Data("scrollback".utf8)),
@@ -25,13 +26,13 @@ import Testing
     @Test func rejectsUnknownAndMalformed() {
         #expect(throws: StreamFrame.DecodeError.empty) { try StreamFrame(decoding: Data()) }
         #expect(throws: StreamFrame.DecodeError.unknownType(99)) { try StreamFrame(decoding: Data([99])) }
-        #expect(throws: StreamFrame.DecodeError.malformed(3)) { try StreamFrame(decoding: Data([3, 0, 80])) }
+        #expect(throws: StreamFrame.DecodeError.malformed(3)) { try StreamFrame(decoding: Data([3, 0, 80, 0, 24])) }
     }
 }
 
 @Suite struct StreamGateTests {
     @Test func observerCannotSendInputOrResize() {
-        for frame in [StreamFrame.input(Data("ls\n".utf8)), .resize(columns: 10, rows: 10)] {
+        for frame in [StreamFrame.input(Data("ls\n".utf8)), .resize(TerminalGrid(columns: 10, rows: 10))] {
             guard case .refuse = StreamGate.check(frame, role: .observer) else {
                 Issue.record("observer frame \(frame) was forwarded")
                 continue

@@ -51,9 +51,19 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
 | `GET /v1/terminals` | `[TerminalInfo]` |
 | `POST /v1/terminals` with `CreateTerminalRequest` | `201 TerminalInfo` |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process |
+| `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record; `409` while running |
+
+Errors: JSON `ErrorBody { error }` with `404` (no such terminal), `409` (not permitted, or the
+terminal's state doesn't allow it) or `500`. **Belfry never sends `403`**: over a
+client-certificate connection, Apple's URL loading reports any 403 as
+`NSURLErrorClientCertificateRequired` (-1206) and drops the body.
+
+`CreateTerminalRequest`: `workingDirectory`, `command`, `columns`, `rows`, `pixelWidth`,
+`pixelHeight`. Remote clients never send argv or environment: the server builds the spawn
+environment (see "Local tier").
 
 `TerminalInfo`: `id`, `title`, `workingDirectory`, `command`, `pid`, `createdAt`, `lastOutputAt`,
-`columns`, `rows`, `controller` (display name, nil when none), `observerCount`, `state`
+`columns`, `rows`, `pixelWidth`, `pixelHeight`, `controller` (display name, nil when none), `observerCount`, `state`
 (`running` / `exited(code)`), `owner`.
 
 `owner` (`TerminalOwner`: `deviceName`, `keyHash`) is the device that created the terminal
@@ -73,15 +83,18 @@ Server to client, always in this order:
 2. `replayEnd`: exactly one, even when there was no replay. **Batty must feed `replay` bytes
    through its replay path, which suppresses terminal query replies (DA, DSR), and switch to the
    live path at `replayEnd`.**
-3. `geometry(columns, rows)`: the PTY grid at attach.
+3. `geometry(TerminalGrid)`: the PTY grid at attach. `TerminalGrid` is columns, rows, pixel
+   width and pixel height (UInt16 each; pixels 0 when unknown).
 4. Live frames: `output(Data)`, `geometry` (on every controller resize; observers render that
-   exact grid), `role(TerminalRole)` (this client's role changed), `exited(code)`, `error(String)`.
+   exact grid), `metadata(TerminalMetadata)` (title and/or working directory changed; JSON, nil
+   fields unchanged), `role(TerminalRole)` (this client's role changed),
+   `exited(code, runtimeMilliseconds)`, `error(String)`.
 
-The server builds 1 to 3 itself from the attachment's `replay`, `columns` and `rows`, and drops
+The server builds 1 to 3 itself from the attachment's `replay` and `grid`, and drops
 replay frames a provider puts in its live `frames`, so the ordering holds whatever the provider
 does. The provider must take the replay snapshot and the live subscription atomically.
 
-Client to server: `input(Data)` and `resize(columns, rows)`, from the controller only.
+Client to server: `input(Data)` and `resize(TerminalGrid)`, from the controller only.
 `StreamGate` refuses them from observers with an `error` frame even if a provider forgets to.
 
 Roles: one controller per terminal. A second controller attaching demotes the first, which
@@ -89,6 +102,39 @@ receives `role(.observer)`; its later input is refused.
 
 Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
 clients receive `exited(code)` and the stream finishes.
+
+## Local tier (decided, not built)
+
+BattyHost will speak Belfry's protocol locally over a Unix socket in place of HostProtocol v1,
+and BattyGateway runs `BelfryServer` (TLS/TCP) with a `PTYProvider` that is a client of it. No
+trusted-header proxy. Operations only the local, same-user Batty app may use live in a separate
+local tier, served only on the Unix listener (0700 folder, peer uid must equal the server's), and
+never routed on TCP:
+
+| HostProtocol v1 | Belfry |
+|---|---|
+| hello / helloAck | `GET /v1/info` (+ local: helper PID) |
+| listSessions | `GET /v1/terminals`; local adds `clientMetadata`, `bufferedBytes` |
+| create with SpawnSpec (path, argv, env, cwd, pixels), client-chosen id, clientMetadata | local: `POST /v1/local/terminals` with the full spawn spec, id and metadata. Public `POST /v1/terminals` keeps only cwd/command/grid; the server builds the environment |
+| attach / snapshot / attached | `/v1/stream` replay, `replayEnd`, `geometry` (SIGWINCH to the foreground group on attach is provider behaviour) |
+| detach | close the stream |
+| input / output | `input` / `output` frames |
+| resize with pixels | `resize(TerminalGrid)` (public) |
+| setMetadata (opaque blob) | local: `PUT /v1/local/terminals/{id}/metadata` |
+| exited(status, runtimeMilliseconds) | `exited(code, runtimeMilliseconds)` frame (public) |
+| kill(signal) | local: `POST /v1/local/terminals/{id}/signal`; remote has only `DELETE` |
+| close (HUP, TERM, KILL escalation, reap) | `DELETE /v1/terminals/{id}` (provider escalates) |
+| forget | `POST /v1/terminals/{id}/forget` (public, owner-scoped once permissions land) |
+| restoreComplete(claimed) | local: `POST /v1/local/restore-complete`; reaps only unclaimed terminals with `owner == nil` |
+| title/cwd changes | `metadata` frame (public) |
+| heartbeat | WebSocket ping/pong |
+| shutdown | local only, host-specific |
+| error | `ErrorBody` / `error` frame |
+
+Public v1 now has pixels, `metadata`, exit runtime and forget. The local tier needs a PhotonHTTP
+Unix listener with peer credentials, and a client transport that reaches a Unix socket
+(URLSession can't). Both are scoped in PhotonHTTP and await the user's decision (see
+docs/plan.md).
 
 ## Builds
 
@@ -104,6 +150,10 @@ revision of https://github.com/brennanMKE/Belfry.
   key in a 0600 file, no entitlements) is the recommended store for BattyGateway.
 - 2026-12-08: `DeviceKeyStore.loadOrCreate()` returns `DeviceKey` (key, protection,
   fallbackReason); key path is per Batty variant.
+- 2026-12-08: `TerminalGrid` (pixel sizes) in `resize` / `geometry`, `CreateTerminalRequest` and
+  `TerminalInfo`; `metadata` frame; `exited` carries `runtimeMilliseconds`;
+  `POST /v1/terminals/{id}/forget`; `PTYProviderError.conflict`; no 403 responses; local tier
+  decided (HostProtocol v1 mapping above).
 
 ## Later: multiplexed connection
 

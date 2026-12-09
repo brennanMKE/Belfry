@@ -55,6 +55,14 @@ public final class BelfryClient: Sendable {
         try Self.check(data, response)
     }
 
+    /// Drops an exited terminal's record; fails with 403 while it is still running.
+    public func forget(_ id: String) async throws {
+        var urlRequest = URLRequest(url: url(BelfryPaths.forget(id)))
+        urlRequest.httpMethod = "POST"
+        let (data, response) = try await session.data(for: urlRequest)
+        try Self.check(data, response)
+    }
+
     /// Opens a terminal stream. Closing the stream detaches; the terminal keeps running.
     public func stream(_ id: String, role: TerminalRole) -> BelfryStream {
         var components = URLComponents(url: url(BelfryPaths.stream), resolvingAgainstBaseURL: false)!

@@ -88,6 +88,25 @@ API, as scaffolded:
    and role travel in the query. Fine; noting it in case path patterns are added later.
 3. Pin the first PhotonHTTP release once published (`Package.swift` uses `from: "0.0.1"`).
 
+## Local transport (for Batty 1.6, decided 2026-12-08 with the Batty session)
+
+BattyHost speaks Belfry's protocol over a Unix socket; BattyGateway runs `BelfryServer` on TLS/TCP
+with a `PTYProvider` that is a Belfry client of BattyHost. Local-only operations (full spawn spec,
+client-chosen ids, opaque client metadata, signals, restore reaping) live in a local tier served
+only on the Unix listener; see docs/batty-integration.md. Needs from PhotonHTTP (scoped by its
+session, awaiting the user's decision):
+
+1. Unix-domain server listener with peer credentials (uid, gid, pid) in `ConnectionInfo`:
+   about 300 to 500 lines, 2 to 4 days.
+2. A public HTTP/1.1 client over TCP, TLS or Unix, generalized from the proxy's upstream client:
+   about 600 to 900 lines, about a week.
+3. A WebSocket client (handshake and client-role `WebSocket`): about 300 to 500 lines.
+4. Client TLS trust: a verify closure or SPKI pin next to the client `identity`: about 100 lines.
+
+With 2 to 4, `BelfryClient` drops URLSession, which also removes the 403 quirk.
+
+Protocol v1 freezes only after the pairing endpoints and the owner/permission fields are in.
+
 ## Phases
 
 0. **Spikes**

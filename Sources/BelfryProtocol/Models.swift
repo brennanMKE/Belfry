@@ -22,6 +22,8 @@ public enum BelfryPaths {
     public static let stream = "/v1/stream"
 
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
+    /// POST: drop an exited terminal's record once the client has shown it.
+    public static func forget(_ id: String) -> String { "\(terminals)/\(id)/forget" }
 }
 
 public struct ServerInfo: Codable, Sendable, Equatable {
@@ -80,6 +82,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var lastOutputAt: Date?
     public var columns: Int
     public var rows: Int
+    public var pixelWidth: Int
+    public var pixelHeight: Int
     /// Display name of the controlling client, nil when detached.
     public var controller: String?
     public var observerCount: Int
@@ -88,7 +92,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
-                controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running,
+                pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running,
                 owner: TerminalOwner? = nil) {
         self.id = id
         self.title = title
@@ -99,6 +103,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.lastOutputAt = lastOutputAt
         self.columns = columns
         self.rows = rows
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
         self.controller = controller
         self.observerCount = observerCount
         self.state = state
@@ -111,12 +117,17 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     public var command: String?
     public var columns: Int
     public var rows: Int
+    public var pixelWidth: Int
+    public var pixelHeight: Int
 
-    public init(workingDirectory: String? = nil, command: String? = nil, columns: Int = 80, rows: Int = 24) {
+    public init(workingDirectory: String? = nil, command: String? = nil, columns: Int = 80, rows: Int = 24,
+                pixelWidth: Int = 0, pixelHeight: Int = 0) {
         self.workingDirectory = workingDirectory
         self.command = command
         self.columns = columns
         self.rows = rows
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
     }
 }
 

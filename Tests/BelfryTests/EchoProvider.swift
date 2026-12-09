@@ -26,7 +26,8 @@ actor EchoProvider: PTYProvider {
         nextID += 1
         let info = TerminalInfo(id: id, title: request.command ?? "echo", workingDirectory: request.workingDirectory,
                                 command: request.command, createdAt: Date(), columns: request.columns,
-                                rows: request.rows, owner: client.owner)
+                                rows: request.rows, pixelWidth: request.pixelWidth, pixelHeight: request.pixelHeight,
+                                owner: client.owner)
         terminals[id] = Terminal(info: info)
         return info
     }
@@ -34,19 +35,27 @@ actor EchoProvider: PTYProvider {
     func terminate(_ id: String, by client: ClientIdentity) async throws {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
         terminal.info.state = .exited(code: 0)
+        let runtime = UInt64(max(0, Date().timeIntervalSince(terminal.info.createdAt)) * 1000)
         for attachment in terminal.attachments.values {
-            attachment.continuation.yield(.exited(code: 0))
+            attachment.continuation.yield(.exited(code: 0, runtimeMilliseconds: runtime))
             attachment.continuation.finish()
         }
         terminal.attachments = [:]
         terminals[id] = terminal
     }
 
+    func forget(_ id: String, by client: ClientIdentity) async throws {
+        guard let terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
+        guard terminal.info.state != .running else { throw PTYProviderError.conflict("terminal \(id) is running") }
+        terminals[id] = nil
+    }
+
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
-        guard terminal.info.state == .running else { throw PTYProviderError.notPermitted("terminal \(id) has exited") }
-        let attachment = EchoAttachment(provider: self, terminal: id, role: role, replay: terminal.scrollback,
-                                        columns: UInt16(terminal.info.columns), rows: UInt16(terminal.info.rows))
+        guard terminal.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        let grid = TerminalGrid(columns: UInt16(terminal.info.columns), rows: UInt16(terminal.info.rows),
+                                pixelWidth: UInt16(terminal.info.pixelWidth), pixelHeight: UInt16(terminal.info.pixelHeight))
+        let attachment = EchoAttachment(provider: self, terminal: id, role: role, replay: terminal.scrollback, grid: grid)
         if role == .controller {
             if let previous = terminal.controller, let demoted = terminal.attachments[previous] {
                 demoted.setRole(.observer)
@@ -64,14 +73,20 @@ actor EchoProvider: PTYProvider {
     func receive(_ frame: StreamFrame, from attachment: UUID, terminal id: String) {
         guard var terminal = terminals[id], terminal.controller == attachment else { return }
         switch frame {
+        case .input(let bytes) where bytes.starts(with: Data("title ".utf8)):
+            let title = String(decoding: bytes.dropFirst(6), as: UTF8.self)
+            terminal.info.title = title
+            for other in terminal.attachments.values { other.continuation.yield(.metadata(TerminalMetadata(title: title))) }
         case .input(let bytes):
             terminal.scrollback.append(bytes)
             terminal.info.lastOutputAt = Date()
             for other in terminal.attachments.values { other.continuation.yield(.output(bytes)) }
-        case .resize(let columns, let rows):
-            terminal.info.columns = Int(columns)
-            terminal.info.rows = Int(rows)
-            for other in terminal.attachments.values { other.continuation.yield(.geometry(columns: columns, rows: rows)) }
+        case .resize(let grid):
+            terminal.info.columns = Int(grid.columns)
+            terminal.info.rows = Int(grid.rows)
+            terminal.info.pixelWidth = Int(grid.pixelWidth)
+            terminal.info.pixelHeight = Int(grid.pixelHeight)
+            for other in terminal.attachments.values { other.continuation.yield(.geometry(grid)) }
         default:
             return
         }
@@ -97,20 +112,18 @@ final class EchoAttachment: TerminalAttachment, @unchecked Sendable {
     let provider: EchoProvider
     let terminal: String
     let replay: Data
-    let columns: UInt16
-    let rows: UInt16
+    let grid: TerminalGrid
     let frames: AsyncStream<StreamFrame>
     let continuation: AsyncStream<StreamFrame>.Continuation
     private let lock = NSLock()
     private var currentRole: TerminalRole
 
-    init(provider: EchoProvider, terminal: String, role: TerminalRole, replay: Data, columns: UInt16, rows: UInt16) {
+    init(provider: EchoProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid) {
         self.provider = provider
         self.terminal = terminal
         self.currentRole = role
         self.replay = replay
-        self.columns = columns
-        self.rows = rows
+        self.grid = grid
         (frames, continuation) = AsyncStream.makeStream()
     }
 

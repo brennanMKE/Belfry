@@ -105,7 +105,7 @@ final class FrameReader {
         let info = try await client.info()
         #expect(info.keyHash == server.serverIdentity.pin.hex)
 
-        let created = try await client.create(CreateTerminalRequest(command: "echo", columns: 100, rows: 30))
+        let created = try await client.create(CreateTerminalRequest(command: "echo", columns: 100, rows: 30, pixelWidth: 1000, pixelHeight: 600))
         #expect(created.state == .running)
         #expect(try await client.terminals().map(\.id) == [created.id])
 
@@ -113,7 +113,7 @@ final class FrameReader {
         let controller = client.stream(created.id, role: .controller)
         let controllerFrames = FrameReader(controller)
         #expect(try await controllerFrames.next() == .replayEnd)
-        #expect(try await controllerFrames.next() == .geometry(columns: 100, rows: 30))
+        #expect(try await controllerFrames.next() == .geometry(TerminalGrid(columns: 100, rows: 30, pixelWidth: 1000, pixelHeight: 600)))
         try await controller.send(.input(Data("hi".utf8)))
         #expect(try await controllerFrames.next() == .output(Data("hi".utf8)))
 
@@ -122,7 +122,7 @@ final class FrameReader {
         let observerFrames = FrameReader(observer)
         #expect(try await observerFrames.next() == .replay(Data("hi".utf8)))
         #expect(try await observerFrames.next() == .replayEnd)
-        #expect(try await observerFrames.next() == .geometry(columns: 100, rows: 30))
+        #expect(try await observerFrames.next() == .geometry(TerminalGrid(columns: 100, rows: 30, pixelWidth: 1000, pixelHeight: 600)))
 
         try await observer.send(.input(Data("nope".utf8)))
         guard case .error = try await observerFrames.next() else {
@@ -130,19 +130,23 @@ final class FrameReader {
             return
         }
 
-        try await controller.send(.resize(columns: 120, rows: 40))
-        #expect(try await controllerFrames.next() == .geometry(columns: 120, rows: 40))
-        #expect(try await observerFrames.next() == .geometry(columns: 120, rows: 40))
+        try await controller.send(.resize(TerminalGrid(columns: 120, rows: 40, pixelWidth: 1200, pixelHeight: 800)))
+        #expect(try await controllerFrames.next() == .geometry(TerminalGrid(columns: 120, rows: 40, pixelWidth: 1200, pixelHeight: 800)))
+        #expect(try await observerFrames.next() == .geometry(TerminalGrid(columns: 120, rows: 40, pixelWidth: 1200, pixelHeight: 800)))
         try await controller.send(.input(Data("!".utf8)))
         #expect(try await controllerFrames.next() == .output(Data("!".utf8)))
         #expect(try await observerFrames.next() == .output(Data("!".utf8)))
+
+        try await controller.send(.input(Data("title vim".utf8)))
+        #expect(try await controllerFrames.next() == .metadata(TerminalMetadata(title: "vim")))
+        #expect(try await observerFrames.next() == .metadata(TerminalMetadata(title: "vim")))
 
         // A second controller demotes the first, whose input is then refused.
         let second = client.stream(created.id, role: .controller)
         let secondFrames = FrameReader(second)
         #expect(try await secondFrames.next() == .replay(Data("hi!".utf8)))
         #expect(try await secondFrames.next() == .replayEnd)
-        #expect(try await secondFrames.next() == .geometry(columns: 120, rows: 40))
+        #expect(try await secondFrames.next() == .geometry(TerminalGrid(columns: 120, rows: 40, pixelWidth: 1200, pixelHeight: 800)))
         #expect(try await controllerFrames.next() == .role(.observer))
         try await controller.send(.input(Data("late".utf8)))
         guard case .error = try await controllerFrames.next() else {
@@ -162,10 +166,18 @@ final class FrameReader {
         _ = try await againFrames.next()
 
         // DELETE ends it: attached clients get exited.
+        await #expect(throws: BelfryClientError.http(status: 409, message: "terminal \(created.id) is running")) {
+            try await client.forget(created.id)
+        }
         try await client.terminate(created.id)
-        #expect(try await againFrames.next() == .exited(code: 0))
+        guard case .exited(code: 0, _) = try await againFrames.next() else {
+            Issue.record("expected exited")
+            return
+        }
         #expect(try await client.terminals().first?.state == .exited(code: 0))
         again.close()
+        try await client.forget(created.id)
+        #expect(try await client.terminals().isEmpty)
 
         await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal missing")) {
             try await client.terminate("missing")
