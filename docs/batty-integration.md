@@ -131,6 +131,12 @@ never routed on TCP:
 | shutdown | local only, host-specific |
 | error | `ErrorBody` / `error` frame |
 
+Local spawn rules (for kolo as well as Batty): argv, env and cwd are used verbatim, with nothing
+added. argv can be long (kolo passes a Seatbelt profile inline), so the local create body limit is
+1 MiB (macOS `ARG_MAX` for argv plus env), not the public 64 KiB. Belfry never logs argv or env
+and never returns env. `TerminalInfo.command` is a display string the creator supplies (for
+example `claude`), never the argv, so observers don't see sandbox profiles or paths.
+
 Public v1 now has pixels, `metadata`, exit runtime and forget. The local tier needs a PhotonHTTP
 Unix listener with peer credentials, and a client transport that reaches a Unix socket
 (URLSession can't). Both are scoped in PhotonHTTP and await the user's decision (see
