@@ -24,7 +24,6 @@ struct DevicesView: View {
         }
         .padding()
         .frame(minWidth: 480, minHeight: 320)
-        .task { await model.loadDevices() }
         .confirmationDialog("Unpair \(unpairing?.name ?? "")?", isPresented: Binding(
             get: { unpairing != nil }, set: { if !$0 { unpairing = nil } })) {
             Button("Unpair", role: .destructive) {

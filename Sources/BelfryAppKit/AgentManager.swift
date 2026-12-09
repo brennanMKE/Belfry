@@ -58,8 +58,15 @@ public protocol LegacyAgent: Sendable {
     func remove() async throws
 }
 
+/// The pid of the belfry-host answering on the variant's socket, nil when nothing does.
+public protocol ServerProbe: Sendable {
+    func runningPID() async -> Int32?
+}
+
 /// What installing has to do first, for the UI to ask about.
 public enum InstallStep: Sendable, Equatable {
+    /// A belfry-host started by hand serves the variant's ports; stopping it ends its shells.
+    case stopHandStartedServer(HandStartedServer)
     /// install-agent.sh's agent serves the same ports; removing it ends its shells.
     case removeLegacyAgent(label: String, runningTerminals: Int?)
     /// Data from install-agent.sh's folder moves to the app's (`movable` names).
@@ -78,13 +85,23 @@ public final class AgentManager {
     private let service: any AgentService
     private let legacy: (any LegacyAgent)?
     private let migration: DataMigration?
+    private let stopper: (any ServerStopper)?
+    private let probe: (any ServerProbe)?
+    private let pause: @Sendable (Duration) async -> Void
     private static let logger = Logger(subsystem: "co.sstools.Belfry", category: "agent")
 
-    public init(layout: BelfryAppLayout, service: any AgentService, legacy: (any LegacyAgent)?, migration: DataMigration?) {
+    /// `stopper` and `probe` stop a hand-started belfry-host and see it gone; `pause` spaces the
+    /// probes (tests pass one that returns at once).
+    public init(layout: BelfryAppLayout, service: any AgentService, legacy: (any LegacyAgent)?, migration: DataMigration?,
+                stopper: (any ServerStopper)? = nil, probe: (any ServerProbe)? = nil,
+                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.layout = layout
         self.service = service
         self.legacy = layout.variant == .prod ? legacy : nil
         self.migration = migration
+        self.stopper = stopper
+        self.probe = probe
+        self.pause = pause
         registration = service.registration
     }
 
@@ -96,8 +113,9 @@ public final class AgentManager {
 
     /// The steps `install` would take, in order; `legacyTerminals` is how many shells the legacy
     /// agent serves, when known.
-    public func installPlan(legacyTerminals: Int? = nil) -> [InstallStep] {
+    public func installPlan(legacyTerminals: Int? = nil, handStarted: HandStartedServer? = nil) -> [InstallStep] {
         var steps: [InstallStep] = []
+        if let handStarted { steps.append(.stopHandStartedServer(handStarted)) }
         if let legacy, legacy.isInstalled, let label = layout.legacyAgentLabel {
             steps.append(.removeLegacyAgent(label: label, runningTerminals: legacyTerminals))
         }
@@ -108,13 +126,22 @@ public final class AgentManager {
         return steps
     }
 
-    /// Runs the plan. Removing the legacy agent ends its shells, so it happens only with
-    /// `removingLegacyAgent`; without it, install stops before touching anything.
-    public func install(removingLegacyAgent: Bool) async {
+    /// How long `install` waits for a stopped hand-started server to stop answering.
+    public static let stopAttempts = 50
+    public static let stopInterval = Duration.milliseconds(200)
+
+    /// Runs the plan. Removing the legacy agent or stopping `stoppingHandStarted` ends shells, so
+    /// each happens only when the user confirmed it; without it, install stops before touching
+    /// anything. A hand-started server is stopped only if it is still the one answering, and
+    /// nothing is registered until it stops answering.
+    public func install(removingLegacyAgent: Bool, stoppingHandStarted handStarted: HandStartedServer? = nil) async {
         busy = true
         defer { busy = false; refresh() }
         lastError = nil
         do {
+            if let handStarted {
+                guard try await stop(handStarted) else { return }
+            }
             if let legacy, legacy.isInstalled {
                 guard removingLegacyAgent else {
                     lastError = "install-agent.sh's belfry-host is still installed; remove it first"
@@ -137,6 +164,28 @@ public final class AgentManager {
             lastError = "\(error)"
             Self.logger.error("install failed: \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// False (with `lastError` set) when the server changed or didn't stop in time.
+    private func stop(_ server: HandStartedServer) async throws -> Bool {
+        guard let stopper, let probe else {
+            lastError = "can't stop belfry-host from this build"
+            return false
+        }
+        guard await probe.runningPID() == server.pid else {
+            lastError = "the running belfry-host changed; check its status and try again"
+            return false
+        }
+        try stopper.stop(pid: server.pid)
+        Self.logger.notice("asked the hand-started belfry-host (pid \(server.pid)) to stop")
+        for _ in 0..<Self.stopAttempts {
+            if await probe.runningPID() == nil { return true }
+            await pause(Self.stopInterval)
+        }
+        if await probe.runningPID() == nil { return true }
+        lastError = "belfry-host (pid \(server.pid)) is still answering; not starting it at login"
+        Self.logger.error("the hand-started belfry-host didn't stop in time")
+        return false
     }
 
     public func uninstall() async {

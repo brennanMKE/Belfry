@@ -7,6 +7,9 @@ import SwiftUI
 struct SettingsView: View {
     let model: AppModel
     @State private var confirmingLegacyRemoval = false
+    @State private var confirmingStop: HandStartedServer?
+    /// Confirmed in the first dialog, stopped once the legacy agent's dialog is answered too.
+    @State private var stopping: HandStartedServer?
 
     var body: some View {
         Form {
@@ -25,6 +28,9 @@ struct SettingsView: View {
                     Text(error).foregroundStyle(.red).font(.callout)
                 }
                 LabeledContent("Status", value: model.status.summary)
+                if model.status.report != nil, let origin = model.origin {
+                    LabeledContent("Started", value: origin.description)
+                }
                 LabeledContent("Data", value: model.layout.dataFolder.path)
                 LabeledContent("Socket", value: model.layout.socketPath)
                 LabeledContent("Tailnet share") {
@@ -55,9 +61,21 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 560)
         .confirmationDialog("Remove the belfry-host that install-agent.sh installed?", isPresented: $confirmingLegacyRemoval) {
-            Button("Remove and Install", role: .destructive) { Task { await model.install(removingLegacyAgent: true) } }
+            Button("Remove and Install", role: .destructive) {
+                let server = stopping
+                stopping = nil
+                Task { await model.install(removingLegacyAgent: true, stoppingHandStarted: server) }
+            }
+            Button("Cancel", role: .cancel) { stopping = nil }
         } message: {
             Text(legacyMessage)
+        }
+        .confirmationDialog(confirmingStop?.confirmationTitle ?? "", isPresented: Binding(
+            get: { confirmingStop != nil }, set: { if !$0 { confirmingStop = nil } }), presenting: confirmingStop) { server in
+            Button("Stop and Start at Login", role: .destructive) { install(stopping: server) }
+            Button("Cancel", role: .cancel) {}
+        } message: { server in
+            Text(server.confirmationMessage)
         }
     }
 
@@ -80,13 +98,27 @@ struct SettingsView: View {
         return "It uses the same ports. \(shells) Passkeys and paired devices move to the app's data folder."
     }
 
+    /// Asks first when installing would stop a hand-started server or remove the legacy agent;
+    /// nothing is stopped, removed or registered until the user confirms.
     private func requestInstall() {
+        Task {
+            await model.refreshStatus()
+            if let server = model.handStartedServer {
+                confirmingStop = server
+            } else {
+                install(stopping: nil)
+            }
+        }
+    }
+
+    private func install(stopping server: HandStartedServer?) {
         Task {
             await model.refreshLegacyTerminals()
             if model.agent.installPlan().contains(where: { if case .removeLegacyAgent = $0 { true } else { false } }) {
+                stopping = server
                 confirmingLegacyRemoval = true
             } else {
-                await model.install(removingLegacyAgent: false)
+                await model.install(removingLegacyAgent: false, stoppingHandStarted: server)
             }
         }
     }

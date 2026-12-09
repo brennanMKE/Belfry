@@ -67,6 +67,8 @@ opens the pairing window), or none.
 - **Decision 4: one server only.** If a hand-started belfry-host is running when the app
   registers the LaunchAgent, the agent's copy can't bind and launchd retries every 10 s until the
   other one stops. Proposal: the app detects that case and offers "Stop the running server
-  (ends N shells) and start it at login", instead of failing quietly.
+  (ends N shells) and start it at login", instead of failing quietly. Built in 0033: the app compares the
+  status report's pid with launchd's for its label (`launchctl print`), shows "started by hand",
+  and asks before sending SIGTERM and registering.
 - Belfry.app has been built (0026) but not yet run; the Beta copy in `~/Gibson/Batty/belfry-beta/`
   is its first real test.
