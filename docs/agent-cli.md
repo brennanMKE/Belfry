@@ -1,10 +1,15 @@
 # The `belfry` CLI for agents, and giving agents context at start
 
-Status: proposal, 2026-12-08, from the Agora session's request on the owner's behalf. The CLI is
-not built (issue 0014). It depends on the local tier (docs/batty-integration.md, issue 0011) and
-the agent-PTY items in `../Batty/docs/design/agent-ptys-agora-belfry.md`, which are built (issue
-0010, including the per-process secrets below; see "Agent processes" in
-docs/batty-integration.md); it adds no protocol of its own.
+Status: approved and built 2026-12-08 (issue 0014), except its transport. Proposed from the Agora
+session's request on the owner's behalf; the owner's "implement all open issues" approved it. The
+verbs, parsing, output, exit codes, secrets handling, help and `belfry context` are built in
+`BelfryCLIKit` against a `LocalTierClient` protocol and tested in-process; the `belfry` executable
+reports every server verb as unavailable until the Unix socket transport
+(`UnixSocketLocalTierClient`) is filled in by the local tier (docs/batty-integration.md, issue
+0011), which needs PhotonHTTP 0.0.2. It uses the agent-PTY items, which are built (issue 0010; see
+"Agent processes" in docs/batty-integration.md); the local-tier models it sends
+(`BelfryLocalPaths`, `LocalCreateRequest` and friends) and the server operations behind them
+(`LocalTier`, `LocalPTYProvider`) are in place for 0011 to route.
 
 ## Why a CLI
 
@@ -45,6 +50,31 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 
 `create`, `send`, `signal` and `close` are the verbs that change what runs; the rest observe or
 annotate.
+
+### As built (0014)
+
+- `--secret-file <path>` on `send`, `attention`, `status`, `label` and `signal` reads a bare
+  secret, or the JSON `create --secrets-file` writes (the needed scope is picked). Otherwise
+  `attention` and `status` use `BELFRY_STATUS_SECRET`, then `BELFRY_CONTROL_SECRET`; the control
+  verbs use `BELFRY_CONTROL_SECRET`. There is no flag that takes a secret in argv.
+- `create` never prints secrets; `--secrets-file <path>` writes both to a new 0600 file (it fails
+  if the file exists). Also `--kind`, `--export-secret status|control` (repeatable, default
+  status), `--env-inherit` (drops `BELFRY_TERMINAL_ID` and both secrets), `--display` (default
+  argv[0]). `--json` prints the `TerminalInfo`.
+- `BELFRY_CLIENT` names the CLI's local client (default `belfry`): who it creates processes as,
+  and who `creatorOnly` checks. kolo sets it to `kolo` so its agent counts as the creator.
+- `status [id]` with no flags prints the current status; `--schema <name> --set <file|->` sets
+  the body; `--clear` removes it.
+- `wait --match` matches only output that arrives after the wait starts (ANSI stripped), so an
+  earlier run's text never satisfies it; `--quiet` counts from the end of the replay. `--timeout`
+  defaults to 60 s on `wait` and `send`.
+- `send` attaches as controller, so it demotes the current controller (a Batty view, say) to
+  observer, as any controller attach does.
+- `output --since-replay` was left out: the replay snapshot is all a one-shot call can see.
+- `--json` results: `list` an array of `TerminalInfo`; `info` and `create` one `TerminalInfo`;
+  `output` `{id, text}`; `send` `{id, bytes}`; `wait` `{id, event: exit|attention|match|quiet,
+  code?, attention?, text?}`; `attention` the `TerminalAttention`; `status` the `TerminalStatus`
+  or `null`; `label` `{labels}`; `signal` `{id, signal}`; `close`, `forget` `{id}`.
 
 ## Access is enforced by Belfry, not by the caller
 

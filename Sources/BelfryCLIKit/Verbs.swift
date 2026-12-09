@@ -1,0 +1,168 @@
+// Verbs.swift
+
+import BelfryProtocol
+import Foundation
+
+/// A verb's documentation and flags; parsing, `help` and `capabilities` all read this table.
+public struct VerbSpec: Sendable, Encodable {
+    public var name: String
+    public var summary: String
+    public var usage: String
+    public var flags: [FlagSpec]
+    public var examples: [String]
+    /// Whether it changes what runs (create, send, signal, close); the rest observe or annotate.
+    public var changes: Bool
+    /// Whether it talks to a server (and so needs a socket).
+    public var needsServer: Bool
+
+    private enum CodingKeys: String, CodingKey { case name, summary, usage, flags, examples, changes }
+}
+
+public enum Verbs {
+    public static let globalFlags: [FlagSpec] = [
+        FlagSpec("json", "print one JSON value on stdout"),
+        FlagSpec("socket", value: "path", "the server's socket; else $BELFRY_SOCKET"),
+        FlagSpec("help", "this verb's help"),
+    ]
+
+    static let secretFile = FlagSpec("secret-file", value: "path",
+                                     "read the secret from a 0600 file (a bare secret, or create's --secrets-file)")
+    static let timeout = FlagSpec("timeout", value: "seconds", "give up after this long (default 60), exit 4")
+
+    public static let all: [VerbSpec] = [
+        VerbSpec(name: "capabilities", summary: "every verb with a one-line summary; --json adds flags",
+                 usage: "belfry capabilities [--json]", flags: [], examples: ["belfry capabilities"],
+                 changes: false, needsServer: false),
+        VerbSpec(name: "help", summary: "usage, flags and examples for one verb",
+                 usage: "belfry help <verb>", flags: [], examples: ["belfry help wait"],
+                 changes: false, needsServer: false),
+        VerbSpec(name: "context", summary: "the lines to give an agent so it knows this CLI",
+                 usage: "belfry context [--json]", flags: [], examples: ["belfry context >> AGENTS.md"],
+                 changes: false, needsServer: false),
+        VerbSpec(name: "list", summary: "processes; filters AND together",
+                 usage: "belfry list [--label k=v]... [--creator name] [--kind terminal|pipe]",
+                 flags: [FlagSpec("label", value: "k=v", repeats: true, "only processes with this label"),
+                         FlagSpec("creator", value: "name", "only processes this local client or device created"),
+                         FlagSpec("kind", value: "terminal|pipe", "only this kind")],
+                 examples: ["belfry list", "belfry list --label agora.task=42 --json"],
+                 changes: false, needsServer: true),
+        VerbSpec(name: "info", summary: "one process: labels, creator, controller, kind, attention, status, grid",
+                 usage: "belfry info [id]", flags: [],
+                 examples: ["belfry info", "belfry info t3 --json"], changes: false, needsServer: true),
+        VerbSpec(name: "create", summary: "spawn argv verbatim; prints the id",
+                 usage: "belfry create [flags] -- argv...",
+                 flags: [FlagSpec("label", value: "k=v", repeats: true, "a label"),
+                         FlagSpec("display", value: "name", "what observers see as the command (default argv[0])"),
+                         FlagSpec("controller", value: "any|creator-only", "who may control it (default any)"),
+                         FlagSpec("cwd", value: "dir", "working folder"),
+                         FlagSpec("env", value: "K=V", repeats: true, "an environment variable"),
+                         FlagSpec("env-inherit", "pass this CLI's environment (minus BELFRY_* secrets and id)"),
+                         FlagSpec("export-secret", value: "status|control", repeats: true,
+                                  "secrets put in its env (default status)"),
+                         FlagSpec("kind", value: "terminal|pipe", "default terminal"),
+                         FlagSpec("secrets-file", value: "path", "write both secrets to this new 0600 file")],
+                 examples: ["belfry create --label role=build --cwd ~/src/app -- make test",
+                            "belfry create --controller creator-only --secrets-file ~/.s/t.json -- claude"],
+                 changes: true, needsServer: true),
+        VerbSpec(name: "output", summary: "the replay snapshot as plain text",
+                 usage: "belfry output [id] [--lines N] [--raw]",
+                 flags: [FlagSpec("lines", value: "N", "only the last N lines"),
+                         FlagSpec("raw", "keep ANSI escapes and carriage returns")],
+                 examples: ["belfry output t3 --lines 40"], changes: false, needsServer: true),
+        VerbSpec(name: "send", summary: "type text into a process; returns once written (not acted on)",
+                 usage: "belfry send [id] <text> [--enter] [--stdin]",
+                 flags: [FlagSpec("enter", "press Return after the text"),
+                         FlagSpec("stdin", "send standard input instead of <text>"),
+                         secretFile, timeout],
+                 examples: ["belfry send t3 'make test' --enter", "printf 'y\\n' | belfry send t3 --stdin",
+                            "belfry send t3 -- '-n'"],
+                 changes: true, needsServer: true),
+        VerbSpec(name: "wait", summary: "block until exit, attention, a match or quiet; never polls",
+                 usage: "belfry wait [id] (--exit | --attention | --match <regex> | --quiet <seconds>) [--timeout s]",
+                 flags: [FlagSpec("exit", "until it exits; prints the code"),
+                         FlagSpec("attention", "until it asks for attention"),
+                         FlagSpec("match", value: "regex", "until new output matches (ANSI stripped)"),
+                         FlagSpec("quiet", value: "seconds", "until no output for this long"),
+                         timeout],
+                 examples: ["belfry wait t3 --exit --timeout 600", "belfry wait t3 --match 'PASS|FAIL'"],
+                 changes: false, needsServer: true),
+        VerbSpec(name: "attention", summary: "ask a person in, or clear it (status secret)",
+                 usage: "belfry attention [id] --level none|question|approval|review [--reason text]",
+                 flags: [FlagSpec("level", value: "none|question|approval|review", "required"),
+                         FlagSpec("reason", value: "text", "one line, at most 256 bytes"), secretFile],
+                 examples: ["belfry attention --level approval --reason 'push to main?'",
+                            "belfry attention --level none"],
+                 changes: false, needsServer: true),
+        VerbSpec(name: "status", summary: "show, set or clear the opaque status blob (status secret)",
+                 usage: "belfry status [id] [--schema name --set <file|-> | --clear]",
+                 flags: [FlagSpec("schema", value: "name", "the body's format, e.g. agora.agent/1"),
+                         FlagSpec("set", value: "file|-", "the body, at most 16 KiB; - for stdin"),
+                         FlagSpec("clear", "remove the status"), secretFile],
+                 examples: ["echo '{\"state\":\"idle\"}' | belfry status --schema agora.agent/1 --set -",
+                            "belfry status --json"],
+                 changes: false, needsServer: true),
+        VerbSpec(name: "label", summary: "set and remove labels (control secret); prints them",
+                 usage: "belfry label [id] k=v... [--remove k]...",
+                 flags: [FlagSpec("remove", value: "k", repeats: true, "remove this label"), secretFile],
+                 examples: ["belfry label t3 phase=review", "belfry label t3 --remove phase"],
+                 changes: false, needsServer: true),
+        VerbSpec(name: "signal", summary: "send a signal (control secret on creator-only)",
+                 usage: "belfry signal [id] INT|TERM|HUP|KILL|QUIT|USR1|USR2|<number>",
+                 flags: [secretFile], examples: ["belfry signal t3 INT"], changes: true, needsServer: true),
+        VerbSpec(name: "close", summary: "end a process", usage: "belfry close [id]", flags: [],
+                 examples: ["belfry close t3"], changes: true, needsServer: true),
+        VerbSpec(name: "forget", summary: "remove an exited process's record", usage: "belfry forget [id]", flags: [],
+                 examples: ["belfry forget t3"], changes: false, needsServer: true),
+    ]
+
+    public static func named(_ name: String) -> VerbSpec? {
+        all.first { $0.name == name }
+    }
+
+    public static func help(for verb: VerbSpec) -> String {
+        var lines = ["usage: \(verb.usage)", verb.summary]
+        let flags = verb.flags + globalFlags
+        let width = flags.map(\.usage.count).max() ?? 0
+        lines.append("flags:")
+        for flag in flags {
+            lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
+                + (flag.repeats ? " (repeatable)" : ""))
+        }
+        if verb.needsServer, verb.name != "list", verb.name != "create" {
+            lines.append("id defaults to $BELFRY_TERMINAL_ID.")
+        }
+        lines.append("examples:")
+        lines += verb.examples.map { "  " + $0 }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    public static var capabilities: String {
+        let width = all.map(\.name.count).max() ?? 0
+        var lines = ["belfry: drive this Mac's Belfry processes. `belfry help <verb>` for flags and examples."]
+        lines += all.map { $0.name.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + $0.summary }
+        lines += [
+            "every verb: --json (one JSON value on stdout), --socket <path> (else $BELFRY_SOCKET)",
+            "env: BELFRY_SOCKET, BELFRY_TERMINAL_ID (default id), BELFRY_STATUS_SECRET, BELFRY_CONTROL_SECRET,",
+            "  BELFRY_CLIENT (your local client name, default belfry). Secrets never go in argv.",
+            "exit: 0 ok, 1 refused or failed, 2 usage, 3 not found, 4 timed out; errors are one line on stderr",
+        ]
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The agent-facing note (docs/agent-cli.md), with the caller's own id when it has one.
+    public static func context(terminalID: String?) -> String {
+        var text = """
+        You can manage this machine's Belfry processes with the `belfry` CLI. Run `belfry capabilities`
+        for the verbs and `belfry help <verb>` before first using one.
+        """
+        if let terminalID {
+            text += " Your own process is \(terminalID)."
+        }
+        text += """
+
+        Use `belfry attention --level question --reason "..."` to ask the person in.
+
+        """
+        return text
+    }
+}

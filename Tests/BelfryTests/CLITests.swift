@@ -1,0 +1,419 @@
+// CLITests.swift
+
+import BelfryCLIKit
+import BelfryProtocol
+@testable import BelfryServer
+import Foundation
+import Synchronization
+import Testing
+
+/// Never returns; ends with `CancellationError` when its task is cancelled. Stands in for a
+/// timer that must not fire.
+@Sendable func never(_: Duration) async throws {
+    let (stream, continuation) = AsyncStream<Void>.makeStream()
+    await withTaskCancellationHandler {
+        for await _ in stream {}
+    } onCancel: {
+        continuation.finish()
+    }
+    throw CancellationError()
+}
+
+/// One in-process server and the CLI pointed at it.
+final class CLIFixture: Sendable {
+    let provider = EchoProvider()
+    var tier: LocalTier { LocalTier(provider: provider) }
+    let written = Mutex<[String: Data]>([:])
+    let attached: AsyncStream<String>
+    let attachedSink: AsyncStream<String>.Continuation
+
+    init() {
+        (attached, attachedSink) = AsyncStream.makeStream()
+    }
+
+    func run(_ arguments: [String], env: [String: String] = [:], socket: Bool = true, stdin: String = "",
+             files: [String: String] = [:], sleep: @escaping @Sendable (Duration) async throws -> Void = never) async -> CLIOutput {
+        var environment = env
+        if socket, environment["BELFRY_SOCKET"] == nil { environment["BELFRY_SOCKET"] = "/tmp/belfry-test.sock" }
+        let tier = tier
+        let sink = attachedSink
+        let context = CLIContext(
+            environment: environment,
+            readStandardInput: { Data(stdin.utf8) },
+            readFile: { path in
+                guard let text = files[path] else { throw CocoaError(.fileNoSuchFile) }
+                return Data(text.utf8)
+            },
+            writePrivateFile: { [self] path, data in self.written.withLock { $0[path] = data } },
+            sleep: sleep,
+            connect: { _, client in InProcessLocalTierClient(tier: tier, client: client, attached: sink) })
+        return await BelfryCLI.run(arguments, context: context)
+    }
+
+    /// Creates a terminal as `client` and returns it with its secrets.
+    func create(client: String = "kolo", policy: ControllerPolicy = .any, labels: [String: String] = [:]) async throws -> CreatedTerminal {
+        try await provider.createLocal(LocalCreateRequest(arguments: ["claude"], displayName: "claude", labels: labels,
+                                                          controllerPolicy: policy), for: .local(client))
+    }
+
+    func info(_ id: String) async -> TerminalInfo? { await provider.info(id) }
+}
+
+@Suite struct CLIArgumentTests {
+    let flags = [FlagSpec("label", value: "k=v", repeats: true, ""), FlagSpec("cwd", value: "dir", ""), FlagSpec("enter", "")]
+
+    @Test func parsesFlagsPositionalsAndRest() throws {
+        let parsed = try ArgumentParser.parse(["t1", "--label", "a=1", "--label=b=2", "--enter", "--cwd", "/tmp", "--", "ls", "-la"],
+                                              flags: flags)
+        #expect(parsed.positionals == ["t1"])
+        #expect(parsed.all("label") == ["a=1", "b=2"])
+        #expect(parsed.value("cwd") == "/tmp")
+        #expect(parsed.has("enter"))
+        #expect(parsed.rest == ["ls", "-la"])
+        #expect(parsed.sawSeparator)
+    }
+
+    @Test func refusesUnknownMissingAndRepeatedFlags() {
+        #expect(throws: UsageError("unknown flag --secret")) { try ArgumentParser.parse(["--secret", "x"], flags: flags) }
+        #expect(throws: UsageError("unknown flag -x")) { try ArgumentParser.parse(["-x"], flags: flags) }
+        #expect(throws: UsageError("--cwd needs <dir>")) { try ArgumentParser.parse(["--cwd"], flags: flags) }
+        #expect(throws: UsageError("--cwd given twice")) { try ArgumentParser.parse(["--cwd", "a", "--cwd", "b"], flags: flags) }
+        #expect(throws: UsageError("--enter takes no value")) { try ArgumentParser.parse(["--enter=1"], flags: flags) }
+    }
+
+    @Test func helpSwitchAndNumbersAreNotFlags() throws {
+        #expect(try ArgumentParser.parse(["-h"], flags: flags).has("help"))
+        #expect(try ArgumentParser.parse(["-9"], flags: flags).positionals == ["-9"])
+    }
+
+    @Test func stripsEscapes() {
+        #expect(ANSI.strip("\u{1B}[1;32mok\u{1B}[0m\r\nnext\rx\u{07}") == "ok\nnextx")
+        #expect(ANSI.strip("\u{1B}]0;title\u{07}a\u{1B}]2;t\u{1B}\\b\u{1B}(Bc\u{1B}=d") == "abcd")
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct CLIDocumentationTests {
+    let fixture = CLIFixture()
+
+    @Test func capabilitiesListEveryVerbBriefly() async throws {
+        let text = await fixture.run(["capabilities"], socket: false)
+        #expect(text.exitCode == .ok)
+        #expect(text.stdout.split(separator: "\n").count < 40)
+        for verb in ["list", "info", "create", "output", "send", "wait", "attention", "status", "label", "signal", "close", "forget", "context"] {
+            #expect(text.stdout.contains("\n\(verb) "))
+        }
+        let json = await fixture.run(["capabilities", "--json"], socket: false)
+        let verbs = try JSONSerialization.jsonObject(with: Data(json.stdout.utf8)) as? [[String: Any]]
+        let wait = try #require(verbs?.first { $0["name"] as? String == "wait" })
+        #expect(Set(wait.keys) == ["name", "summary", "usage", "flags", "examples", "changes"])
+        let flagNames = (wait["flags"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+        #expect(flagNames == ["exit", "attention", "match", "quiet", "timeout"])
+        #expect(verbs?.first { $0["name"] as? String == "send" }?["changes"] as? Bool == true)
+    }
+
+    @Test func helpCoversEveryFlag() async {
+        for verb in Verbs.all {
+            let viaHelp = await fixture.run(["help", verb.name], socket: false)
+            let viaFlag = await fixture.run([verb.name, "--help"], socket: false)
+            #expect(viaHelp.exitCode == .ok)
+            #expect(viaHelp.stdout == viaFlag.stdout)
+            for flag in verb.flags { #expect(viaHelp.stdout.contains("--\(flag.name)")) }
+            #expect(viaHelp.stdout.contains("examples:"))
+        }
+        #expect(await fixture.run(["help", "nope"], socket: false).exitCode == .usage)
+        #expect(await fixture.run(["nope"], socket: false).exitCode == .usage)
+        #expect(await fixture.run([], socket: false).exitCode == .usage)
+    }
+
+    @Test func contextNamesTheCLIAndTheCallersOwnID() async throws {
+        let plain = await fixture.run(["context"], socket: false)
+        #expect(plain.stdout.contains("`belfry capabilities`"))
+        #expect(plain.stdout.contains("belfry attention --level question"))
+        #expect(!plain.stdout.contains("Your own process"))
+        let mine = await fixture.run(["context", "--json"], env: ["BELFRY_TERMINAL_ID": "t7"], socket: false)
+        let object = try JSONSerialization.jsonObject(with: Data(mine.stdout.utf8)) as? [String: String]
+        #expect(object?["text"]?.contains("Your own process is t7.") == true)
+    }
+
+    @Test func needsASocketAndTheSocketTransportWaitsOn0011() async {
+        let none = await fixture.run(["list"], socket: false)
+        #expect(none.exitCode == .usage)
+        #expect(none.stderr == "belfry: no server: pass --socket <path> or set BELFRY_SOCKET\n")
+        let unbuilt = await BelfryCLI.run(["list", "--socket", "/tmp/nowhere.sock"], context: CLIContext(environment: [:]))
+        #expect(unbuilt.exitCode == .failed)
+        #expect(unbuilt.stderr.contains("issue 0011"))
+        #expect(await fixture.run(["list"], env: ["BELFRY_CLIENT": "Not Valid"]).exitCode == .usage)
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct CLIVerbTests {
+    let fixture = CLIFixture()
+
+    @Test func createSpawnsVerbatimAndNeverPrintsSecrets() async throws {
+        let result = await fixture.run(
+            ["create", "--label", "role=build", "--display", "make", "--controller", "creator-only", "--cwd", "/src",
+             "--env", "A=1", "--env-inherit", "--export-secret", "control", "--secrets-file", "/s/t.json", "--", "make", "-j", "test"],
+            env: ["BELFRY_CLIENT": "kolo", "HOME": "/Users/me", "BELFRY_STATUS_SECRET": "parent-status",
+                  "BELFRY_CONTROL_SECRET": "parent-control", "BELFRY_TERMINAL_ID": "t0"])
+        #expect(result.exitCode == .ok, "\(result.stderr)")
+        let id = result.stdout.trimmingCharacters(in: .newlines)
+        let info = try #require(await fixture.info(id))
+        #expect(info.creator == .local(client: "kolo"))
+        #expect(info.labels == ["role": "build"])
+        #expect(info.controllerPolicy == .creatorOnly)
+        #expect(info.command == "make")
+        #expect(info.workingDirectory == "/src")
+
+        let request = try #require(await fixture.provider.localRequests.last)
+        #expect(request.arguments == ["make", "-j", "test"])
+        #expect(request.exportSecrets == [.control])
+        #expect(request.environment["A"] == "1")
+        #expect(request.environment["HOME"] == "/Users/me")
+        #expect(request.environment["BELFRY_STATUS_SECRET"] == nil)
+        #expect(request.environment["BELFRY_CONTROL_SECRET"] == nil)
+        #expect(request.environment["BELFRY_TERMINAL_ID"] == nil)
+        #expect(!"\(request)".contains("/Users/me"))
+        #expect(!String(reflecting: request).contains("test"))
+
+        let secrets = try #require(await fixture.provider.secrets(for: id))
+        let file = try #require(fixture.written.withLock { $0["/s/t.json"] })
+        #expect(try BelfryJSON.decoder().decode(ProcessSecrets.self, from: file) == secrets)
+
+        let json = await fixture.run(["create", "--json", "--", "sh"], env: ["BELFRY_CLIENT": "kolo"])
+        #expect(!json.stdout.contains("secret"))
+        let created = try BelfryJSON.decoder().decode(TerminalInfo.self, from: Data(json.stdout.utf8))
+        let createdSecrets = try #require(await fixture.provider.secrets(for: created.id))
+        #expect(!json.stdout.contains(createdSecrets.status.value))
+        #expect(!json.stdout.contains(createdSecrets.control.value))
+        #expect(created.command == "sh")
+        #expect(await fixture.provider.localRequests.last?.environment == [:])
+
+        #expect(await fixture.run(["create", "--", ""]).exitCode == .usage)
+        #expect(await fixture.run(["create"]).exitCode == .usage)
+        #expect(await fixture.run(["create", "--label", "Bad=1", "--", "sh"]).exitCode == .usage)
+        #expect(await fixture.run(["create", "--controller", "me", "--", "sh"]).exitCode == .usage)
+    }
+
+    @Test func listFiltersAndInfoDefaultsToOwnID() async throws {
+        let build = try await fixture.create(client: "kolo", labels: ["role": "build", "task": "1"])
+        let review = try await fixture.create(client: "batty", labels: ["role": "review"])
+
+        let all = await fixture.run(["list"])
+        #expect(all.stdout.hasPrefix("ID\tSTATE\tKIND\tCREATOR\tATTENTION\tTITLE\tLABELS\n"))
+        #expect(all.stdout.contains("\(build.id)\trunning\tterminal\tlocal:kolo\tnone\tclaude\trole=build,task=1\n"))
+
+        let filtered = await fixture.run(["list", "--label", "role=build", "--label", "task=1", "--json"])
+        let terminals = try BelfryJSON.decoder().decode([TerminalInfo].self, from: Data(filtered.stdout.utf8))
+        #expect(terminals.map(\.id) == [build.id])
+        let byCreator = await fixture.run(["list", "--creator", "batty", "--json"])
+        #expect(try BelfryJSON.decoder().decode([TerminalInfo].self, from: Data(byCreator.stdout.utf8)).map(\.id) == [review.id])
+        #expect(await fixture.run(["list", "--kind", "pipe"]).stdout == "")
+        #expect(await fixture.run(["list", "--kind", "socket"]).exitCode == .usage)
+
+        let mine = await fixture.run(["info"], env: ["BELFRY_TERMINAL_ID": build.id])
+        #expect(mine.stdout.contains("id: \(build.id)\n"))
+        #expect(mine.stdout.contains("creator: local:kolo\n"))
+        #expect(mine.stdout.contains("labels: role=build,task=1\n"))
+        let json = await fixture.run(["info", review.id, "--json"])
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(json.stdout.utf8)) as? [String: Any])
+        #expect(object["id"] as? String == review.id)
+        #expect(object["secrets"] == nil)
+        #expect((object["creator"] as? [String: String])?["client"] == "batty")
+
+        let missing = await fixture.run(["info", "nope"])
+        #expect(missing.exitCode == .notFound)
+        #expect(missing.stderr == "belfry: no terminal nope\n")
+        #expect(await fixture.run(["info"]).exitCode == .usage)
+    }
+
+    @Test func sendWaitsForTheAckAndOutputShowsPlainText() async throws {
+        let created = try await fixture.create()
+        let sent = await fixture.run(["send", created.id, "\u{1B}[1mhello\u{1B}[0m", "--enter", "--json"])
+        #expect(sent.exitCode == .ok)
+        #expect(sent.stdout == #"{"bytes":14,"id":"\#(created.id)"}"# + "\n")
+        #expect(await fixture.run(["send", "--stdin"], env: ["BELFRY_TERMINAL_ID": created.id], stdin: "\na\nb\nc\n").exitCode == .ok)
+        #expect(await fixture.run(["send", created.id, "--", "-n"]).exitCode == .ok)
+
+        let output = await fixture.run(["output", created.id])
+        #expect(output.stdout == "hello\na\nb\nc\n-n\n")
+        #expect(await fixture.run(["output", created.id, "--lines", "2"]).stdout == "c\n-n\n")
+        let raw = await fixture.run(["output", created.id, "--raw"]).stdout
+        #expect(Array(raw.utf8).starts(with: Array("\u{1B}[1mhello\u{1B}[0m\r\na".utf8)))
+        let json = await fixture.run(["output", created.id, "--json", "--lines", "1"])
+        #expect(json.stdout == #"{"id":"\#(created.id)","text":"-n"}"# + "\n")
+
+        #expect(await fixture.run(["send", "nope", "x"]).exitCode == .notFound)
+        #expect(await fixture.run(["send"]).exitCode == .usage)
+    }
+
+    @Test func creatorOnlyInputNeedsTheCreatorAndItsControlSecret() async throws {
+        let created = try await fixture.create(client: "kolo", policy: .creatorOnly)
+        let control = created.secrets.control.value
+        let status = created.secrets.status.value
+
+        let anonymous = await fixture.run(["send", created.id, "x"], env: ["BELFRY_CLIENT": "kolo"])
+        #expect(anonymous.exitCode == .failed)
+        #expect(anonymous.stderr == "belfry: not permitted: this needs the process's control secret\n")
+        let statusOnly = await fixture.run(["send", created.id, "x"], env: ["BELFRY_CLIENT": "kolo", "BELFRY_STATUS_SECRET": status])
+        #expect(statusOnly.exitCode == .failed)
+        #expect(!statusOnly.stderr.contains(status))
+        let impostor = await fixture.run(["send", created.id, "x"], env: ["BELFRY_CLIENT": "batty", "BELFRY_CONTROL_SECRET": control])
+        #expect(impostor.stderr == "belfry: not permitted: only the creator of this process may control it\n")
+        #expect(!impostor.stderr.contains(control))
+
+        #expect(await fixture.run(["send", created.id, "ok"], env: ["BELFRY_CLIENT": "kolo", "BELFRY_CONTROL_SECRET": control]).exitCode == .ok)
+        let fromFile = await fixture.run(["send", created.id, "!", "--secret-file", "/s/t.json"], env: ["BELFRY_CLIENT": "kolo"],
+                                         files: ["/s/t.json": String(decoding: try BelfryJSON.encoder().encode(created.secrets), as: UTF8.self)])
+        #expect(fromFile.exitCode == .ok)
+        let bare = await fixture.run(["send", created.id, "?", "--secret-file", "/s/c"], env: ["BELFRY_CLIENT": "kolo"],
+                                     files: ["/s/c": control + "\n"])
+        #expect(bare.exitCode == .ok)
+        #expect(await fixture.run(["output", created.id]).stdout == "ok!?\n")
+        #expect(await fixture.run(["send", created.id, "x", "--secret-file", "/missing"]).exitCode == .failed)
+    }
+
+    @Test func attentionAndStatusUseTheStatusSecret() async throws {
+        let created = try await fixture.create()
+        let env = ["BELFRY_TERMINAL_ID": created.id, "BELFRY_STATUS_SECRET": created.secrets.status.value]
+
+        let refused = await fixture.run(["attention", "--level", "question"], env: ["BELFRY_TERMINAL_ID": created.id])
+        #expect(refused.exitCode == .failed)
+        #expect(refused.stderr == "belfry: not permitted: this needs the process's status secret\n")
+        let other = try await fixture.create()
+        #expect(await fixture.run(["attention", other.id, "--level", "question"], env: env).exitCode == .failed)
+
+        let asked = await fixture.run(["attention", "--level", "approval", "--reason", "push?", "--json"], env: env)
+        #expect(asked.stdout == #"{"level":"approval","reason":"push?"}"# + "\n")
+        #expect(await fixture.info(created.id)?.attention == TerminalAttention(level: .approval, reason: "push?"))
+        #expect(await fixture.run(["attention", "--level", "urgent"], env: env).exitCode == .usage)
+        #expect(await fixture.run(["attention"], env: env).exitCode == .usage)
+
+        let set = await fixture.run(["status", "--schema", "agora.agent/1", "--set", "-"], env: env, stdin: #"{"state":"idle"}"#)
+        #expect(set.exitCode == .ok)
+        #expect(await fixture.info(created.id)?.status == TerminalStatus(schema: "agora.agent/1", body: #"{"state":"idle"}"#))
+        #expect(await fixture.run(["status"], env: env).stdout == "agora.agent/1\n{\"state\":\"idle\"}\n")
+        #expect(await fixture.run(["status", "--set", "/b"], env: env, files: ["/b": "x"]).exitCode == .usage)
+        #expect(await fixture.run(["status", "--schema", "s", "--set", "/b"], env: env, files: ["/b": "x"]).exitCode == .ok)
+        #expect(await fixture.run(["status", "--clear"], env: env).exitCode == .ok)
+        #expect(await fixture.info(created.id)?.status == nil)
+        #expect(await fixture.run(["status", "--json"], env: env).stdout == "null\n")
+
+        let control = await fixture.run(["attention", "--level", "none"],
+                                        env: ["BELFRY_TERMINAL_ID": created.id, "BELFRY_CONTROL_SECRET": created.secrets.control.value])
+        #expect(control.exitCode == .ok)
+    }
+
+    @Test func labelsNeedTheControlSecret() async throws {
+        let created = try await fixture.create(labels: ["phase": "build"])
+        let statusOnly = await fixture.run(["label", created.id, "phase=review"], env: ["BELFRY_STATUS_SECRET": created.secrets.status.value])
+        #expect(statusOnly.exitCode == .failed)
+        #expect(statusOnly.stderr == "belfry: not permitted: this needs the process's control secret\n")
+
+        let env = ["BELFRY_TERMINAL_ID": created.id, "BELFRY_CONTROL_SECRET": created.secrets.control.value]
+        let updated = await fixture.run(["label", "phase=review", "owner=kolo"], env: env)
+        #expect(updated.stdout == "owner=kolo\nphase=review\n")
+        let removed = await fixture.run(["label", created.id, "--remove", "owner", "--json"], env: env)
+        #expect(removed.stdout == #"{"labels":{"phase":"review"}}"# + "\n")
+        #expect(await fixture.run(["label"], env: env).exitCode == .usage)
+        #expect(await fixture.run(["label", "Bad=1"], env: env).exitCode == .usage)
+    }
+
+    @Test func signalCloseAndForget() async throws {
+        let created = try await fixture.create(policy: .creatorOnly)
+        #expect(await fixture.run(["signal", created.id, "BOGUS"]).exitCode == .usage)
+        #expect(await fixture.run(["signal", created.id, "USR1"], env: ["BELFRY_CLIENT": "kolo"]).exitCode == .failed)
+        let env = ["BELFRY_CLIENT": "kolo", "BELFRY_CONTROL_SECRET": created.secrets.control.value]
+        #expect(await fixture.run(["signal", created.id, "SIGUSR1", "--json"], env: env).stdout
+            == #"{"id":"\#(created.id)","signal":30}"# + "\n")
+        #expect(await fixture.provider.signals.map(\.signal) == [30])
+
+        let forgetRunning = await fixture.run(["forget", created.id])
+        #expect(forgetRunning.exitCode == .failed)
+        #expect(forgetRunning.stderr == "belfry: terminal \(created.id) is running\n")
+        // Ending a process is not gated by creatorOnly.
+        #expect(await fixture.run(["close", created.id], env: ["BELFRY_CLIENT": "batty"]).exitCode == .ok)
+        #expect(await fixture.info(created.id)?.state == .exited(code: 0))
+        #expect(await fixture.run(["forget", created.id, "--json"]).stdout == #"{"id":"\#(created.id)"}"# + "\n")
+        #expect(await fixture.run(["info", created.id]).exitCode == .notFound)
+        #expect(await fixture.run(["close", created.id]).exitCode == .notFound)
+
+        let plain = try await fixture.create()
+        #expect(await fixture.run(["signal", "TERM"], env: ["BELFRY_TERMINAL_ID": plain.id]).exitCode == .ok)
+        #expect(await fixture.info(plain.id)?.state == .exited(code: 0))
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct CLIWaitTests {
+    let fixture = CLIFixture()
+
+    @Test func waitExitReturnsAtOnceForAnExitedProcess() async throws {
+        let created = try await fixture.create()
+        try await fixture.provider.terminate(created.id, by: .local("kolo"))
+        let result = await fixture.run(["wait", created.id, "--exit", "--json"])
+        #expect(result.stdout == #"{"code":0,"event":"exit","id":"\#(created.id)"}"# + "\n")
+    }
+
+    @Test func waitExitBlocksUntilTheProcessEnds() async throws {
+        let created = try await fixture.create()
+        async let waited = fixture.run(["wait", created.id, "--exit"])
+        var attached = fixture.attached.makeAsyncIterator()
+        #expect(await attached.next() == created.id)
+        #expect(await fixture.run(["close", created.id]).exitCode == .ok)
+        let result = await waited
+        #expect(result.exitCode == .ok)
+        #expect(result.stdout == "exited 0\n")
+    }
+
+    @Test func waitMatchSeesOnlyNewOutput() async throws {
+        let created = try await fixture.create()
+        #expect(await fixture.run(["send", created.id, "old PASS"]).exitCode == .ok)
+        var attached = fixture.attached.makeAsyncIterator()
+        #expect(await attached.next() == created.id)
+        async let waited = fixture.run(["wait", created.id, "--match", "PASS|FAIL"])
+        #expect(await attached.next() == created.id)
+        #expect(await fixture.run(["send", created.id, "running"]).exitCode == .ok)
+        #expect(await fixture.run(["send", created.id, "\u{1B}[31mFA"]).exitCode == .ok)
+        #expect(await fixture.run(["send", created.id, "IL\u{1B}[0m"]).exitCode == .ok)
+        let result = await waited
+        #expect(result.stdout == "matched FAIL\n")
+        #expect(await fixture.run(["wait", created.id, "--match", "("]).exitCode == .usage)
+    }
+
+    @Test func waitAttentionReturnsWhenAsked() async throws {
+        let created = try await fixture.create()
+        async let waited = fixture.run(["wait", created.id, "--attention", "--json"])
+        var attached = fixture.attached.makeAsyncIterator()
+        #expect(await attached.next() == created.id)
+        let env = ["BELFRY_STATUS_SECRET": created.secrets.status.value]
+        #expect(await fixture.run(["attention", created.id, "--level", "review", "--reason", "done"], env: env).exitCode == .ok)
+        let result = await waited
+        #expect(result.stdout == #"{"attention":{"level":"review","reason":"done"},"event":"attention","id":"\#(created.id)"}"# + "\n")
+        #expect(await fixture.run(["wait", created.id, "--attention"]).stdout == "attention review: done\n")
+    }
+
+    @Test func waitTimesOutWithExitFour() async throws {
+        let created = try await fixture.create()
+        let result = await fixture.run(["wait", created.id, "--exit", "--timeout", "2"], sleep: { duration in
+            if duration != .seconds(2) { try await never(duration) }
+        })
+        #expect(result.exitCode == .timedOut)
+        #expect(result.stderr == "belfry: timed out after 2s\n")
+    }
+
+    @Test func waitQuietReturnsAfterSilence() async throws {
+        let created = try await fixture.create()
+        let result = await fixture.run(["wait", created.id, "--quiet", "1.5"], sleep: { duration in
+            if duration != .milliseconds(1500) { try await never(duration) }
+        })
+        #expect(result.exitCode == .ok)
+        #expect(result.stdout == "quiet\n")
+    }
+
+    @Test func waitNeedsExactlyOneCondition() async throws {
+        let created = try await fixture.create()
+        #expect(await fixture.run(["wait", created.id]).exitCode == .usage)
+        #expect(await fixture.run(["wait", created.id, "--exit", "--attention"]).exitCode == .usage)
+        #expect(await fixture.run(["wait", created.id, "--quiet", "0"]).exitCode == .usage)
+        #expect(await fixture.run(["wait", "nope", "--exit"]).exitCode == .notFound)
+    }
+}

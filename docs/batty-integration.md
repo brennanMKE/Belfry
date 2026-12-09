@@ -384,6 +384,15 @@ added. argv can be long (kolo passes a Seatbelt profile inline), so the local cr
 and never returns env. `TerminalInfo.command` is a display string the creator supplies (for
 example `claude`), never the argv, so observers don't see sandbox profiles or paths.
 
+Ready for the routes (0014): `BelfryLocalPaths` and the bodies (`LocalCreateRequest`,
+`LocalSignalRequest`, `LocalStatusRequest`, `LocalLabelsRequest`/`Response`,
+`LocalMetadataRequest`, `LocalRestoreCompleteRequest`) in BelfryProtocol;
+`BelfryHeaders.client` (`Belfry-Client`) for the caller's local client name; and `LocalTier`
+(BelfryServer), which checks and applies list, local create, signal, terminate, forget,
+attention, status, labels and controller attach. Verbatim spawn and signals need the provider to
+adopt `LocalPTYProvider` (`createLocal`, `signal`); `ShellProvider` and Batty's provider don't yet,
+and `LocalTier` answers those with `conflict` until they do.
+
 Public v1 now has pixels, `metadata`, exit runtime and forget. The local tier needs a PhotonHTTP
 Unix listener with peer credentials, and a client transport that reaches a Unix socket
 (URLSession can't). Both are scoped in PhotonHTTP and await the user's decision (see

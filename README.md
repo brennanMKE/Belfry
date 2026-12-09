@@ -14,6 +14,8 @@ Batty, a macOS terminal multiplexer.
 | `BelfryClient` | List, create, attach to (controller or read-only observer), detach from and end terminals on another Mac |
 | `BelfryShell` | A `PTYProvider` that runs the user's shell on real PTYs (the only target that spawns processes) |
 | `BelfryWeb` | The browser UI: terminals in xterm.js, behind Tailscale identity and passkey sign-in |
+| `BelfryCLIKit` | The `belfry` CLI's verbs, parsing, output and exit codes, over a `LocalTierClient` transport |
+| `belfry` | The agent CLI for a server's local tier ([`docs/agent-cli.md`](docs/agent-cli.md)); its Unix socket transport waits on issue 0011 |
 | `belfry-host` | Serves this Mac's shells to its owner's browser on the tailnet |
 
 The libraries never spawn processes: terminals come from a `PTYProvider` the host app supplies.

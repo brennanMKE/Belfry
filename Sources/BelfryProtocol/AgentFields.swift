@@ -301,4 +301,7 @@ public enum BelfryHeaders {
     /// A per-process secret (either one) on a local-tier request or stream upgrade. Never in a
     /// query string, which proxies and logs keep.
     public static let secret = "Belfry-Secret"
+    /// The caller's self-declared local client name (`batty`, `kolo`) on a local-tier request: who
+    /// it creates processes as, and who `creatorOnly` checks against. A label, not a credential.
+    public static let client = "Belfry-Client"
 }

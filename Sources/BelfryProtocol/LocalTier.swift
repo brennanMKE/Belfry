@@ -1,0 +1,139 @@
+// LocalTier.swift
+
+import Foundation
+
+/// Routes served only on the local tier's Unix listener (issue 0011), never on TCP. Streams use
+/// the public `BelfryPaths.stream`; a secret travels in `BelfryHeaders.secret` and the caller's
+/// self-declared name in `BelfryHeaders.client`.
+public enum BelfryLocalPaths {
+    /// POST `LocalCreateRequest`, answered with `CreatedTerminal`. Body limit `LocalCreateRequest.maxBodyBytes`.
+    public static let terminals = "/v1/local/terminals"
+    /// POST `LocalRestoreCompleteRequest`.
+    public static let restoreComplete = "/v1/local/restore-complete"
+
+    public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
+    /// POST `LocalSignalRequest`; the control secret on a `creatorOnly` process.
+    public static func signal(_ id: String) -> String { "\(terminal(id))/signal" }
+    /// PUT `TerminalAttention`; the status or control secret.
+    public static func attention(_ id: String) -> String { "\(terminal(id))/attention" }
+    /// PUT `LocalStatusRequest`; the status or control secret.
+    public static func status(_ id: String) -> String { "\(terminal(id))/status" }
+    /// PATCH `LocalLabelsRequest`, answered with `LocalLabelsResponse`; the control secret.
+    public static func labels(_ id: String) -> String { "\(terminal(id))/labels" }
+    /// PUT `LocalMetadataRequest`: the creator's opaque blob.
+    public static func metadata(_ id: String) -> String { "\(terminal(id))/metadata" }
+}
+
+/// A local spawn: argv, env and cwd are used verbatim, with nothing added but the
+/// `BelfryEnvironment` names. Never logged and never returned; its descriptions are redacted.
+public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+    /// argv can be long (a Seatbelt profile inline), so the local body limit is macOS `ARG_MAX`.
+    public static let maxBodyBytes = 1024 * 1024
+
+    /// `argv[0]` is the program, found on `environment`'s `PATH` when it has no slash.
+    public var arguments: [String]
+    public var environment: [String: String]
+    public var workingDirectory: String?
+    /// What `TerminalInfo.command` shows (`claude`, say), never the argv.
+    public var displayName: String?
+    /// A client-chosen id; the server picks one when nil.
+    public var id: String?
+    public var clientMetadata: String?
+    public var columns: Int
+    public var rows: Int
+    public var pixelWidth: Int
+    public var pixelHeight: Int
+    public var labels: [String: String]
+    public var kind: TerminalKind
+    public var controllerPolicy: ControllerPolicy
+    public var exportSecrets: [SecretScope]
+
+    public init(arguments: [String], environment: [String: String] = [:], workingDirectory: String? = nil,
+                displayName: String? = nil, id: String? = nil, clientMetadata: String? = nil, columns: Int = 80,
+                rows: Int = 24, pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:],
+                kind: TerminalKind = .terminal, controllerPolicy: ControllerPolicy = .any,
+                exportSecrets: [SecretScope] = [.status]) {
+        self.arguments = arguments
+        self.environment = environment
+        self.workingDirectory = workingDirectory
+        self.displayName = displayName
+        self.id = id
+        self.clientMetadata = clientMetadata
+        self.columns = columns
+        self.rows = rows
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.labels = labels
+        self.kind = kind
+        self.controllerPolicy = controllerPolicy
+        self.exportSecrets = exportSecrets
+    }
+
+    /// Why this is invalid, or nil.
+    public var problem: String? {
+        if arguments.isEmpty || arguments[0].isEmpty { return "arguments must name a program" }
+        if columns < 1 || rows < 1 || columns > 4096 || rows > 4096 { return "grid out of range" }
+        return TerminalLabels.problem(with: labels)
+    }
+
+    public var description: String {
+        "LocalCreateRequest(\(arguments.count) arguments, \(environment.count) env, display: \(displayName ?? "-"))"
+    }
+
+    public var debugDescription: String { description }
+}
+
+public struct LocalSignalRequest: Codable, Sendable, Equatable {
+    /// The macOS signal number.
+    public var signal: Int32
+
+    public init(signal: Int32) {
+        self.signal = signal
+    }
+}
+
+/// Nil clears the status.
+public struct LocalStatusRequest: Codable, Sendable, Equatable {
+    public var status: TerminalStatus?
+
+    public init(status: TerminalStatus?) {
+        self.status = status
+    }
+}
+
+/// Sets, then removes; the result must still follow `TerminalLabels`.
+public struct LocalLabelsRequest: Codable, Sendable, Equatable {
+    public var set: [String: String]
+    public var remove: [String]
+
+    public init(set: [String: String] = [:], remove: [String] = []) {
+        self.set = set
+        self.remove = remove
+    }
+}
+
+public struct LocalLabelsResponse: Codable, Sendable, Equatable {
+    public var labels: [String: String]
+
+    public init(labels: [String: String]) {
+        self.labels = labels
+    }
+}
+
+public struct LocalMetadataRequest: Codable, Sendable, Equatable {
+    public var metadata: String?
+
+    public init(metadata: String?) {
+        self.metadata = metadata
+    }
+}
+
+/// After a restart, the caller names the processes it reclaimed; the server reaps only the
+/// unclaimed ones whose creator is the caller's own local client.
+public struct LocalRestoreCompleteRequest: Codable, Sendable, Equatable {
+    public var claimed: [String]
+
+    public init(claimed: [String]) {
+        self.claimed = claimed
+    }
+}

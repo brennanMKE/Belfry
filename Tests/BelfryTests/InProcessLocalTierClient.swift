@@ -1,0 +1,109 @@
+// InProcessLocalTierClient.swift
+
+import BelfryCLIKit
+import BelfryProtocol
+import BelfryServer
+import Foundation
+
+/// A `LocalTierClient` that calls a `LocalTier` directly, as one local client: the CLI's
+/// transport in tests until the Unix socket one exists (0011). Streams carry the same frames, in
+/// the same order and with the same gate, as `/v1/stream`. Each completed attach is announced on
+/// `attached`, so tests can act once a waiter is listening.
+struct InProcessLocalTierClient: LocalTierClient {
+    let tier: LocalTier
+    let identity: ClientIdentity
+    let attached: AsyncStream<String>.Continuation?
+
+    init(tier: LocalTier, client: String, attached: AsyncStream<String>.Continuation? = nil) {
+        self.tier = tier
+        self.identity = .local(client)
+        self.attached = attached
+    }
+
+    static func map<T>(_ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch let error as PTYProviderError {
+            switch error {
+            case .notFound(let id): throw LocalTierError.notFound(id)
+            case .notPermitted(let why): throw LocalTierError.refused("not permitted: \(why)")
+            case .conflict(let why): throw LocalTierError.refused(why)
+            case .invalidRequest(let why): throw LocalTierError.invalid(why)
+            case .spawnFailed(let why): throw LocalTierError.failed(why)
+            }
+        }
+    }
+
+    func terminals(labels: [String: String]) async throws -> [TerminalInfo] {
+        await tier.terminals(labels: labels)
+    }
+
+    func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal {
+        try await Self.map { try await tier.create(request, for: identity) }
+    }
+
+    func terminate(_ id: String) async throws {
+        try await Self.map { try await tier.terminate(id, by: identity) }
+    }
+
+    func forget(_ id: String) async throws {
+        try await Self.map { try await tier.forget(id, by: identity) }
+    }
+
+    func signal(_ id: String, _ signal: Int32, secret: String?) async throws {
+        try await Self.map { try await tier.signal(id, signal, by: identity, secret: secret) }
+    }
+
+    func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {
+        try await Self.map { try await tier.setAttention(id, attention, secret: secret) }
+    }
+
+    func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {
+        try await Self.map { try await tier.setStatus(id, status, secret: secret) }
+    }
+
+    func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String] {
+        try await Self.map { try await tier.updateLabels(id, request, secret: secret) }
+    }
+
+    func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
+        let attachment = try await Self.map { try await tier.attach(id, role: role, for: identity, secret: secret) }
+        let stream = InProcessStream(attachment: attachment)
+        attached?.yield(id)
+        return stream
+    }
+}
+
+final class InProcessStream: LocalTierStream, @unchecked Sendable {
+    let attachment: any TerminalAttachment
+    let frames: AsyncThrowingStream<StreamFrame, any Error>
+    private let continuation: AsyncThrowingStream<StreamFrame, any Error>.Continuation
+    private let relay: Task<Void, Never>
+
+    init(attachment: any TerminalAttachment) {
+        self.attachment = attachment
+        let (frames, continuation) = AsyncThrowingStream<StreamFrame, any Error>.makeStream()
+        self.frames = frames
+        self.continuation = continuation
+        for frame in LocalTier.openingFrames(for: attachment) { continuation.yield(frame) }
+        relay = Task {
+            for await frame in attachment.frames where StreamGate.isLiveServerFrame(frame) {
+                continuation.yield(frame)
+            }
+            continuation.finish()
+        }
+    }
+
+    func send(_ frame: StreamFrame) async throws {
+        switch StreamGate.check(frame, role: await attachment.role) {
+        case .forward: await attachment.receive(frame)
+        case .refuse(let reply): continuation.yield(reply)
+        }
+    }
+
+    func close() async {
+        relay.cancel()
+        await attachment.detach()
+        continuation.finish()
+    }
+}

@@ -13,7 +13,9 @@ let package = Package(
         .library(name: "BelfryClient", targets: ["BelfryClient"]),
         .library(name: "BelfryShell", targets: ["BelfryShell"]),
         .library(name: "BelfryWeb", targets: ["BelfryWeb"]),
+        .library(name: "BelfryCLIKit", targets: ["BelfryCLIKit"]),
         .executable(name: "belfry-host", targets: ["belfry-host"]),
+        .executable(name: "belfry", targets: ["belfry"]),
     ],
     dependencies: [
         // Move to the first published release tag once it is out.
@@ -51,11 +53,14 @@ let package = Package(
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ],
             resources: [.copy("Resources/web")]),
+        // The agent CLI: talks only to a server's local tier, never spawns.
+        .target(name: "BelfryCLIKit", dependencies: ["BelfryProtocol"]),
+        .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit"]),
         .executableTarget(name: "belfry-host", dependencies: ["BelfryClient", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfryWeb"]),
         .testTarget(
             name: "BelfryTests",
             dependencies: [
-                "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb",
+                "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit",
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),
             ]),
     ]

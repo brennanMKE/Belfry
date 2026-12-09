@@ -5,8 +5,9 @@ import BelfryServer
 import Foundation
 
 /// An in-process PTYProvider for tests: each terminal echoes controller input back as output to
-/// every attached client and keeps it as scrollback. No processes.
-actor EchoProvider: PTYProvider {
+/// every attached client and keeps it as scrollback. No processes. As a `LocalPTYProvider` it
+/// records local spawns and signals; TERM, INT, HUP and KILL end the terminal.
+actor EchoProvider: LocalPTYProvider {
     private struct Terminal {
         var info: TerminalInfo
         var secrets: ProcessSecrets
@@ -17,6 +18,22 @@ actor EchoProvider: PTYProvider {
 
     private var terminals: [String: Terminal] = [:]
     private var nextID = 1
+    private(set) var localRequests: [LocalCreateRequest] = []
+    private(set) var signals: [(id: String, signal: Int32)] = []
+
+    func createLocal(_ request: LocalCreateRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
+        localRequests.append(request)
+        return try await create(CreateTerminalRequest(workingDirectory: request.workingDirectory, command: request.displayName,
+                                                      columns: request.columns, rows: request.rows, labels: request.labels,
+                                                      kind: request.kind, controllerPolicy: request.controllerPolicy,
+                                                      exportSecrets: request.exportSecrets), for: client)
+    }
+
+    func signal(_ id: String, _ signal: Int32, by client: ClientIdentity) async throws {
+        guard terminals[id] != nil else { throw PTYProviderError.notFound(id) }
+        signals.append((id, signal))
+        if [1, 2, 9, 15].contains(signal) { try await terminate(id, by: client) }
+    }
 
     func terminals() async -> [TerminalInfo] {
         terminals.values.map(\.info).sorted { $0.id < $1.id }
