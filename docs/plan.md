@@ -51,6 +51,8 @@ is the tower where bats live: Batty's terminals live in it.
   view later; browser control only with its own permission and a security review. *Recommended.*
 - Tailnet discovery probes only peers owned by the same tailnet user by default. *Recommended.*
 - Remote MCP (`/mcp`) behind a per-device permission, after terminals work. *Recommended.*
+- A `belfry` CLI for agents on the local tier, with per-process control and status secrets, and
+  how to give agents context at start: docs/agent-cli.md. *Proposed 2026-12-08; awaits the user.*
 - When a second controller attaches: the first becomes an observer (`StreamFrame.role`).
   *Recommended.*
 
