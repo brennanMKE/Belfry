@@ -4,6 +4,7 @@ import BelfryIdentity
 import BelfryProtocol
 import Foundation
 import Security
+import Synchronization
 
 public enum BelfryClientError: Error, Sendable, Equatable {
     case http(status: Int, message: String)
@@ -41,6 +42,12 @@ public final class BelfryClient: Sendable {
     public let baseURL: URL
     private let session: URLSession
     private let token: BelfryTokenProvider?
+    private let dataSlot = Mutex(DataSlot())
+
+    private struct DataSlot {
+        weak var connection: BelfryDataConnection?
+        var opening: Task<BelfryDataConnection, any Error>?
+    }
 
     public init(baseURL: URL, serverPin: KeyPin?, identity: SecIdentity?, token: BelfryTokenProvider? = nil) {
         self.baseURL = baseURL
@@ -146,6 +153,48 @@ public final class BelfryClient: Sendable {
             }
             return session.webSocketTask(with: request)
         }
+    }
+
+    /// This client's data connection (`/v1/connect`), opened on demand: the live one if there is
+    /// one, else a new one that concurrent callers share. Held weakly, so it closes once nothing
+    /// (no caller, no subscription) holds it. Throws `BelfryDataError.disconnected` when the
+    /// server closes it before `hello` (1008 for a device that isn't paired or has too many data
+    /// connections, 1013 during a hand-off), `BelfryClientError.unauthorized` when a server bound
+    /// to an account refuses the token.
+    public func dataConnection() async throws -> BelfryDataConnection {
+        let opening: Task<BelfryDataConnection, any Error> = dataSlot.withLock { slot in
+            if let connection = slot.connection, connection.end == nil { return Task { connection } }
+            if let opening = slot.opening { return opening }
+            let opening = Task {
+                do {
+                    let connection = try await self.openDataConnection()
+                    self.dataSlot.withLock {
+                        $0.connection = connection
+                        $0.opening = nil
+                    }
+                    return connection
+                } catch {
+                    self.dataSlot.withLock { $0.opening = nil }
+                    throw error
+                }
+            }
+            slot.opening = opening
+            return opening
+        }
+        return try await opening.value
+    }
+
+    /// Opens a new data connection and waits for the server's `hello`; see `dataConnection()`.
+    public func openDataConnection() async throws -> BelfryDataConnection {
+        var components = URLComponents(url: url(DataConnectionProtocol.path), resolvingAgainstBaseURL: false)!
+        components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
+        var request = URLRequest(url: components.url!)
+        if let token {
+            request.setValue("Bearer \(try await token(.signedIn))", forHTTPHeaderField: "Authorization")
+        }
+        let core = DataConnectionCore(socket: URLSessionDataSocket(task: session.webSocketTask(with: request)))
+        let hello = try await core.start()
+        return BelfryDataConnection(hello: hello, core: core, owner: self)
     }
 
     // MARK: - Helpers
