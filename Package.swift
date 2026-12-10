@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "BelfryProtocol", targets: ["BelfryProtocol"]),
         .library(name: "BelfryIdentity", targets: ["BelfryIdentity"]),
+        .library(name: "BelfrySystem", targets: ["BelfrySystem"]),
         .library(name: "BelfryServer", targets: ["BelfryServer"]),
         .library(name: "BelfryClient", targets: ["BelfryClient"]),
         .library(name: "BelfryShell", targets: ["BelfryShell"]),
@@ -26,11 +27,14 @@ let package = Package(
     targets: [
         .target(name: "BelfryProtocol"),
         .target(name: "BelfryIdentity", dependencies: ["BelfryProtocol"]),
+        // Read-only host readers (CPU, memory, load, thermal); never spawns.
+        .target(name: "BelfrySystem", dependencies: ["BelfryProtocol"]),
         .target(
             name: "BelfryServer",
             dependencies: [
                 "BelfryProtocol",
                 "BelfryIdentity",
+                "BelfrySystem",
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTP1", package: "PhotonHTTP"),
                 .product(name: "HTTPServer", package: "PhotonHTTP"),
@@ -73,13 +77,13 @@ let package = Package(
         .executableTarget(name: "belfry-beta", dependencies: ["BelfryCLIKit", "BelfryShell"]),
         // belfry-host's startup and server assembly, by variant; the executables only pick one.
         .target(name: "BelfryHost",
-                dependencies: ["BelfryClient", "BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfryWeb"]),
+                dependencies: ["BelfryClient", "BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfrySystem", "BelfryWeb"]),
         .executableTarget(name: "belfry-host", dependencies: ["BelfryHost"]),
         .executableTarget(name: "belfry-host-beta", dependencies: ["BelfryHost"]),
         .testTarget(
             name: "BelfryTests",
             dependencies: [
-                "BelfryProtocol", "BelfryIdentity", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
+                "BelfryProtocol", "BelfryIdentity", "BelfrySystem", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
                 "BelfryAppKit",
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),

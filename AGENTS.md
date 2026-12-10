@@ -15,7 +15,7 @@ multiplexer, which depends on Belfry; Belfry must never depend on Batty.
 ```bash
 swift build
 swift test
-scripts/linux-compile-check.sh   # BelfryProtocol compiles for Linux (needs the swift.org 6.4.3 toolchain and static Linux SDK)
+scripts/linux-compile-check.sh   # BelfryProtocol and BelfrySystem compile for Linux (needs the swift.org 6.4.3 toolchain and static Linux SDK)
 ```
 
 Run both before every commit. Swift 6 language mode, macOS 15+.

@@ -4,6 +4,7 @@ import BelfryIdentity
 import BelfryProtocol
 import BelfryServer
 import BelfryShell
+import BelfrySystem
 import BelfryWeb
 import Foundation
 import os
@@ -135,6 +136,16 @@ public final class BelfryHost: Sendable {
         case accepted(executable: String, state: HostHandoffState?)
     }
 
+    /// The data services belfry-host serves on `/v1/connect`, which `ServerInfo.capabilities`
+    /// and `hello` advertise.
+    public static func dataServices() -> [any DataService] {
+        #if canImport(Darwin)
+        [HostDataService(reader: DarwinHostReader())]
+        #else
+        []
+        #endif
+    }
+
     public init(configuration: HostConfiguration) throws {
         self.configuration = configuration
         let logger = BelfryLogging.logger("Host")
@@ -183,7 +194,8 @@ public final class BelfryHost: Sendable {
                                              limits: options.pairingLimits)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
                                                         limits: configuration.limits),
-                               provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter)
+                               provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
+                               dataHub: DataHub(services: Self.dataServices()))
             self.identity = identity
             self.keyProtection = key.protection
             self.devices = devices

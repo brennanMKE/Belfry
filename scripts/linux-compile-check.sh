@@ -1,5 +1,5 @@
 #!/bin/zsh
-# linux-compile-check.sh: checks that BelfryProtocol compiles for aarch64 Linux (static musl SDK).
+# linux-compile-check.sh: checks that BelfryProtocol and BelfrySystem compile for aarch64 Linux (static musl SDK).
 # A compile check only; nothing runs on Linux. Builds in its own scratch path so the Xcode
 # toolchain's .build is left alone.
 set -euo pipefail
@@ -15,5 +15,7 @@ if [[ ! -x "$toolchain/usr/bin/swift" ]]; then
 fi
 
 cd "$root"
-"$toolchain/usr/bin/swift" build --swift-sdk "$sdk" --target BelfryProtocol --scratch-path "$scratch" "$@"
-echo "linux-compile-check: BelfryProtocol builds for $sdk"
+for target in BelfryProtocol BelfrySystem; do
+  "$toolchain/usr/bin/swift" build --swift-sdk "$sdk" --target "$target" --scratch-path "$scratch" "$@"
+  echo "linux-compile-check: $target builds for $sdk"
+done
