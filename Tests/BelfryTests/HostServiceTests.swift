@@ -188,7 +188,7 @@ final class FakeHostReader: HostReader {
     }
 
     @Test func belfryHostServesHost1AndProcesses1() {
-        #expect(BelfryHost.dataServices().map(\.capability.description) == ["host/1", "processes/1"])
+        #expect(BelfryHost.dataServices().map(\.capability.description) == ["host/1", "processes/1", "files/1"])
     }
 }
 

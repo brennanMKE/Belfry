@@ -123,6 +123,9 @@ public enum DataErrorCode: Sendable, Hashable, Codable, RawRepresentable, Custom
     case badChannel
     /// The service failed to produce an answer.
     case failed
+    /// The service didn't answer within its deadline (`files/1`: macOS may be asking for
+    /// permission on the server's screen).
+    case timedOut
     case other(String)
 
     public init(rawValue: String) {
@@ -131,7 +134,7 @@ public enum DataErrorCode: Sendable, Hashable, Codable, RawRepresentable, Custom
 
     private static let known: [DataErrorCode] = [
         .unknownService, .unsupportedVersion, .unsupportedDialect, .unknownRequest, .notPermitted,
-        .notFound, .badParams, .limit, .badChannel, .failed,
+        .notFound, .badParams, .limit, .badChannel, .failed, .timedOut,
     ]
 
     public var rawValue: String {
@@ -146,6 +149,7 @@ public enum DataErrorCode: Sendable, Hashable, Codable, RawRepresentable, Custom
         case .limit: "limit"
         case .badChannel: "badChannel"
         case .failed: "failed"
+        case .timedOut: "timedOut"
         case .other(let value): value
         }
     }

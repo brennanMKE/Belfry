@@ -52,12 +52,21 @@ public struct DataSubscriptionPlan: Sendable {
     /// One snapshot's JSON. Throwing `DataEnded` ends every subscriber with that reason; any other
     /// error ends them with `failed`.
     public var sample: @Sendable () async throws -> Data
+    /// The subscription only carries requests (`files/1`): no producer runs and no snapshot is sent.
+    public var requestsOnly = false
 
     public init(opened: DataOpened, source: String, interval: Duration, sample: @escaping @Sendable () async throws -> Data) {
         self.opened = opened
         self.source = source
         self.interval = interval
         self.sample = sample
+    }
+
+    /// A subscription that sends no snapshots and only carries requests.
+    public static func requestsOnly(_ opened: DataOpened) -> DataSubscriptionPlan {
+        var plan = DataSubscriptionPlan(opened: opened, source: "", interval: .zero) { throw DataEnded(reason: .failed) }
+        plan.requestsOnly = true
+        return plan
     }
 }
 

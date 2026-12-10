@@ -227,6 +227,7 @@ actor DataSession {
         guard channels[channel]?.generation == generation else { return }
         enqueue(.opened(channel: channel, plan.opened))
         logger.notice("data: open \(service.capability, privacy: .public) channel \(channel, privacy: .public) \(self.pinText, privacy: .public)")
+        guard !plan.requestsOnly else { return }
         let subscription = await hub.attach(service, plan,
                                             deliver: { [weak self] json in await self?.offer(channel, generation: generation, json: json) },
                                             end: { [weak self] ended in await self?.ended(channel, generation: generation, ended) })

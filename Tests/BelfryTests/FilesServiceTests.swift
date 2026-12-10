@@ -1,0 +1,354 @@
+// FilesServiceTests.swift
+
+@testable import BelfryClient
+import BelfryIdentity
+import BelfryProtocol
+@testable import BelfryServer
+@testable import BelfrySystem
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+
+/// A temporary home folder for `LocalFileReader`, removed (permissions restored first) at the end.
+final class TemporaryHome {
+    let root: String
+    /// `root` resolved (`/private/var/...`), as the reader reports it.
+    let real: String
+
+    init() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("belfry-files-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        self.root = root
+        real = LocalFileReader(home: root).home
+    }
+
+    deinit {
+        if let walker = FileManager.default.enumerator(atPath: root) {
+            for case let path as String in walker { chmod(root + "/" + path, 0o755) }
+        }
+        try? FileManager.default.removeItem(atPath: root)
+    }
+
+    func folder(_ path: String) throws {
+        try FileManager.default.createDirectory(atPath: root + "/" + path, withIntermediateDirectories: true)
+    }
+
+    func file(_ path: String) throws {
+        #expect(FileManager.default.createFile(atPath: root + "/" + path, contents: Data("secret".utf8)))
+    }
+
+    func link(_ path: String, to destination: String) throws {
+        try FileManager.default.createSymbolicLink(atPath: root + "/" + path, withDestinationPath: destination)
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct FilesServiceTests {
+    @Test func pathRulesExpandTildeAndRefuseTheRest() {
+        let home = "/Users/cam"
+        #expect(FilesService.expandedPath("~", home: home) == "/Users/cam")
+        #expect(FilesService.expandedPath("~/", home: home) == "/Users/cam/")
+        #expect(FilesService.expandedPath("~/Developer/x", home: home) == "/Users/cam/Developer/x")
+        #expect(FilesService.expandedPath("~/x", home: "/Users/cam/") == "/Users/cam/x")
+        #expect(FilesService.expandedPath("/etc/../tmp", home: home) == "/etc/../tmp")
+        #expect(FilesService.expandedPath("", home: home) == nil)
+        #expect(FilesService.expandedPath("~root", home: home) == nil)
+        #expect(FilesService.expandedPath("~root/x", home: home) == nil)
+        #expect(FilesService.expandedPath("Developer", home: home) == nil)
+        #expect(FilesService.expandedPath("./x", home: home) == nil)
+        #expect(FilesService.expandedPath("/a\u{0}b", home: home) == nil)
+        #expect(FilesService.expandedPath("/" + String(repeating: "a", count: FilesService.maxPathBytes), home: home) == nil)
+        #expect(FilesService.expandedPath("/" + String(repeating: "a", count: FilesService.maxPathBytes - 1), home: home) != nil)
+    }
+
+    @Test func statResolvesSymlinksDotsAndMissingTailsAndFindsTheRepository() throws {
+        let home = try TemporaryHome()
+        try home.folder("proj/.git")
+        try home.folder("proj/sub")
+        try home.file("proj/sub/file.txt")
+        try home.folder("wt")
+        try home.file("wt/.git")
+        try home.link("link", to: home.root + "/proj")
+        try home.link("dangling", to: "nowhere")
+        let reader = LocalFileReader(home: home.root + "/")
+        let real = home.real
+        #expect(reader.home == real)
+
+        let folder = reader.stat(home.root + "/proj/sub")
+        #expect(folder == FileStat(resolved: real + "/proj/sub", exists: true, kind: .directory, readable: true, home: real,
+                                   homeRelative: "~/proj/sub", repositoryToplevel: real + "/proj", protected: false))
+
+        let throughLink = reader.stat(home.root + "/link/sub/../sub//./file.txt")
+        #expect(throughLink.resolved == real + "/proj/sub/file.txt")
+        #expect(throughLink.kind == .file && throughLink.readable && throughLink.repositoryToplevel == real + "/proj")
+
+        #expect(reader.stat(home.root + "/wt").repositoryToplevel == real + "/wt")
+        #expect(reader.stat(home.root + "/proj/.git").repositoryToplevel == nil)
+        #expect(reader.stat(home.root).homeRelative == "~")
+
+        let missing = reader.stat(home.root + "/link/nope/../gone/deeper")
+        #expect(missing == FileStat(resolved: real + "/proj/gone/deeper", exists: false, readable: false, home: real,
+                                    homeRelative: "~/proj/gone/deeper", protected: false))
+
+        let dangling = reader.stat(home.root + "/dangling")
+        #expect(dangling.exists && dangling.kind == .symlink && !dangling.readable && dangling.resolved == real + "/dangling")
+
+        let outside = LocalFileReader(home: home.root + "/proj").stat(home.root + "/wt")
+        #expect(outside.homeRelative == nil && outside.home == real + "/proj")
+
+        #expect(reader.stat("/").resolved == "/")
+        #expect(reader.stat("/../..").resolved == "/")
+    }
+
+    @Test func protectedFoldersAreFlaggedOnMacOS() throws {
+        let home = try TemporaryHome()
+        try home.folder("Documents/repo")
+        try home.folder("Library/Mobile Documents")
+        try home.folder("Developer")
+        let reader = LocalFileReader(home: home.root)
+        #expect(reader.stat(home.root + "/Documents").protected == true)
+        #expect(reader.stat(home.root + "/Documents/repo").protected == true)
+        #expect(reader.stat(home.root + "/Documents/missing").protected == true)
+        #expect(reader.stat(home.root + "/Library/Mobile Documents").protected == true)
+        #expect(reader.stat(home.root + "/Downloads").protected == true)
+        #expect(reader.stat(home.root + "/Developer").protected == false)
+        #expect(reader.stat(home.root + "/DocumentsOld").protected == false)
+        #expect(ProtectedLocations.mayPrompt("/Volumes/Backup/x", homes: [home.real]))
+        #expect(!ProtectedLocations.mayPrompt(home.real + "/Developer", homes: [home.real]))
+    }
+
+    @Test func permissionDeniedPathsAreReportedAndNotListed() throws {
+        guard getuid() != 0 else { return }
+        let home = try TemporaryHome()
+        try home.folder("locked/inner")
+        try home.folder("unreadable")
+        #expect(chmod(home.root + "/locked", 0) == 0)
+        #expect(chmod(home.root + "/unreadable", 0o300) == 0)
+        let reader = LocalFileReader(home: home.root)
+
+        let child = reader.stat(home.root + "/locked/inner")
+        #expect(child.denied == true && !child.exists && child.kind == nil && !child.readable)
+        #expect(child.resolved == home.real + "/locked/inner")
+        let locked = reader.stat(home.root + "/locked")
+        #expect(locked.exists && locked.kind == .directory && !locked.readable && locked.denied == nil)
+        #expect(!reader.stat(home.root + "/unreadable").readable)
+
+        #expect(throws: FileReadError.permissionDenied) {
+            try reader.list(home.root + "/locked", directoriesOnly: false, includeHidden: false, limit: 10)
+        }
+        #expect(throws: FileReadError.permissionDenied) {
+            try reader.list(home.root + "/unreadable", directoriesOnly: false, includeHidden: false, limit: 10)
+        }
+    }
+
+    @Test func listSortsFiltersHiddenFollowsLinksAndCaps() throws {
+        let home = try TemporaryHome()
+        try home.folder("dir/c")
+        try home.file("dir/b")
+        try home.file("dir/a")
+        try home.file("dir/.hidden")
+        try home.link("dir/d", to: "c")
+        try home.link("dir/e", to: home.root + "/dir/a")
+        try home.link("dir/f", to: "missing")
+        try home.folder("Documents/inside")
+        try home.link("dir/g", to: home.root + "/Documents/inside")
+        try home.link("dir/h", to: "../Documents/inside")
+        let reader = LocalFileReader(home: home.root)
+
+        let all = try reader.list(home.root + "/dir", directoriesOnly: false, includeHidden: false, limit: 100)
+        #expect(all.resolved == home.real + "/dir")
+        #expect(all.entries == [
+            FileEntry(name: "a", kind: .file),
+            FileEntry(name: "b", kind: .file),
+            FileEntry(name: "c", kind: .directory),
+            FileEntry(name: "d", kind: .symlink, targetKind: .directory),
+            FileEntry(name: "e", kind: .symlink, targetKind: .file),
+            FileEntry(name: "f", kind: .symlink),
+            // Into a protected folder: not looked up, so no privacy prompt.
+            FileEntry(name: "g", kind: .symlink),
+            FileEntry(name: "h", kind: .symlink),
+        ])
+        #expect(all.totalCount == 8)
+
+        let hidden = try reader.list(home.root + "/dir", directoriesOnly: false, includeHidden: true, limit: 100)
+        #expect(hidden.entries.first?.name == ".hidden" && hidden.totalCount == 9)
+
+        let folders = try reader.list(home.root + "/dir", directoriesOnly: true, includeHidden: true, limit: 100)
+        #expect(folders.entries.map(\.name) == ["c", "d"] && folders.totalCount == 2)
+
+        let capped = try reader.list(home.root + "/dir", directoriesOnly: false, includeHidden: false, limit: 3)
+        #expect(capped.entries.map(\.name) == ["a", "b", "c"] && capped.totalCount == 8)
+
+        let viaLink = try reader.list(home.root + "/dir/d", directoriesOnly: false, includeHidden: false, limit: 10)
+        #expect(viaLink.resolved == home.real + "/dir/c" && viaLink.entries.isEmpty)
+
+        #expect(throws: FileReadError.notFound) {
+            try reader.list(home.root + "/nope", directoriesOnly: false, includeHidden: false, limit: 10)
+        }
+        #expect(throws: FileReadError.notADirectory) {
+            try reader.list(home.root + "/dir/a", directoriesOnly: false, includeHidden: false, limit: 10)
+        }
+        #expect(throws: FileReadError.notFound) {
+            try reader.list(home.root + "/dir/f", directoriesOnly: false, includeHidden: false, limit: 10)
+        }
+    }
+
+    @Test func theWireSchemaIsStable() throws {
+        let stat = FileStat(resolved: "/Users/cam/x", exists: true, kind: .directory, readable: true, home: "/Users/cam",
+                            homeRelative: "~/x", protected: false)
+        let json = try #require(String(data: try BelfryJSON.encoder().encode(stat), encoding: .utf8))
+        #expect(json.contains(#""kind":"directory""#) && json.contains(#""protected":false"#) && !json.contains("denied"))
+        let listing = try BelfryJSON.decoder().decode(FileListing.self, from: Data(#"""
+        {"resolved":"/x","entries":[{"name":"a","kind":"socketish"},{"name":"b","kind":"symlink","targetKind":"directory","new":1}],"totalCount":2}
+        """#.utf8))
+        #expect(listing.entries[0].kind.rawValue == "socketish" && listing.entries[1].targetKind == .directory)
+        #expect(DataErrorCode(rawValue: "timedOut") == .timedOut)
+    }
+}
+
+/// A `FileReader` whose reads block until the test lets them go.
+final class BlockingFileReader: FileReader, Sendable {
+    let home = "/Users/cam"
+    private let gate = DispatchSemaphore(value: 0)
+    private let started: AsyncStream<String>.Continuation
+    let starts: AsyncStream<String>
+
+    init() {
+        (starts, started) = AsyncStream.makeStream()
+    }
+
+    func release() { gate.signal() }
+
+    func stat(_ path: String) -> FileStat {
+        started.yield(path)
+        if path.hasSuffix("/slow") { gate.wait() }
+        return FileStat(resolved: path, exists: true, kind: .directory, readable: true, home: home)
+    }
+
+    func list(_ path: String, directoriesOnly: Bool, includeHidden: Bool, limit: Int) throws(FileReadError) -> FileListing {
+        throw .failed(errno: EIO)
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct FilesServiceEndToEndTests {
+    let clock = ManualDataClock()
+
+    func open(_ connection: BelfryDataConnection) async throws -> BelfryDataSubscription<Data> {
+        try await connection.subscribe(DataOpen(service: DataServiceName.files, version: FilesService.version,
+                                                topic: FilesService.topic, params: nil))
+    }
+
+    func failure(_ body: () async throws -> Void) async -> DataErrorCode? {
+        do {
+            try await body()
+        } catch let BelfryDataError.requestFailed(error) {
+            return error.code
+        } catch let BelfryDataError.refused(error) {
+            return error.code
+        } catch {
+            return .other("\(error)")
+        }
+        return nil
+    }
+
+    @Test func aPairedDeviceStatsAndListsAFolder() async throws {
+        let home = try TemporaryHome()
+        try home.folder("proj/.git")
+        for index in 0...FilesService.maxListEntries { try home.file(String(format: "proj/f%04d", index)) }
+        try home.file("proj/.env")
+        let hub = DataHub(services: [FilesDataService(reader: LocalFileReader(home: home.root), clock: clock)], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let client = server.client(book)
+            #expect(try await client.info().capabilities == ["files/1"])
+            let connection = try await client.dataConnection()
+            #expect(connection.hello.capabilities == ["files/1"])
+            let paths = try await open(connection)
+            #expect(paths.opened.service == "files" && (paths.opened.groups ?? []).isEmpty)
+
+            let stat = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/proj"), as: FileStat.self)
+            #expect(stat == FileStat(resolved: home.real + "/proj", exists: true, kind: .directory, readable: true, home: home.real,
+                                     homeRelative: "~/proj", repositoryToplevel: home.real + "/proj", protected: false))
+            let missing = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/gone"), as: FileStat.self)
+            #expect(!missing.exists && missing.resolved == home.real + "/gone")
+
+            let listing = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~/proj"), as: FileListing.self)
+            #expect(listing.entries.count == FilesService.maxListEntries && listing.totalCount == FilesService.maxListEntries + 1)
+            #expect(listing.entries.first?.name == "f0000" && listing.entries.last?.name == "f0999")
+            let folders = try await paths.request(FilesService.Request.list,
+                                                  params: FileListParams(path: home.root + "/proj", directoriesOnly: true, includeHidden: true),
+                                                  as: FileListing.self)
+            #expect(folders.entries == [FileEntry(name: ".git", kind: .directory)] && folders.totalCount == 1)
+
+            #expect(await failure { _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~/gone"), as: FileListing.self) } == .notFound)
+            #expect(await failure { _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~/proj/f0001"), as: FileListing.self) } == .notFound)
+            for bad in ["proj", "~root", "", "../etc"] {
+                #expect(await failure { _ = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: bad), as: FileStat.self) } == .badParams)
+            }
+            #expect(await failure { _ = try await paths.request(DataRequest(name: FilesService.Request.stat)) } == .badParams)
+            #expect(await failure {
+                _ = try await paths.request(DataRequest(name: FilesService.Request.list, params: .object(["path": .int(3)])))
+            } == .badParams)
+            #expect(await failure { _ = try await paths.request(DataRequest(name: "read", params: .object(["path": .string("~/proj/f0001")]))) } == .unknownRequest)
+
+            #expect(await failure {
+                _ = try await connection.subscribe(DataOpen(service: DataServiceName.files, version: 1, topic: "watch", params: nil))
+            } == .unknownRequest)
+            #expect(await failure {
+                _ = try await connection.subscribe(DataOpen(service: DataServiceName.files, version: 1, topic: FilesService.topic,
+                                                            params: .object(["path": .string("~")])))
+            } == .badParams)
+            #expect(await hub.producerCount == 0)
+            await paths.close()
+            connection.close()
+        }
+    }
+
+    @Test func observersAreNotOfferedFiles() async throws {
+        let hub = DataHub(services: [FilesDataService(reader: BlockingFileReader(), clock: clock)], clock: clock)
+        let watcher = try DeviceIdentity.ephemeral(name: "watcher")
+        try await LoopbackServer.with(pairedClients: [watcher], permissions: [.observeOthers, .observeLocal], dataHub: hub) { server in
+            let connection = try await server.client(watcher).dataConnection()
+            #expect(connection.hello.capabilities.isEmpty)
+            #expect(await failure { _ = try await open(connection) } == .notPermitted)
+            connection.close()
+        }
+    }
+
+    @Test func aBlockedReadTimesOutAndHoldsItsSlotUntilItReturns() async throws {
+        let reader = BlockingFileReader()
+        let (finished, finish) = AsyncStream<Void>.makeStream()
+        let service = FilesDataService(reader: reader, clock: clock, deadline: .seconds(5), maxConcurrentReads: 1,
+                                       readFinished: { finish.yield() })
+        let hub = DataHub(services: [service], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            var starts = reader.starts.makeAsyncIterator()
+            var finishes = finished.makeAsyncIterator()
+
+            async let slow = failure { _ = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/slow"), as: FileStat.self) }
+            #expect(await starts.next() == "/Users/cam/slow")
+            #expect(await clock.sleepers(where: { $0 == [.seconds(5)] }) == [.seconds(5)])
+            clock.advance(by: .seconds(5))
+            #expect(await slow == .timedOut)
+            #expect(service.readsInFlight == 1)
+
+            #expect(await failure { _ = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/fast"), as: FileStat.self) } == .limit)
+
+            reader.release()
+            await finishes.next()
+            #expect(service.readsInFlight == 0)
+            let fast = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/fast"), as: FileStat.self)
+            #expect(fast.resolved == "/Users/cam/fast")
+            #expect(await starts.next() == "/Users/cam/fast")
+            await finishes.next()
+            #expect(await clock.sleepers(where: { $0.isEmpty }).isEmpty)
+
+            #expect(await failure { _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~"), as: FileListing.self) } == .failed)
+            await paths.close()
+            connection.close()
+        }
+    }
+}
