@@ -165,6 +165,7 @@ public final class BelfryHost: Sendable {
         web = try BelfryWebServer(configuration: .init(host: "127.0.0.1", port: configuration.webPort, limits: configuration.limits),
                                   provider: provider, authenticator: authenticator, limiter: limiter)
 
+        let platform = ServerPlatform.current()
         if let options = configuration.api {
             let key = try FileDeviceKeyStore(url: data.appendingPathComponent("device.key"),
                                              protection: options.keyProtection).loadOrCreate()
@@ -173,7 +174,8 @@ public final class BelfryHost: Sendable {
             let account = try options.oidc.map {
                 AccountBinding(configuration: $0, store: try FileAccountStore(url: data.appendingPathComponent("account.json")))
             }
-            let info = ServerInfo(name: configuration.serverName, serverVersion: "belfry-host", keyHash: identity.pin.hex)
+            let info = ServerInfo(name: configuration.serverName, serverVersion: "belfry-host", keyHash: identity.pin.hex,
+                                  platform: platform, feeds: [])
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
                                              limits: options.pairingLimits)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
@@ -196,7 +198,7 @@ public final class BelfryHost: Sendable {
         local = BelfryLocalServer(
             configuration: .init(socketPath: configuration.socketPath,
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
-                                                  keyHash: identity?.pin.hex ?? ""),
+                                                  keyHash: identity?.pin.hex ?? "", platform: platform, feeds: []),
                                  limits: configuration.limits, status: { await report.report() },
                                  handoff: { try await relay.request($0) },
                                  webSetupCode: { renew in
@@ -437,6 +439,7 @@ final class StatusReporter: Sendable {
     let identity: DeviceIdentity?
     let keyProtection: DeviceKeyProtection?
     let handoffs: HandoffCounter
+    let platform = ServerPlatform.current()
     let listening = Mutex<BelfryHost.Ready?>(nil)
 
     init(configuration: HostConfiguration, startedAt: Date, provider: ShellProvider, limiter: TerminalLimiter, api: BelfryServer?,
@@ -481,7 +484,7 @@ final class StatusReporter: Sendable {
                           createsPerMinute: limits.createRate.perMinute, serverCreatesPerMinute: limits.serverCreateRate.perMinute,
                           observersPerTerminal: limits.maxObservers),
             devices: devices, pairing: pairing, account: account, handoffs: handoffs.count.withLock { $0 },
-            origin: configuration.relyingParty.origin)
+            origin: configuration.relyingParty.origin, platform: platform)
     }
 }
 

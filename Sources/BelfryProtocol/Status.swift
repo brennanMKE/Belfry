@@ -139,10 +139,13 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
     /// The browser UI's origin (`https://<tailnet name>:<tailnet port>`, or the loopback URL with
     /// `--local-only`); nil from older servers.
     public var origin: String?
+    /// What the host runs on; nil from older servers.
+    public var platform: ServerPlatform?
 
     public init(version: String = BelfryVersion.string, variant: String, name: String, pid: Int32, startedAt: Date,
                 uptimeSeconds: Int, ports: Ports, key: Key?, terminals: Terminals, limits: Limits, devices: [Device]?,
-                pairing: Pairing?, account: Account, handoffs: Int? = nil, origin: String? = nil) {
+                pairing: Pairing?, account: Account, handoffs: Int? = nil, origin: String? = nil,
+                platform: ServerPlatform? = nil) {
         self.version = version
         self.variant = variant
         self.name = name
@@ -158,5 +161,6 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
         self.account = account
         self.handoffs = handoffs
         self.origin = origin
+        self.platform = platform
     }
 }

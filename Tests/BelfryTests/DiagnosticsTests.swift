@@ -88,7 +88,8 @@ import Testing
                                          createsPerMinute: 6, serverCreatesPerMinute: 30, observersPerTerminal: 8),
                            devices: [.init(name: "Batty on book", pinPrefix: "fedcba9876543210", permissions: ["observe", "control"],
                                            pairedAt: Date(timeIntervalSince1970: 0))],
-                           pairing: .init(open: false), account: .init(enabled: false))
+                           pairing: .init(open: false), account: .init(enabled: false),
+                           platform: ServerPlatform(os: .macOS, osVersion: "26.1.0", architecture: "arm64", hostName: "mini"))
     }
 
     @Test func theLocalTierServesTheReport() async throws {
@@ -111,6 +112,7 @@ import Testing
         let text = await fixture.run(["status"])
         #expect(text.exitCode == .ok)
         #expect(text.stdout.hasPrefix("Belfry Beta \(BelfryVersion.string) on mini (variant beta), pid 7, up 1h 2m"))
+        #expect(text.stdout.contains("  platform   macOS 26.1.0 arm64 on mini"))
         #expect(text.stdout.contains("  api        port 7632, mutual TLS on every interface"))
         #expect(text.stdout.contains("  key pin    0123456789abcdef… (Secure Enclave key)"))
         #expect(text.stdout.contains("  terminals  2 running (1 agent, 1 interactive), 1 ended"))
@@ -140,6 +142,7 @@ import Testing
             #expect(report.variant == "prod" && report.name == "mini" && report.pid == getpid())
             #expect(report.version == BelfryVersion.string)
             #expect(report.origin == "http://localhost")
+            #expect(report.platform == ServerPlatform.current())
             #expect(report.ports.api == running.ready.apiPort && report.ports.socket == running.ready.socketPath)
             #expect(report.ports.web != nil && report.ports.web != 0)
             #expect(report.key == .init(pinPrefix: String(serverPin.hex.prefix(16)), protection: "software"))

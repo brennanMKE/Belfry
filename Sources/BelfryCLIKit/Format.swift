@@ -100,6 +100,7 @@ enum Format {
         func row(_ label: String, _ value: String) {
             lines.append("  " + label.padding(toLength: 10, withPad: " ", startingAt: 0) + " " + value)
         }
+        if let platform = report.platform { row("platform", platform.summary) }
         let ports = report.ports
         row("web", ports.web.map { "127.0.0.1:\($0)" + (ports.tailnet.map { " (tailnet https \($0))" } ?? " (local only)") } ?? "off")
         row("api", ports.api.map { "port \($0), mutual TLS on every interface" } ?? "off")

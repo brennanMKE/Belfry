@@ -41,15 +41,21 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     /// Set when the server is bound to an owner's account: every request but this one needs a
     /// bearer token meeting these requirements. Nil (or missing) when it isn't.
     public var account: AccountRequirements?
+    /// What the server runs on; nil from older servers.
+    public var platform: ServerPlatform?
+    /// The remote-view feeds the server offers; nil from older servers, empty until it has any.
+    public var feeds: [String]?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,
-                keyHash: String, account: AccountRequirements? = nil) {
+                keyHash: String, account: AccountRequirements? = nil, platform: ServerPlatform? = nil, feeds: [String]? = nil) {
         self.name = name
         self.serverVersion = serverVersion
         self.protocolMin = protocolRange.lowerBound
         self.protocolMax = protocolRange.upperBound
         self.keyHash = keyHash
         self.account = account
+        self.platform = platform
+        self.feeds = feeds
     }
 
     public var protocolRange: ClosedRange<Int> { protocolMin...max(protocolMin, protocolMax) }
