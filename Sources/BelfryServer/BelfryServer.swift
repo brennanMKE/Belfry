@@ -74,17 +74,21 @@ public struct BelfryServer: Sendable {
     public let liveStreams = LiveStreams()
     /// Applies `configuration.limits` to creates, per calling device.
     public let limiter: TerminalLimiter
+    /// The data services on `/v1/connect`, with their own limits (`DataLimits`).
+    public let dataHub: DataHub
 
     /// `limiter` defaults to a new one for `configuration.limits`; pass one to share rate buckets
-    /// with another server or to inject a clock.
+    /// with another server or to inject a clock. `dataHub` defaults to one with no services.
     public init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
-                pairing: PairingCoordinator? = nil, account: AccountBinding? = nil, limiter: TerminalLimiter? = nil) {
+                pairing: PairingCoordinator? = nil, account: AccountBinding? = nil, limiter: TerminalLimiter? = nil,
+                dataHub: DataHub? = nil) {
         self.configuration = configuration
         self.provider = provider
         self.devices = devices
         self.pairing = pairing
         self.account = account
         self.limiter = limiter ?? TerminalLimiter(limits: configuration.limits)
+        self.dataHub = dataHub ?? DataHub()
     }
 
     /// Records the owner from a recent sign-in on this Mac (see `AccountBinding.bindOwner`).
@@ -165,10 +169,12 @@ public struct BelfryServer: Sendable {
                                                             port: relayed ? 0 : configuration.port), tls: tls)
         let router = try makeRouter()
         let stream = makeStreamUpgrade()
+        let connect = makeDataUpgrade()
         let gate = account.map { AccountGate(account: $0) }
         let server = Server(listeners: [listener], protocols: [HTTP1()]) {
             if let gate { gate }
             stream
+            connect
             router
         }
         let host = configuration.host
@@ -219,10 +225,12 @@ public struct BelfryServer: Sendable {
 
     // MARK: - REST
 
-    /// `info` as served: with the account requirements when the server is bound.
+    /// `info` as served: with the account requirements when the server is bound, and the data
+    /// hub's services as its capabilities when it has any.
     func served(_ info: ServerInfo) -> ServerInfo {
         var info = info
         if let account { info.account = account.configuration.requirements }
+        if !dataHub.services.isEmpty { info.capabilities = dataHub.capabilities }
         return info
     }
 
@@ -389,6 +397,24 @@ public struct BelfryServer: Sendable {
             }
             try await Self.serveStream(socket: socket, query: request.query, provider: provider, client: caller.identity,
                                        liveStreams: liveStreams, maxObservers: maxObservers)
+        }
+    }
+
+    /// `/v1/connect`: the multiplexed data connection, behind the same gates as `/v1/stream` (the
+    /// pinned client certificate of a paired device, and the owner's token on a bound server).
+    func makeDataUpgrade() -> WebSocketUpgrade {
+        let hub = dataHub
+        let devices = self.devices
+        let liveStreams = self.liveStreams
+        let configuration = Self.streamConfiguration(keepalive: self.configuration.streamKeepalive,
+                                                     maxMessageSize: hub.limits.maxMessageBytes)
+        return WebSocketUpgrade(path: DataConnectionProtocol.path, configuration: configuration) { socket, request in
+            let inbound = socket.messages.compactMap { @Sendable message -> Data? in
+                guard case .binary(let buffer) = message else { return nil }
+                return buffer.withReadableSpan { span in Data((0..<span.count).map { span[$0] }) }
+            }
+            await hub.serve(transport: WebSocketDataTransport(socket: socket), inbound: inbound,
+                            pin: Self.connectionPin(request.connection), devices: devices, liveStreams: liveStreams)
         }
     }
 
@@ -637,5 +663,17 @@ public struct BelfryServer: Sendable {
             items[key] = parts.count > 1 ? parts[1].removingPercentEncoding : ""
         }
         return items
+    }
+}
+
+struct WebSocketDataTransport: DataTransport {
+    let socket: WebSocket
+
+    func send(_ data: Data) async throws {
+        try await socket.send(binary: ByteBuffer(bytes: data))
+    }
+
+    func close(code: UInt16, reason: String) async {
+        try? await socket.close(code: WebSocketCloseCode(rawValue: code), reason: BelfryServer.closeReason(reason))
     }
 }

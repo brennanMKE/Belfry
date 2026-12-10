@@ -248,6 +248,8 @@ public final class BelfryHost: Sendable {
     }
 
     private func prepareHandoff() async {
+        // Data connections end 1013 and every data-service child is reaped before the exec.
+        await api?.dataHub.handOff()
         let shell = await provider.prepareHandoff()
         let sessions = await authenticator.exportSessions()
         let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
@@ -286,6 +288,7 @@ public final class BelfryHost: Sendable {
         }
         logger.error("hand-off failed: \(failure, privacy: .public); serving on")
         await provider.cancelHandoff()
+        await api?.dataHub.cancelHandOff()
         handoff.withLock { $0 = .idle }
         return failure
     }

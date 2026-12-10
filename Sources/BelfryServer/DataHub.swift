@@ -1,0 +1,202 @@
+// DataHub.swift
+
+import BelfryIdentity
+import BelfryProtocol
+import Foundation
+import os
+
+/// Sends a data connection's frames and closes it; a WebSocket on `/v1/connect`, or an
+/// in-process pipe in tests.
+public protocol DataTransport: Sendable {
+    func send(_ data: Data) async throws
+    /// Closes with a WebSocket close code (1000, 1002, 1008, 1013); does nothing once closing.
+    func close(code: UInt16, reason: String) async
+}
+
+/// The data services of one server process and every data connection to them: the services by
+/// name and major version, the per-device limits (`DataLimits`), and one `SharedProducer` per
+/// source. `epoch` is made once per process, so a hand-off or restart starts a new one.
+///
+/// Only paired devices over the pinned mutual-TLS listener reach it (`/v1/connect`); the local
+/// agent socket never offers it.
+public actor DataHub {
+    public struct Subscription: Hashable, Sendable {
+        let key: String
+        let id: UUID
+    }
+
+    public nonisolated let epoch: String
+    public nonisolated let limits: DataLimits
+    public nonisolated let clock: any DataClock
+    public nonisolated let services: [any DataService]
+    private var connections: [KeyPin: Int] = [:]
+    private var buckets: [KeyPin: TokenBucket] = [:]
+    private var producers: [String: SharedProducer] = [:]
+    private var sessions: [ObjectIdentifier: DataSession] = [:]
+    private var handingOff = false
+
+    /// At most one service per name and major version.
+    public init(services: [any DataService] = [], limits: DataLimits = .standard,
+                clock: any DataClock = ContinuousDataClock(), epoch: String = DataHello.makeEpoch()) {
+        precondition(Set(services.map { "\($0.name)/\($0.version)" }).count == services.count, "a data service is registered twice")
+        self.services = services
+        self.limits = limits
+        self.clock = clock
+        self.epoch = epoch
+    }
+
+    /// Every service as `ServerInfo.capabilities` lists it.
+    public nonisolated var capabilities: [String] { services.map(\.capability.description) }
+
+    /// What `hello` tells `caller`: the services it is offered.
+    public nonisolated func capabilities(for caller: Caller) -> [String] {
+        services.filter { $0.isOffered(to: caller) }.map(\.capability.description)
+    }
+
+    nonisolated func service(_ name: String, version: Int) throws(DataError) -> any DataService {
+        let named = services.filter { $0.name == name }
+        guard !named.isEmpty else { throw DataError(code: .unknownService) }
+        guard let service = named.first(where: { $0.version == version }) else {
+            throw DataError(code: .unsupportedVersion, message: "versions offered: \(named.map { String($0.version) }.joined(separator: ", "))")
+        }
+        return service
+    }
+
+    /// Open data connections.
+    public var connectionCount: Int { sessions.count }
+
+    /// Serves one data connection until either side closes it. The caller is the paired device
+    /// with `pin`; anyone else is closed with 1008. Past `connectionsPerDevice`, 1008 too; during a
+    /// hand-off, 1013. With `liveStreams`, unpairing the device or taking a permission away closes
+    /// it (1008).
+    public nonisolated func serve<Inbound: AsyncSequence & Sendable>(
+        transport: any DataTransport, inbound: Inbound, pin: KeyPin?, devices: any PairedDeviceStore,
+        liveStreams: LiveStreams? = nil
+    ) async where Inbound.Element == Data, Inbound.Failure == Never {
+        let caller: Caller
+        do {
+            caller = try Caller.resolve(pin, in: devices)
+        } catch {
+            let message = BelfryServer.message(for: error)
+            Self.logger.notice("\(LogText.refused(1008, "data: " + message), privacy: .public)")
+            await transport.close(code: 1008, reason: BelfryServer.closeReason(message))
+            return
+        }
+        let session = DataSession(hub: self, transport: transport, pin: caller.device.pin, devices: devices)
+        if let (code, reason) = await admit(session, caller.device.pin) {
+            Self.logger.notice("\(LogText.refused(Int(code), "data: " + reason), privacy: .public) \(LogText.pin(caller.device.pin.hex), privacy: .public)")
+            await transport.close(code: code, reason: reason)
+            return
+        }
+        let registration = liveStreams?.register(caller.device.pin) { reason in
+            Task { await session.finish(code: 1008, reason: BelfryServer.closeReason(reason)) }
+        }
+        let hello = DataHello(epoch: epoch, capabilities: capabilities(for: caller), limits: limits)
+        await session.run(inbound: inbound, hello: hello)
+        registration.map { liveStreams?.unregister($0) }
+        await release(session, caller.device.pin)
+    }
+
+    /// Before a hand-off: closes every data connection with 1013 (clients subscribe again to
+    /// the new image), refuses new ones, stops every producer and has every service stop what
+    /// it runs, so no child process outlives the exec unreaped.
+    public func handOff() async {
+        handingOff = true
+        let open = Array(sessions.values)
+        Self.logger.notice("data: hand-off closes \(open.count, privacy: .public) connections")
+        for session in open { await session.finish(code: 1013, reason: "server restarting") }
+        for producer in producers.values { await producer.stop() }
+        producers.removeAll()
+        for service in services { await service.stop() }
+    }
+
+    /// After a hand-off that didn't happen.
+    public func cancelHandOff() {
+        handingOff = false
+    }
+
+    // MARK: - Connections
+
+    private func admit(_ session: DataSession, _ pin: KeyPin) -> (UInt16, String)? {
+        if handingOff { return (1013, "server restarting") }
+        let open = connections[pin, default: 0]
+        guard open < limits.connectionsPerDevice else {
+            return (1008, "this device already has \(limits.connectionsPerDevice) data connections")
+        }
+        connections[pin] = open + 1
+        sessions[ObjectIdentifier(session)] = session
+        return nil
+    }
+
+    private func release(_ session: DataSession, _ pin: KeyPin) {
+        guard sessions.removeValue(forKey: ObjectIdentifier(session)) != nil else { return }
+        let open = connections[pin, default: 1] - 1
+        connections[pin] = open > 0 ? open : nil
+        if open <= 0, let bucket = buckets[pin], bucketIsFull(bucket) { buckets[pin] = nil }
+    }
+
+    // MARK: - Operations
+
+    /// Spends one open or request from `pin`'s bucket; returns the seconds until one is
+    /// available when it is empty. `pause`, `resume` and `close` never come here.
+    func spendOperation(_ pin: KeyPin) -> Int? {
+        let time = date()
+        var bucket = buckets[pin] ?? TokenBucket(rate: operationRate, at: time)
+        bucket.refill(at: time)
+        defer { buckets[pin] = bucket }
+        guard bucket.tokens >= 1 - TokenBucket.epsilon else {
+            return max(1, TokenBucket.wholeSeconds(bucket.secondsUntil(1)))
+        }
+        bucket.tokens -= 1
+        return nil
+    }
+
+    private var operationRate: TerminalLimits.Rate {
+        TerminalLimits.Rate(perMinute: limits.operationsPerMinute, burst: limits.operationsBurst)
+    }
+
+    private func date() -> Date {
+        let (seconds, attoseconds) = clock.now.components
+        return Date(timeIntervalSinceReferenceDate: Double(seconds) + Double(attoseconds) / 1e18)
+    }
+
+    private func bucketIsFull(_ bucket: TokenBucket) -> Bool {
+        var bucket = bucket
+        bucket.refill(at: date())
+        return bucket.isFull
+    }
+
+    // MARK: - Producers
+
+    /// Adds a subscriber to the producer for `plan`'s source, making one when there is none.
+    func attach(_ service: any DataService, _ plan: DataSubscriptionPlan,
+                deliver: @escaping @Sendable (Data) async -> Void,
+                end: @escaping @Sendable (DataEnded) async -> Void) async -> Subscription {
+        let key = "\(service.name)/\(service.version)\n\(plan.source)"
+        let id = UUID()
+        while true {
+            let producer = producers[key] ?? SharedProducer(clock: clock, minimumInterval: .seconds(limits.minimumSnapshotIntervalSeconds),
+                                                            sample: plan.sample)
+            producers[key] = producer
+            if await producer.add(id, interval: plan.interval, deliver: deliver, end: end) { break }
+            if producers[key] === producer { producers[key] = nil }
+        }
+        return Subscription(key: key, id: id)
+    }
+
+    func detach(_ subscription: Subscription) async {
+        guard let producer = producers[subscription.key] else { return }
+        if await producer.remove(subscription.id), producers[subscription.key] === producer {
+            producers[subscription.key] = nil
+        }
+    }
+
+    func setPaused(_ subscription: Subscription, _ paused: Bool) async {
+        await producers[subscription.key]?.setPaused(subscription.id, paused)
+    }
+
+    /// Live producers, one per source.
+    public var producerCount: Int { producers.count }
+
+    static var logger: Logger { BelfryLogging.logger("Data") }
+}

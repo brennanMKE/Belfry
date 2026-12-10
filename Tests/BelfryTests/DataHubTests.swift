@@ -1,0 +1,679 @@
+// DataHubTests.swift
+
+@testable import BelfryClient
+import BelfryIdentity
+import BelfryProtocol
+@testable import BelfryServer
+import Foundation
+import HTTPCore
+import Testing
+
+/// A clock tests move by hand. `sleepers()` waits until something sleeps on it, so a test knows
+/// a producer has finished a round and when it will next sample.
+final class ManualDataClock: DataClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Duration = .zero
+    private var sleepers: [UUID: (deadline: Duration, continuation: CheckedContinuation<Void, any Error>)] = [:]
+    private var watchers: [(predicate: ([Duration]) -> Bool, continuation: CheckedContinuation<[Duration], Never>)] = []
+
+    var now: Duration { lock.withLock { current } }
+
+    func sleep(until deadline: Duration) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let outcome: Result<Void, any Error>? = lock.withLock {
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if deadline <= current { return .success(()) }
+                    sleepers[id] = (deadline, continuation)
+                    return nil
+                }
+                if let outcome { continuation.resume(with: outcome) } else { notify() }
+            }
+        } onCancel: {
+            let sleeper = lock.withLock { sleepers.removeValue(forKey: id) }
+            sleeper?.continuation.resume(throwing: CancellationError())
+            notify()
+        }
+    }
+
+    func advance(by duration: Duration) {
+        let due = lock.withLock {
+            current += duration
+            let due = sleepers.filter { $0.value.deadline <= current }
+            for id in due.keys { sleepers[id] = nil }
+            return due.values.map(\.continuation)
+        }
+        for continuation in due { continuation.resume() }
+        notify()
+    }
+
+    /// The sleepers' deadlines, sorted, once `predicate` holds for them.
+    func sleepers(where predicate: @escaping ([Duration]) -> Bool = { !$0.isEmpty }) async -> [Duration] {
+        await withCheckedContinuation { continuation in
+            let ready: [Duration]? = lock.withLock {
+                let deadlines = sleepers.values.map(\.deadline).sorted()
+                if predicate(deadlines) { return deadlines }
+                watchers.append((predicate, continuation))
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+
+    private func notify() {
+        let ready = lock.withLock { () -> [(CheckedContinuation<[Duration], Never>, [Duration])] in
+            let deadlines = sleepers.values.map(\.deadline).sorted()
+            var ready: [(CheckedContinuation<[Duration], Never>, [Duration])] = []
+            watchers.removeAll { watcher in
+                guard watcher.predicate(deadlines) else { return false }
+                ready.append((watcher.continuation, deadlines))
+                return true
+            }
+            return ready
+        }
+        for (continuation, deadlines) in ready { continuation.resume(returning: deadlines) }
+    }
+}
+
+/// The fake service: topic `state` with params `{source, interval, size?}`, sampled as
+/// `{"n": count}` per source, a source named `fail` or `gone` that fails, and an `echo` request.
+/// Offered to controlOwn; `aggregate/1` is also offered to observers.
+final class FakeDataService: DataService, @unchecked Sendable {
+    struct Params: Codable {
+        var source: String
+        var interval: Double
+        var size: Int?
+    }
+
+    struct Sample: Codable, Equatable {
+        var n: Int
+        var padding: String?
+    }
+
+    let name: String
+    let version = 1
+    let forObservers: Bool
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    private var stopCount = 0
+
+    init(name: String = "fake", forObservers: Bool = false) {
+        self.name = name
+        self.forObservers = forObservers
+    }
+
+    func samples(_ source: String) -> Int { lock.withLock { counts[source, default: 0] } }
+    var stops: Int { lock.withLock { stopCount } }
+
+    func isOffered(to caller: Caller) -> Bool {
+        forObservers || caller.permissions.contains(.controlOwn)
+    }
+
+    func subscribe(_ open: DataOpen, for caller: Caller) async throws(DataError) -> DataSubscriptionPlan {
+        guard open.topic == "state" else { throw DataError(code: .unknownRequest) }
+        guard let params = try? (open.params ?? .null).decode(Params.self), params.interval > 0 else {
+            throw DataError(code: .badParams, message: "interval must be positive")
+        }
+        return DataSubscriptionPlan(opened: DataOpened(service: name, version: version), source: params.source,
+                                    interval: .milliseconds(Int(params.interval * 1000))) { [self] in
+            let n = lock.withLock {
+                counts[params.source, default: 0] += 1
+                return counts[params.source]!
+            }
+            if params.source == "fail" { throw CancellationError() }
+            if params.source == "gone" { throw DataEnded(reason: .targetEnded) }
+            return try BelfryJSON.encoder().encode(Sample(n: n, padding: params.size.map { String(repeating: "x", count: $0) }))
+        }
+    }
+
+    func request(_ request: DataRequest, on open: DataOpen, for caller: Caller) async throws(DataError) -> JSONValue {
+        guard request.name == "echo" else { throw DataError(code: .unknownRequest) }
+        return request.params ?? .null
+    }
+
+    func stop() async { lock.withLock { stopCount += 1 } }
+}
+
+/// An in-process data connection: frames the client sends go in, frames the hub sends come out.
+final class PipeTransport: DataTransport, @unchecked Sendable {
+    let sent: AsyncStream<Data>
+    private let sentSink: AsyncStream<Data>.Continuation
+    let inbound: AsyncStream<Data>
+    let inboundSink: AsyncStream<Data>.Continuation
+    private let lock = NSLock()
+    private var code: UInt16?
+    private var closeWaiters: [CheckedContinuation<UInt16, Never>] = []
+    private var passes = Int.max
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var heldWatchers: [CheckedContinuation<Void, Never>] = []
+
+    init() {
+        (sent, sentSink) = AsyncStream.makeStream()
+        (inbound, inboundSink) = AsyncStream.makeStream()
+    }
+
+    /// Lets `count` more sends through, then holds the rest until `release()`.
+    func hold(after count: Int) { lock.withLock { passes = count } }
+
+    func release() {
+        let waiting = lock.withLock {
+            passes = .max
+            defer { held.removeAll() }
+            return held
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
+    /// Returns once a send is being held.
+    func waitUntilHeld() async {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock {
+                if !held.isEmpty { return true }
+                heldWatchers.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    func send(_ data: Data) async throws {
+        let wait = lock.withLock { () -> Bool in
+            if passes > 0 {
+                passes -= passes == .max ? 0 : 1
+                return false
+            }
+            return true
+        }
+        if wait {
+            await withCheckedContinuation { continuation in
+                let watchers = lock.withLock {
+                    held.append(continuation)
+                    defer { heldWatchers.removeAll() }
+                    return heldWatchers
+                }
+                for watcher in watchers { watcher.resume() }
+            }
+        }
+        sentSink.yield(data)
+    }
+
+    func close(code: UInt16, reason: String) async {
+        let waiters = lock.withLock { () -> [CheckedContinuation<UInt16, Never>]? in
+            guard self.code == nil else { return nil }
+            self.code = code
+            defer { closeWaiters.removeAll() }
+            return closeWaiters
+        }
+        guard let waiters else { return }
+        sentSink.finish()
+        inboundSink.finish()
+        for waiter in waiters { waiter.resume(returning: code) }
+    }
+
+    /// The code the hub closed with, once it has.
+    func closed() async -> UInt16 {
+        await withCheckedContinuation { continuation in
+            let code = lock.withLock { () -> UInt16? in
+                if let code { return code }
+                closeWaiters.append(continuation)
+                return nil
+            }
+            if let code { continuation.resume(returning: code) }
+        }
+    }
+}
+
+/// A client of a `DataHub` over a `PipeTransport`.
+final class DataPipe: @unchecked Sendable {
+    let transport = PipeTransport()
+    private let task: Task<Void, Never>
+    private var iterator: AsyncStream<Data>.Iterator
+    private var buffer: [DataFrame] = []
+
+    init(_ hub: DataHub, devices: any PairedDeviceStore, pin: KeyPin?, holdAfter: Int? = nil) {
+        let transport = self.transport
+        if let holdAfter { transport.hold(after: holdAfter) }
+        iterator = transport.sent.makeAsyncIterator()
+        task = Task { await hub.serve(transport: transport, inbound: transport.inbound, pin: pin, devices: devices) }
+    }
+
+    func send(_ frame: DataFrame) throws {
+        transport.inboundSink.yield(try frame.encoded())
+    }
+
+    /// The first frame (buffered or new) that `matches`; others are kept for later calls. Nil
+    /// once the connection has closed.
+    func take(_ matches: (DataFrame) -> Bool = { _ in true }) async throws -> DataFrame? {
+        if let index = buffer.firstIndex(where: matches) { return buffer.remove(at: index) }
+        while let data = await iterator.next() {
+            let frame = try DataFrame(decoding: data)
+            if matches(frame) { return frame }
+            buffer.append(frame)
+        }
+        return nil
+    }
+
+    func snapshot(_ channel: UInt32) async throws -> (seq: UInt64, sample: FakeDataService.Sample)? {
+        let frame = try await take {
+            if case .snapshot(channel, _, _) = $0 { true } else { false }
+        }
+        guard case .snapshot(_, let seq, _) = frame, let sample = try frame?.decodePayload(FakeDataService.Sample.self) else { return nil }
+        return (seq, sample)
+    }
+
+    func control(_ channel: UInt32) async throws -> DataFrame? {
+        try await take {
+            switch $0 {
+            case .snapshot, .events: false
+            default: $0.channel == channel
+            }
+        }
+    }
+
+    func open(_ channel: UInt32, service: String = "fake", version: Int = 1, topic: String = "state",
+              source: String = "a", interval: Double = 1, size: Int? = nil) throws {
+        var params: [String: JSONValue] = ["source": .string(source), "interval": .double(interval)]
+        if let size { params["size"] = .int(Int64(size)) }
+        try send(.open(channel: channel, DataOpen(service: service, version: version, topic: topic, params: .object(params))))
+    }
+
+    /// Ends the connection from the client side and waits until the hub has let it go.
+    func disconnect() async {
+        transport.inboundSink.finish()
+        await task.value
+    }
+
+    func refusal(_ channel: UInt32) async throws -> DataErrorCode? {
+        guard case .refused(_, let error) = try await control(channel) else { return nil }
+        return error.code
+    }
+}
+
+struct DataFixture {
+    static let book = KeyPin(hex: String(repeating: "b", count: 64))
+    static let watcher = KeyPin(hex: String(repeating: "c", count: 64))
+
+    let clock = ManualDataClock()
+    let fake = FakeDataService()
+    let aggregate = FakeDataService(name: "aggregate", forObservers: true)
+    let devices = InMemoryPairedDeviceStore([
+        PairedDevice(pin: book, name: "book", pairedAt: Date()),
+        PairedDevice(pin: watcher, name: "watcher", pairedAt: Date(), permissions: [.observeOthers]),
+    ])
+    let hub: DataHub
+
+    init(limits: DataLimits = .standard) {
+        hub = DataHub(services: [fake, aggregate], limits: limits, clock: clock, epoch: "epoch-1")
+    }
+
+    func connect(_ pin: KeyPin? = Self.book, holdAfter: Int? = nil) async throws -> DataPipe {
+        let pipe = DataPipe(hub, devices: devices, pin: pin, holdAfter: holdAfter)
+        return pipe
+    }
+
+    /// Connects and reads `hello`.
+    func connected(_ pin: KeyPin = Self.book, holdAfter: Int? = nil) async throws -> (DataPipe, DataHello) {
+        let pipe = try await connect(pin, holdAfter: holdAfter)
+        guard case .hello(let hello) = try await pipe.take() else { throw DataTestError.noHello }
+        return (pipe, hello)
+    }
+}
+
+enum DataTestError: Error {
+    case noHello
+}
+
+@Suite(.timeLimit(.minutes(1))) struct DataHubTests {
+    @Test func helloListsWhatTheDeviceMayUseWithTheLimits() async throws {
+        let fixture = DataFixture()
+        let (book, hello) = try await fixture.connected()
+        #expect(hello == DataHello(epoch: "epoch-1", capabilities: ["fake/1", "aggregate/1"], limits: .standard))
+        #expect(fixture.hub.capabilities == ["fake/1", "aggregate/1"])
+
+        let (watcher, watcherHello) = try await fixture.connected(DataFixture.watcher)
+        #expect(watcherHello.capabilities == ["aggregate/1"])
+        try watcher.open(1)
+        #expect(try await watcher.refusal(1) == .notPermitted)
+        try watcher.open(2, service: "aggregate")
+        #expect(try await watcher.control(2) == .opened(channel: 2, DataOpened(service: "aggregate", version: 1)))
+        await watcher.disconnect()
+        await book.disconnect()
+    }
+
+    @Test func unpairedOrUnidentifiedCallersAreClosed1008() async throws {
+        let fixture = DataFixture()
+        for pin in [nil, KeyPin(hex: String(repeating: "d", count: 64))] {
+            let pipe = try await fixture.connect(pin)
+            #expect(await pipe.transport.closed() == 1008)
+            #expect(try await pipe.take() == nil)
+        }
+        #expect(await fixture.hub.connectionCount == 0)
+    }
+
+    @Test func opensAreCheckedAndRefusedWithCodes() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        try pipe.open(0)
+        #expect(try await pipe.refusal(0) == .badChannel)
+        try pipe.open(1, service: "nope")
+        #expect(try await pipe.refusal(1) == .unknownService)
+        try pipe.open(1, version: 2)
+        #expect(try await pipe.refusal(1) == .unsupportedVersion)
+        try pipe.open(1, topic: "other")
+        #expect(try await pipe.refusal(1) == .unknownRequest)
+        try pipe.open(1, interval: -1)
+        #expect(try await pipe.refusal(1) == .badParams)
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        try pipe.open(1)
+        #expect(try await pipe.refusal(1) == .badChannel)
+        await pipe.disconnect()
+        #expect(await fixture.hub.producerCount == 0)
+    }
+
+    @Test func snapshotsFollowTheIntervalWithSeqFromOne() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        try pipe.open(1, interval: 2)
+        #expect(try await pipe.snapshot(1)! == (1, FakeDataService.Sample(n: 1)))
+        #expect(await fixture.clock.sleepers() == [.seconds(2)])
+        fixture.clock.advance(by: .seconds(1))
+        fixture.clock.advance(by: .seconds(1))
+        #expect(try await pipe.snapshot(1)! == (2, FakeDataService.Sample(n: 2)))
+
+        // An interval under the minimum is raised to it (one snapshot a second).
+        try pipe.open(2, source: "b", interval: 0.1)
+        #expect(try await pipe.control(2) == .opened(channel: 2, DataOpened(service: "fake", version: 1)))
+        #expect(try await pipe.snapshot(2)! == (1, FakeDataService.Sample(n: 1)))
+        #expect(await fixture.clock.sleepers { $0.count == 2 } == [.seconds(3), .seconds(4)])
+
+        // Closing ends the subscription; the channel may be opened again and counts from 1.
+        try pipe.send(.close(channel: 2))
+        try pipe.send(.request(channel: 2, requestID: 7, DataRequest(name: "echo")))
+        #expect(try await pipe.control(2) == .response(channel: 2, requestID: 7, .error(DataError(code: .badChannel, message: "channel 2 has no subscription"))))
+        #expect(await fixture.hub.producerCount == 1)
+        try pipe.open(2, source: "b")
+        #expect(try await pipe.snapshot(2)! == (1, FakeDataService.Sample(n: 2)))
+        await pipe.disconnect()
+    }
+
+    @Test func subscribersShareOneProducerEachAtItsOwnInterval() async throws {
+        let fixture = DataFixture()
+        let (fast, _) = try await fixture.connected()
+        let (slow, _) = try await fixture.connected()
+        try fast.open(1, interval: 1)
+        #expect(try await fast.snapshot(1)! == (1, FakeDataService.Sample(n: 1)))
+        #expect(await fixture.clock.sleepers() == [.seconds(1)])
+        try slow.open(5, interval: 3)
+        // Joining a running producer gets a fresh sample at once; the fast subscriber, not due yet, doesn't.
+        #expect(try await slow.snapshot(5)! == (1, FakeDataService.Sample(n: 2)))
+        #expect(await fixture.hub.producerCount == 1)
+
+        for n in 3...4 {
+            fixture.clock.advance(by: .seconds(1))
+            #expect(try await fast.snapshot(1)! == (UInt64(n - 1), FakeDataService.Sample(n: n)))
+        }
+        fixture.clock.advance(by: .seconds(1))
+        #expect(try await fast.snapshot(1)! == (4, FakeDataService.Sample(n: 5)))
+        #expect(try await slow.snapshot(5)! == (2, FakeDataService.Sample(n: 5)))
+        #expect(fixture.fake.samples("a") == 5)
+
+        await fast.disconnect()
+        #expect(await fixture.hub.producerCount == 1)
+        await slow.disconnect()
+        #expect(await fixture.hub.producerCount == 0)
+    }
+
+    @Test func pausedChannelsGetNothingAndResumeWithOneFreshSnapshot() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        try pipe.open(1)
+        #expect(try await pipe.snapshot(1)! == (1, FakeDataService.Sample(n: 1)))
+        #expect(await fixture.clock.sleepers() == [.seconds(1)])
+        try pipe.send(.pause(channel: 1))
+        // With every subscriber paused the producer stops sampling.
+        _ = await fixture.clock.sleepers { $0.isEmpty }
+        fixture.clock.advance(by: .seconds(5))
+        #expect(fixture.fake.samples("a") == 1)
+        try pipe.send(.resume(channel: 1))
+        #expect(try await pipe.snapshot(1)! == (2, FakeDataService.Sample(n: 2)))
+        #expect(await fixture.clock.sleepers() == [.seconds(6)])
+        await pipe.disconnect()
+    }
+
+    @Test func aSlowClientGetsOnlyTheNewestSnapshot() async throws {
+        let fixture = DataFixture()
+        // hello and opened go out; the first snapshot's send is held.
+        let (pipe, _) = try await fixture.connected(holdAfter: 2)
+        try pipe.open(1)
+        await pipe.transport.waitUntilHeld()
+        for second in 1...3 {
+            fixture.clock.advance(by: .seconds(1))
+            _ = await fixture.clock.sleepers { $0 == [.seconds(second + 1)] }
+        }
+        #expect(fixture.fake.samples("a") == 4)
+        pipe.transport.release()
+        #expect(try await pipe.snapshot(1)! == (1, FakeDataService.Sample(n: 1)))
+        #expect(try await pipe.snapshot(1)! == (2, FakeDataService.Sample(n: 4)))
+        await pipe.disconnect()
+    }
+
+    @Test func opensAndRequestsShareTheBudgetButPauseResumeAndCloseNeverCount() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        // Far more pauses, resumes and closes than the burst of 20.
+        for _ in 0..<150 {
+            try pipe.send(.pause(channel: 1))
+            try pipe.send(.resume(channel: 1))
+            try pipe.send(.close(channel: 99))
+        }
+        for channel in UInt32(2)...19 {
+            try pipe.open(channel)
+            #expect(try await pipe.control(channel) == .opened(channel: channel, DataOpened(service: "fake", version: 1)))
+        }
+        try pipe.send(.request(channel: 1, requestID: 1, DataRequest(name: "echo", params: .int(1))))
+        #expect(try await pipe.control(1) == .response(channel: 1, requestID: 1, .ok(.int(1))))
+        // The bucket is empty: 19 opens and one request.
+        try pipe.open(20)
+        #expect(try await pipe.refusal(20) == .limit)
+        try pipe.send(.request(channel: 1, requestID: 2, DataRequest(name: "echo")))
+        guard case .response(_, 2, .error(let error)) = try await pipe.control(1) else { Issue.record("no response"); return }
+        #expect(error.code == .limit)
+        for _ in 0..<50 { try pipe.send(.close(channel: 98)); try pipe.send(.pause(channel: 1)); try pipe.send(.resume(channel: 1)) }
+        try pipe.send(.close(channel: 1))
+        // A minute's rate is one a second.
+        fixture.clock.advance(by: .seconds(1))
+        try pipe.open(20)
+        #expect(try await pipe.control(20) == .opened(channel: 20, DataOpened(service: "fake", version: 1)))
+        await pipe.disconnect()
+    }
+
+    @Test func subscriptionsAndConnectionsPerDeviceAreLimited() async throws {
+        var limits = DataLimits.standard
+        limits.subscriptionsPerConnection = 2
+        let fixture = DataFixture(limits: limits)
+        let (first, _) = try await fixture.connected()
+        let (second, _) = try await fixture.connected()
+        let third = try await fixture.connect()
+        #expect(await third.transport.closed() == 1008)
+        #expect(try await third.take() == nil)
+        // Another device has its own count.
+        let (watcher, _) = try await fixture.connected(DataFixture.watcher)
+
+        try first.open(1)
+        try first.open(2, source: "b")
+        try first.open(3, source: "c")
+        #expect(try await first.refusal(3) == .limit)
+
+        await second.disconnect()
+        let (again, _) = try await fixture.connected()
+        for pipe in [first, again, watcher] { await pipe.disconnect() }
+        #expect(await fixture.hub.connectionCount == 0)
+    }
+
+    @Test func requestsAreAnsweredAndRecheckedEveryTime() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        try pipe.send(.request(channel: 1, requestID: 1, DataRequest(name: "echo", params: .string("hi"))))
+        #expect(try await pipe.control(1) == .response(channel: 1, requestID: 1, .ok(.string("hi"))))
+        try pipe.send(.request(channel: 1, requestID: 2, DataRequest(name: "diff")))
+        #expect(try await pipe.control(1) == .response(channel: 1, requestID: 2, .error(DataError(code: .unknownRequest))))
+
+        // Permissions are read from the store on every request.
+        var device = try #require(fixture.devices.device(for: DataFixture.book))
+        device.permissions = [.observeOthers]
+        fixture.devices.save(device)
+        try pipe.send(.request(channel: 1, requestID: 3, DataRequest(name: "echo")))
+        guard case .response(_, 3, .error(let error)) = try await pipe.control(1) else { Issue.record("no response"); return }
+        #expect(error.code == .notPermitted)
+
+        fixture.devices.remove(DataFixture.book)
+        try pipe.send(.request(channel: 1, requestID: 4, DataRequest(name: "echo")))
+        #expect(await pipe.transport.closed() == 1008)
+        await pipe.disconnect()
+        #expect(await fixture.hub.producerCount == 0)
+    }
+
+    @Test func oversizedSnapshotsAndResponsesFail() async throws {
+        var limits = DataLimits.standard
+        limits.maxMessageBytes = 200
+        let fixture = DataFixture(limits: limits)
+        let (pipe, _) = try await fixture.connected()
+        try pipe.open(1, size: 300)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        #expect(try await pipe.control(1) == .ended(channel: 1, DataEnded(reason: .failed, message: "the snapshot is larger than the message limit")))
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        try pipe.send(.request(channel: 1, requestID: 1, DataRequest(name: "echo", params: .string(String(repeating: "y", count: 300)))))
+        guard case .response(_, 1, .error(let error)) = try await pipe.control(1) else { Issue.record("no response"); return }
+        #expect(error.code == .failed)
+        await pipe.disconnect()
+    }
+
+    @Test func aFailingProducerEndsItsSubscribers() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        try pipe.open(1, source: "fail")
+        try pipe.open(2, source: "fail")
+        try pipe.open(3, source: "gone")
+        #expect(try await pipe.take { if case .ended(1, _) = $0 { true } else { false } } == .ended(channel: 1, DataEnded(reason: .failed)))
+        #expect(try await pipe.take { if case .ended(3, _) = $0 { true } else { false } } == .ended(channel: 3, DataEnded(reason: .targetEnded)))
+        // A channel that ended may be opened again.
+        try pipe.open(3, source: "a")
+        #expect(try await pipe.snapshot(3)! == (1, FakeDataService.Sample(n: 1)))
+        await pipe.disconnect()
+        #expect(await fixture.hub.producerCount == 0)
+    }
+
+    @Test func malformedFramesCloseTheConnectionAndUnknownTypesAreSkipped() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        pipe.transport.inboundSink.yield(Data([17, 0, 0, 0, 1]))
+        pipe.transport.inboundSink.yield(Data([40, 0, 0, 0, 1, 9]))
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        pipe.transport.inboundSink.yield(Data([2, 0, 0, 0, 1, 0x7B]))
+        #expect(await pipe.transport.closed() == 1002)
+        await pipe.disconnect()
+    }
+
+    @Test func aHandOffClosesEveryConnection1013AndStopsTheServices() async throws {
+        let fixture = DataFixture()
+        let (first, _) = try await fixture.connected()
+        let (second, _) = try await fixture.connected(DataFixture.watcher)
+        try first.open(1)
+        #expect(try await first.snapshot(1) != nil)
+        await fixture.hub.handOff()
+        #expect(await first.transport.closed() == 1013)
+        #expect(await second.transport.closed() == 1013)
+        #expect(fixture.fake.stops == 1 && fixture.aggregate.stops == 1)
+        #expect(await fixture.hub.producerCount == 0)
+        let refused = try await fixture.connect()
+        #expect(await refused.transport.closed() == 1013)
+        #expect(try await refused.take() == nil)
+        for pipe in [first, second, refused] { await pipe.disconnect() }
+
+        await fixture.hub.cancelHandOff()
+        let (again, _) = try await fixture.connected()
+        await again.disconnect()
+    }
+
+    @Test func connectNeedsTheOwnersTokenOnABoundServer() {
+        #expect(AccountGate.need(method: .get, path: DataConnectionProtocol.path, query: "") == .signedIn)
+    }
+}
+
+/// `/v1/connect` over the pinned mutual-TLS listener, as a paired device reaches it.
+@Suite(.timeLimit(.minutes(1))) struct DataConnectionEndToEndTests {
+    func connect(_ server: LoopbackServer, _ identity: DeviceIdentity) -> URLSessionWebSocketTask {
+        let session = URLSession(configuration: .ephemeral,
+                                 delegate: PinningDelegate(serverPin: server.serverIdentity.pin, identity: identity.secIdentity),
+                                 delegateQueue: nil)
+        let task = session.webSocketTask(with: URL(string: "wss://127.0.0.1:\(server.port)\(DataConnectionProtocol.path)")!)
+        task.resume()
+        return task
+    }
+
+    func receive(_ task: URLSessionWebSocketTask) async throws -> DataFrame {
+        guard case .data(let data) = try await task.receive() else { throw DataTestError.noHello }
+        return try DataFrame(decoding: data)
+    }
+
+    @Test func aPairedDeviceSubscribesAndIsDroppedWhenUnpaired() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        let hub = DataHub(services: [FakeDataService()])
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            #expect(try await server.client(book).info().capabilities == ["fake/1"])
+            let task = connect(server, book)
+            #expect(try await receive(task) == .hello(DataHello(epoch: hub.epoch, capabilities: ["fake/1"], limits: .standard)))
+            let open = DataOpen(service: "fake", version: 1, topic: "state", params: .object(["source": .string("a"), "interval": .int(5)]))
+            try await task.send(.data(DataFrame.open(channel: 1, open).encoded()))
+            #expect(try await receive(task) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+            let snapshot = try await receive(task)
+            #expect(try snapshot.decodePayload(FakeDataService.Sample.self) == FakeDataService.Sample(n: 1))
+            #expect(server.server.liveStreams.count == 1)
+
+            #expect(try server.server.unpair(book.pin) == 1)
+            await #expect(throws: (any Error).self) { while true { _ = try await task.receive() } }
+            #expect(task.closeCode == .policyViolation)
+            #expect(await hub.producerCount == 0)
+        }
+    }
+
+    @Test func aHandOffEndsTheConnectionSoClientsSubscribeAgain() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        let hub = DataHub(services: [FakeDataService()])
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let task = connect(server, book)
+            guard case .hello = try await receive(task) else { Issue.record("no hello"); return }
+            await hub.handOff()
+            await #expect(throws: (any Error).self) { while true { _ = try await task.receive() } }
+            // URLSession doesn't know 1013: it reports 1005 and passes the close payload, code included, as the reason.
+            let payload = try #require(task.closeReason)
+            #expect(payload.prefix(2) == Data([0x03, 0xF5]))
+            #expect(String(decoding: payload.dropFirst(2), as: UTF8.self) == "server restarting")
+        }
+    }
+
+    @Test func theLocalAgentSocketDoesNotOfferIt() async throws {
+        let server = try await LocalSocketServer.start(provider: EchoProvider())
+        #expect(try await rawRequest(server.path, .get, DataConnectionProtocol.path).code == 404)
+        try await server.stop()
+    }
+
+    @Test func aServerWithoutServicesAdvertisesNone() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book]) { server in
+            #expect(try await server.client(book).info().capabilities == nil)
+            let task = connect(server, book)
+            guard case .hello(let hello) = try await receive(task) else { Issue.record("no hello"); return }
+            #expect(hello.capabilities.isEmpty)
+            task.cancel(with: .normalClosure, reason: nil)
+        }
+    }
+}

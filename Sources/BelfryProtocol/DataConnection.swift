@@ -15,8 +15,12 @@ public struct DataLimits: Codable, Sendable, Equatable {
     public var connectionsPerDevice: Int
     /// Open subscriptions per connection.
     public var subscriptionsPerConnection: Int
-    /// Opens and requests per device: a token bucket of `operationsBurst`, refilled at this rate.
+    /// Opens and requests per device, across its connections: a token bucket of
+    /// `operationsBurst`, refilled at this rate. Only `open` and `request` frames count. `pause`,
+    /// `resume` and `close` never spend from it and are never refused for rate: they lower the
+    /// server's load, and a client sends bursts of them (window occlusion, tab switches).
     public var operationsPerMinute: Int
+    /// The bucket's size: how many opens and requests may arrive at once (see `operationsPerMinute`).
     public var operationsBurst: Int
     /// The largest message either side sends, envelope included.
     public var maxMessageBytes: Int
