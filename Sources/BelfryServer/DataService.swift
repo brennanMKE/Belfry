@@ -43,6 +43,9 @@ extension DataService {
 /// What a state subscription reads. Subscriptions with the same service and `source` share one
 /// producer, which calls the first one's `sample` at the shortest interval any live subscriber
 /// asked for; each subscriber is sent a snapshot no more often than its own `interval`.
+///
+/// A plan with `updates` (`git/1`) is pushed instead: the producer reads the first one's stream
+/// and sends each subscriber the newest snapshot it hasn't had, no more often than its interval.
 public struct DataSubscriptionPlan: Sendable {
     public var opened: DataOpened
     /// What is sampled (`"host"`, a repository's toplevel). Never logged.
@@ -54,12 +57,22 @@ public struct DataSubscriptionPlan: Sendable {
     public var sample: @Sendable () async throws -> Data
     /// The subscription only carries requests (`files/1`): no producer runs and no snapshot is sent.
     public var requestsOnly = false
+    /// Snapshots as the source changes, made once per producer and cancelled when it stops. The
+    /// stream ending or throwing ends every subscriber, as `sample` throwing does.
+    public var updates: (@Sendable () -> AsyncThrowingStream<Data, any Error>)?
 
     public init(opened: DataOpened, source: String, interval: Duration, sample: @escaping @Sendable () async throws -> Data) {
         self.opened = opened
         self.source = source
         self.interval = interval
         self.sample = sample
+    }
+
+    /// A pushed subscription: snapshots come from `updates`, not from sampling.
+    public init(opened: DataOpened, source: String, interval: Duration,
+                updates: @escaping @Sendable () -> AsyncThrowingStream<Data, any Error>) {
+        self.init(opened: opened, source: source, interval: interval) { throw DataEnded(reason: .failed) }
+        self.updates = updates
     }
 
     /// A subscription that sends no snapshots and only carries requests.

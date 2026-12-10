@@ -119,7 +119,7 @@ public final class BelfryHost: Sendable {
     public let executablePath: String
     /// The non-PTY runner the data services spawn through; stopped (every child killed and
     /// reaped) before a hand-off's exec, after the services' own `stop()`.
-    public let commandRunner = ProcessCommandRunner()
+    public let commandRunner: ProcessCommandRunner
 
     private let logger: Logger
     private let reporter: StatusReporter
@@ -139,10 +139,11 @@ public final class BelfryHost: Sendable {
     /// The data services belfry-host serves on `/v1/connect`, which `ServerInfo.capabilities`
     /// and `hello` advertise. `terminals` lets `processes/1` follow a terminal's foreground process;
     /// `home` is what `files/1` expands `~` to.
-    public static func dataServices(terminals: (any PTYProvider)? = nil, home: String = NSHomeDirectory()) -> [any DataService] {
+    public static func dataServices(terminals: (any PTYProvider)? = nil, home: String = NSHomeDirectory(),
+                                    commandRunner: any CommandRunner = ProcessCommandRunner()) -> [any DataService] {
         #if canImport(Darwin)
         [HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader(), terminals: terminals),
-         FilesDataService(reader: LocalFileReader(home: home))]
+         FilesDataService(reader: LocalFileReader(home: home)), GitDataService(runner: commandRunner, home: home)]
         #else
         [FilesDataService(reader: LocalFileReader(home: home))]
         #endif
@@ -150,6 +151,8 @@ public final class BelfryHost: Sendable {
 
     public init(configuration: HostConfiguration) throws {
         self.configuration = configuration
+        let commandRunner = ProcessCommandRunner()
+        self.commandRunner = commandRunner
         let logger = BelfryLogging.logger("Host")
         self.logger = logger
         let data = configuration.data
@@ -197,7 +200,8 @@ public final class BelfryHost: Sendable {
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
                                                         limits: configuration.limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
-                               dataHub: DataHub(services: Self.dataServices(terminals: provider, home: shell.homeDirectory)))
+                               dataHub: DataHub(services: Self.dataServices(terminals: provider, home: shell.homeDirectory,
+                                                                            commandRunner: commandRunner)))
             self.identity = identity
             self.keyProtection = key.protection
             self.devices = devices

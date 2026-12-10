@@ -1,0 +1,633 @@
+// GitDataService.swift
+
+import BelfryProtocol
+import BelfrySystem
+import Foundation
+import os
+import Synchronization
+
+/// `git/1` (see `GitService`): a `status` subscription per path, pushed as the repository
+/// changes. Each path's producer first finds its toplevel (watching the path while it isn't in a
+/// repository), then follows the one `GitRepositoryMonitor` for that toplevel, which every path
+/// inside it shares: a folder watcher, a debounced and spaced scheduler, and the scans. Git runs
+/// only through the injected `CommandRunner`, at an absolute path, with an explicit environment.
+/// Offered only to controlOwn. Paths are never logged.
+public final class GitDataService: DataService {
+    public let name = DataServiceName.git
+    public let version = GitService.version
+    private let home: String
+    private let runner: any CommandRunner
+    private let repositories: GitRepositories
+    private let scanner: GitScanner
+    private let watchers: FolderWatcherFactory
+    private let schedule: ScanSchedule
+
+    public convenience init(runner: any CommandRunner, home: String, clock: any DataClock = ContinuousDataClock(),
+                            watchers: @escaping FolderWatcherFactory = FolderWatchers.system) {
+        self.init(runner: runner, home: home, clock: clock, watchers: watchers, git: { GitExecutable.locate() },
+                  now: { Date() })
+    }
+
+    init(runner: any CommandRunner, home: String, clock: any DataClock, watchers: @escaping FolderWatcherFactory,
+         git: @escaping @Sendable () -> String?, now: @escaping @Sendable () -> Date,
+         timeout: Duration = .seconds(GitService.scanTimeoutSeconds)) {
+        self.home = home
+        self.runner = runner
+        self.watchers = watchers
+        scanner = GitScanner(runner: runner, home: home, git: git, now: now, timeout: timeout)
+        schedule = ScanSchedule(clock: clock, gate: ScanGate(limit: GitService.maxConcurrentScans),
+                                debounce: .milliseconds(GitService.debounceMilliseconds),
+                                minimumSpacing: .seconds(GitService.minimumScanSpacingSeconds))
+        repositories = GitRepositories(scanner: scanner, watchers: watchers, schedule: schedule)
+    }
+
+    /// Repositories being watched, one per toplevel.
+    public var repositoryCount: Int {
+        get async { await repositories.count }
+    }
+
+    /// Scans and toplevel lookups run so far, for tests.
+    var scansStarted: Int { schedule.gate.started }
+
+    public func subscribe(_ open: DataOpen, for caller: Caller) async throws(DataError) -> DataSubscriptionPlan {
+        guard open.topic == GitService.statusTopic else {
+            throw DataError(code: .unknownRequest, message: "git/1 has one topic: status")
+        }
+        let params: GitStatusParams
+        do {
+            params = try (open.params ?? .object([:])).decode(GitStatusParams.self)
+        } catch {
+            throw DataError(code: .badParams, message: "params are {path}")
+        }
+        guard let path = FilesService.expandedPath(params.path, home: home) else {
+            throw DataError(code: .badParams, message: "a path is absolute or starts with ~/, at most \(FilesService.maxPathBytes) bytes")
+        }
+        let follower = GitPathFollower(path: path, scanner: scanner, watchers: watchers, schedule: schedule,
+                                       repositories: repositories)
+        return DataSubscriptionPlan(opened: DataOpened(service: name, version: version), source: "status \(path)",
+                                    interval: .seconds(1), updates: { follower.updates() })
+    }
+
+    /// Before a hand-off: every repository stops watching and every git child is killed and reaped.
+    public func stop() async {
+        await repositories.stopAll()
+        await runner.stop()
+    }
+
+    static var logger: Logger { BelfryLogging.logger("Data") }
+}
+
+/// How often scans may run: the debounce, the spacing and the server-wide slots.
+struct ScanSchedule: Sendable {
+    let clock: any DataClock
+    let gate: ScanGate
+    let debounce: Duration
+    let minimumSpacing: Duration
+}
+
+// MARK: - Scanning
+
+/// What one scan of a toplevel found, and the git folders to filter watcher events with.
+struct GitScan: Sendable {
+    var update: GitStatusUpdate
+    var filter: GitWatchFilter?
+}
+
+/// Runs git for `git/1`. Every call is `git --no-optional-locks` with fsmonitor and hooks off,
+/// an explicit environment (`HOME`, a fixed `PATH`, `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`,
+/// `GIT_TERMINAL_PROMPT=0`, no pager) and argv built here, never from a client.
+struct GitScanner: Sendable {
+    enum Resolution: Sendable, Equatable {
+        case toplevel(String)
+        case update(GitStatusUpdate)
+    }
+
+    let runner: any CommandRunner
+    let home: String
+    let git: @Sendable () -> String?
+    let now: @Sendable () -> Date
+    let timeout: Duration
+
+    static let globalArguments = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+
+    var environment: [String: String] {
+        ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0",
+         "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat"]
+    }
+
+    /// The working tree `path` is in.
+    func resolve(_ path: String) async -> Resolution? {
+        guard let git = git() else { return .update(.scanFailed(.gitUnavailable, "git isn't installed on the server")) }
+        let deadline = ContinuousClock.now + timeout
+        switch await run(git, ["rev-parse", "--show-toplevel"], in: path, protectedPath: path, deadline: deadline) {
+        case .interrupted: return nil
+        case .failed(let update): return .update(update)
+        case .output(let output):
+            let toplevel = Self.singleLine(output)
+            return toplevel.hasPrefix("/") ? .toplevel(toplevel) : .update(.notARepository)
+        }
+    }
+
+    /// The status of the working tree at `toplevel`; nil when interrupted.
+    func scan(_ toplevel: String) async -> GitScan? {
+        guard let git = git() else { return GitScan(update: .scanFailed(.gitUnavailable, "git isn't installed on the server")) }
+        let deadline = ContinuousClock.now + timeout
+        func run(_ arguments: [String], limit: Int = CommandSpec.defaultStdoutLimit) async -> Output {
+            await self.run(git, arguments, in: toplevel, protectedPath: toplevel, deadline: deadline, stdoutLimit: limit)
+        }
+        var folders: [String] = []
+        switch await run(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]) {
+        case .interrupted: return nil
+        case .failed(let update): return GitScan(update: update)
+        case .output(let output):
+            let lines = Self.text(output).dropLast(Self.text(output).hasSuffix("\n") ? 1 : 0).split(separator: "\n", omittingEmptySubsequences: false)
+            if lines.count == 2 {
+                folders = lines.map(String.init)
+            } else {
+                for flag in ["--git-dir", "--git-common-dir"] {
+                    guard case .output(let one) = await run(["rev-parse", "--path-format=absolute", flag]) else { return nil }
+                    folders.append(Self.singleLine(one))
+                }
+            }
+        }
+        let filter = GitWatchFilter(gitDirectory: folders[0], commonDirectory: folders[1])
+        var superproject: String?
+        if case .output(let output) = await run(["rev-parse", "--show-superproject-working-tree"]) {
+            let path = Self.singleLine(output)
+            superproject = path.isEmpty ? nil : (path as NSString).lastPathComponent
+        }
+
+        let porcelain: Data
+        switch await run(["status", "--porcelain=v2", "--branch", "--show-stash", "-z"], limit: GitService.maxPorcelainBytes) {
+        case .interrupted: return nil
+        case .failed(let update): return GitScan(update: update, filter: filter)
+        case .output(let output): porcelain = output
+        }
+        var worktreeList = Data()
+        switch await run(["worktree", "list", "--porcelain", "-z"]) {
+        case .interrupted: return nil
+        case .failed: break
+        case .output(let output): worktreeList = output
+        }
+
+        var budget = GitListBudget()
+        let parsed = GitPorcelainParser.parse(porcelain, budget: &budget)
+        var worktrees = GitWorktreeParser.parse(worktreeList, current: toplevel, budget: &budget)
+        if !worktrees.contains(where: \.isCurrent),
+           let index = worktrees.firstIndex(where: { !$0.isBare && Self.realPath($0.path) == toplevel }) {
+            worktrees[index].isCurrent = true
+        }
+        let detached = parsed.isDetached && parsed.oid != "(initial)" ? parsed.oid : nil
+        let status = GitRepositoryStatus(
+            repoName: (toplevel as NSString).lastPathComponent, toplevel: toplevel, branch: parsed.branch,
+            detachedSHA: detached, ahead: parsed.ahead, behind: parsed.behind, hasUpstream: parsed.hasUpstream,
+            stashCount: parsed.stashCount, operation: Self.operation(in: filter.gitDirectory),
+            isWorktree: filter.gitDirectory != filter.commonDirectory, submoduleParentName: superproject,
+            conflicted: parsed.conflicted, staged: parsed.staged, unstaged: parsed.unstaged, untracked: parsed.untracked,
+            worktrees: worktrees, scannedAt: now())
+        return GitScan(update: GitStatusUpdate(state: .snapshot, status: status), filter: filter)
+    }
+
+    /// From the marker files in the git folder; git has already read it, so this never prompts.
+    static func operation(in gitDirectory: String) -> GitOperation {
+        func exists(_ name: String) -> Bool { access(gitDirectory + "/" + name, F_OK) == 0 }
+        if exists("rebase-merge") || exists("rebase-apply") { return .rebase }
+        if exists("CHERRY_PICK_HEAD") { return .cherryPick }
+        if exists("MERGE_HEAD") { return .merge }
+        return .none
+    }
+
+    enum Output {
+        case output(Data)
+        case failed(GitStatusUpdate)
+        case interrupted
+    }
+
+    private func run(_ git: String, _ arguments: [String], in folder: String, protectedPath: String,
+                     deadline: ContinuousClock.Instant, stdoutLimit: Int = CommandSpec.defaultStdoutLimit) async -> Output {
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        let mayPrompt = ProtectedLocations.mayPrompt(protectedPath, homes: [home])
+        guard remaining > .zero else { return .failed(timedOut(mayPrompt)) }
+        let command = CommandSpec(executable: git, arguments: Self.globalArguments + arguments, environment: environment,
+                                  workingDirectory: folder, timeout: remaining, stdoutLimit: stdoutLimit, stderrLimit: 16 << 10)
+        let result: CommandResult
+        do {
+            result = try await runner.run(command)
+        } catch {
+            switch error {
+            case .interrupted: return .interrupted
+            case .spawnFailed(let code) where code == ENOENT || code == ENOTDIR: return .failed(.notARepository)
+            case .spawnFailed(let code) where code == EPERM || code == EACCES:
+                return .failed(mayPrompt ? .scanFailed(.needsPermissionOnServer, Self.permissionMessage)
+                                         : .scanFailed(.failed, "the server's user may not open this folder"))
+            case .spawnFailed(let code):
+                GitDataService.logger.error("git/1: spawn failed: errno \(code, privacy: .public)")
+                return .failed(.scanFailed(.failed, "git couldn't be started"))
+            case .invalidCommand:
+                return .failed(.scanFailed(.failed, "git couldn't be started"))
+            }
+        }
+        switch result.outcome {
+        case .exited(0):
+            return .output(result.stdout)
+        case .interrupted:
+            return .interrupted
+        case .timedOut:
+            GitDataService.logger.notice("git/1: git killed at its deadline")
+            return .failed(timedOut(mayPrompt))
+        case .outputCapped:
+            if result.stdoutTruncated {
+                return .failed(.scanFailed(.outputTooLarge, "git status wrote more than \(GitService.maxPorcelainBytes >> 20) MiB"))
+            }
+            return .failed(.scanFailed(.failed, "git wrote too many errors"))
+        case .exited, .signaled:
+            let message = Self.firstLine(result.stderr)
+            if message.contains("not a git repository") || message.contains("must be run in a work tree") {
+                return .failed(.notARepository)
+            }
+            if message.contains("Operation not permitted"), mayPrompt {
+                return .failed(.scanFailed(.needsPermissionOnServer, Self.permissionMessage))
+            }
+            GitDataService.logger.notice("git/1: git failed: \(String(describing: result.outcome), privacy: .public)")
+            return .failed(.scanFailed(.failed, message.isEmpty ? "git failed" : message))
+        }
+    }
+
+    private func timedOut(_ mayPrompt: Bool) -> GitStatusUpdate {
+        mayPrompt ? .scanFailed(.needsPermissionOnServer, Self.permissionMessage)
+                  : .scanFailed(.timedOut, "git took longer than \(GitService.scanTimeoutSeconds) s")
+    }
+
+    static let permissionMessage = "macOS is asking for permission on the server's screen, or it was refused"
+
+    /// git keeps a linked worktree's path as it was given, which may go through a symlink.
+    static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    static func text(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self)
+    }
+
+    /// The output without its one trailing newline (a path may hold others).
+    static func singleLine(_ data: Data) -> String {
+        let text = text(data)
+        return text.hasSuffix("\n") ? String(text.dropLast()) : text
+    }
+
+    /// The first non-empty stderr line, at most 512 bytes.
+    static func firstLine(_ data: Data) -> String {
+        let line = text(data).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        var cut = Substring(line)
+        while cut.utf8.count > 512 { cut = cut.dropLast() }
+        return String(cut)
+    }
+}
+
+// MARK: - Scheduling
+
+/// The server's scan slots (`GitService.maxConcurrentScans`), handed out in order.
+final class ScanGate: Sendable {
+    private struct State {
+        var running = 0
+        var started = 0
+        var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+    }
+
+    private let limit: Int
+    private let state = Mutex(State())
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    var started: Int { state.withLock { $0.started } }
+    var waiting: Int { state.withLock { $0.waiters.count } }
+
+    /// False when the task was cancelled while waiting.
+    func acquire() async -> Bool {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let admitted = state.withLock { state -> Bool? in
+                    if Task.isCancelled { return false }
+                    guard state.running < limit else {
+                        state.waiters.append((id, continuation))
+                        return nil
+                    }
+                    state.running += 1
+                    state.started += 1
+                    return true
+                }
+                if let admitted { continuation.resume(returning: admitted) }
+            }
+        } onCancel: {
+            let waiter = state.withLock { state in
+                state.waiters.firstIndex { $0.id == id }.map { state.waiters.remove(at: $0).continuation }
+            }
+            waiter?.resume(returning: false)
+        }
+    }
+
+    func release() {
+        let next = state.withLock { state -> CheckedContinuation<Bool, Never>? in
+            guard !state.waiters.isEmpty else {
+                state.running -= 1
+                return nil
+            }
+            state.started += 1
+            return state.waiters.removeFirst().continuation
+        }
+        next?.resume(returning: true)
+    }
+}
+
+/// Runs `work` at once, then again after each change: once changes have been quiet for the
+/// debounce, and no sooner than max(minimum spacing, twice the last run) after the last run
+/// started. Changes during a run cause one more run. Each run holds a `ScanGate` slot.
+actor ScanScheduler {
+    private let schedule: ScanSchedule
+    private let work: @Sendable () async -> Void
+    private var pending = true
+    private var quietUntil: Duration?
+    private var nextStart: Duration = .zero
+    private var parked: CheckedContinuation<Void, Never>?
+    private var loop: Task<Void, Never>?
+    private var stopped = false
+
+    init(schedule: ScanSchedule, work: @escaping @Sendable () async -> Void) {
+        self.schedule = schedule
+        self.work = work
+    }
+
+    func start() {
+        guard loop == nil, !stopped else { return }
+        loop = Task { await run() }
+    }
+
+    func changed() {
+        guard !stopped else { return }
+        pending = true
+        quietUntil = schedule.clock.now + schedule.debounce
+        parked?.resume()
+        parked = nil
+    }
+
+    func stop() {
+        stopped = true
+        loop?.cancel()
+        parked?.resume()
+        parked = nil
+    }
+
+    private func run() async {
+        let clock = schedule.clock
+        while !stopped, !Task.isCancelled {
+            guard pending else {
+                await withCheckedContinuation { parked = $0 }
+                continue
+            }
+            let wake = max(quietUntil ?? .zero, nextStart)
+            if clock.now < wake {
+                do { try await clock.sleep(until: wake) } catch { return }
+                continue
+            }
+            pending = false
+            quietUntil = nil
+            guard await schedule.gate.acquire() else { return }
+            let started = clock.now
+            await work()
+            schedule.gate.release()
+            nextStart = started + max(schedule.minimumSpacing, (clock.now - started) * 2)
+        }
+    }
+}
+
+// MARK: - Repositories
+
+/// One `GitRepositoryMonitor` per toplevel, shared by every path inside it, made on the first
+/// follower and stopped when the last leaves.
+actor GitRepositories {
+    private let scanner: GitScanner
+    private let watchers: FolderWatcherFactory
+    private let schedule: ScanSchedule
+    private var monitors: [String: GitRepositoryMonitor] = [:]
+
+    init(scanner: GitScanner, watchers: @escaping FolderWatcherFactory, schedule: ScanSchedule) {
+        self.scanner = scanner
+        self.watchers = watchers
+        self.schedule = schedule
+    }
+
+    var count: Int { monitors.count }
+
+    /// The toplevel's snapshots, the newest first; ending the stream leaves.
+    func follow(_ toplevel: String) async -> AsyncStream<Data> {
+        let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        while true {
+            let monitor = monitors[toplevel] ?? GitRepositoryMonitor(
+                toplevel: toplevel, scanner: scanner, watchers: watchers, schedule: schedule,
+                stopped: { [weak self] monitor in await self?.forget(monitor) })
+            monitors[toplevel] = monitor
+            if await monitor.add(id, continuation) {
+                continuation.onTermination = { _ in Task { await monitor.remove(id) } }
+                return stream
+            }
+            if monitors[toplevel] === monitor { monitors[toplevel] = nil }
+        }
+    }
+
+    private func forget(_ monitor: GitRepositoryMonitor) {
+        if monitors[monitor.toplevel] === monitor { monitors[monitor.toplevel] = nil }
+    }
+
+    func stopAll() async {
+        let all = Array(monitors.values)
+        monitors.removeAll()
+        for monitor in all { await monitor.stop() }
+    }
+}
+
+/// Watches one working tree and its git folders and scans it when they change, sending each new
+/// state to its listeners. A state equal to the last one (but for `scannedAt`) isn't sent again.
+actor GitRepositoryMonitor {
+    nonisolated let toplevel: String
+    private let scanner: GitScanner
+    private let watchers: FolderWatcherFactory
+    private let schedule: ScanSchedule
+    private let stopped: @Sendable (GitRepositoryMonitor) async -> Void
+    private var listeners: [UUID: AsyncStream<Data>.Continuation] = [:]
+    private var latest: (update: GitStatusUpdate, data: Data)?
+    private var scheduler: ScanScheduler?
+    private var watcher: (any FolderWatcher)?
+    private var gitWatcher: (any FolderWatcher)?
+    private var gitWatched: [String] = []
+    private let filter = LockedValue<GitWatchFilter?>(nil)
+    private var isStopped = false
+
+    init(toplevel: String, scanner: GitScanner, watchers: @escaping FolderWatcherFactory, schedule: ScanSchedule,
+         stopped: @escaping @Sendable (GitRepositoryMonitor) async -> Void) {
+        self.toplevel = toplevel
+        self.scanner = scanner
+        self.watchers = watchers
+        self.schedule = schedule
+        self.stopped = stopped
+    }
+
+    /// False once stopped; the registry then makes a new monitor.
+    func add(_ id: UUID, _ continuation: AsyncStream<Data>.Continuation) -> Bool {
+        guard !isStopped else { return false }
+        listeners[id] = continuation
+        if let latest { continuation.yield(latest.data) }
+        if scheduler == nil { start() }
+        return true
+    }
+
+    func remove(_ id: UUID) async {
+        listeners[id] = nil
+        if listeners.isEmpty, !isStopped {
+            stop()
+            await stopped(self)
+        }
+    }
+
+    func stop() {
+        guard !isStopped else { return }
+        isStopped = true
+        Task { [scheduler] in await scheduler?.stop() }
+        watcher?.stop()
+        gitWatcher?.stop()
+        watcher = nil
+        gitWatcher = nil
+        for continuation in listeners.values { continuation.finish() }
+        listeners.removeAll()
+    }
+
+    private func start() {
+        let scanner = self.scanner
+        let toplevel = self.toplevel
+        let scheduler = ScanScheduler(schedule: schedule) { [weak self] in
+            guard let scan = await scanner.scan(toplevel) else { return }
+            await self?.publish(scan)
+        }
+        self.scheduler = scheduler
+        watcher = watch([toplevel], scheduler)
+        Task { await scheduler.start() }
+    }
+
+    private func watch(_ paths: [String], _ scheduler: ScanScheduler) -> (any FolderWatcher)? {
+        let filter = self.filter
+        return watchers(paths) { changed in
+            let relevant = filter.withLock { filter in changed.contains { filter?.isRelevant($0) ?? true } }
+            if relevant { Task { await scheduler.changed() } }
+        }
+    }
+
+    private func publish(_ scan: GitScan) {
+        guard !isStopped else { return }
+        if let found = scan.filter {
+            filter.withLock { $0 = found }
+            let outside = Array(Set([found.gitDirectory, found.commonDirectory]))
+                .filter { $0 != toplevel && !$0.hasPrefix(toplevel + "/") }.sorted()
+            if outside != gitWatched, let scheduler {
+                gitWatcher?.stop()
+                gitWatcher = outside.isEmpty ? nil : watch(outside, scheduler)
+                gitWatched = outside
+            }
+        }
+        var comparable = scan.update
+        comparable.status?.scannedAt = .distantPast
+        if var previous = latest?.update {
+            previous.status?.scannedAt = .distantPast
+            if previous == comparable { return }
+        }
+        let data: Data
+        do {
+            data = try BelfryJSON.encoder().encode(scan.update)
+        } catch {
+            GitDataService.logger.error("git/1: can't encode a status: \(String(describing: error), privacy: .public)")
+            return
+        }
+        latest = (scan.update, data)
+        for continuation in listeners.values { continuation.yield(data) }
+    }
+}
+
+// MARK: - Paths
+
+/// One path's snapshots: `loading`, then, until the path is in a working tree, the lookup's
+/// answer (re-checked when the path changes), then its repository's snapshots.
+struct GitPathFollower: Sendable {
+    let path: String
+    let scanner: GitScanner
+    let watchers: FolderWatcherFactory
+    let schedule: ScanSchedule
+    let repositories: GitRepositories
+
+    func updates() -> AsyncThrowingStream<Data, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let task = Task { await follow(continuation) }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
+    }
+
+    private func follow(_ continuation: AsyncThrowingStream<Data, any Error>.Continuation) async {
+        let encoder = BelfryJSON.encoder()
+        guard let loading = try? encoder.encode(GitStatusUpdate.loading) else { return }
+        continuation.yield(loading)
+        guard let toplevel = await findToplevel(continuation) else { return }
+        for await data in await repositories.follow(toplevel) {
+            continuation.yield(data)
+        }
+        if !Task.isCancelled { continuation.finish(throwing: DataEnded(reason: .failed, message: "the server stopped watching")) }
+    }
+
+    /// Looks the toplevel up, again each time the path changes, until there is one; sends what
+    /// each failed lookup found. Nil when cancelled.
+    private func findToplevel(_ continuation: AsyncThrowingStream<Data, any Error>.Continuation) async -> String? {
+        let (found, foundContinuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let last = LockedValue<GitStatusUpdate?>(nil)
+        let scanner = self.scanner
+        let path = self.path
+        let scheduler = ScanScheduler(schedule: schedule) {
+            switch await scanner.resolve(path) {
+            case nil: return
+            case .toplevel(let toplevel):
+                foundContinuation.yield(toplevel)
+                foundContinuation.finish()
+            case .update(let update):
+                let changed = last.withLock { last in
+                    defer { last = update }
+                    return last != update
+                }
+                if changed, let data = try? BelfryJSON.encoder().encode(update) { continuation.yield(data) }
+            }
+        }
+        let watcher = watchers([path]) { _ in Task { await scheduler.changed() } }
+        await scheduler.start()
+        var toplevel: String?
+        for await value in found {
+            toplevel = value
+            break
+        }
+        await scheduler.stop()
+        watcher?.stop()
+        return toplevel
+    }
+}
+
+/// A value behind a lock that closures can share.
+final class LockedValue<Value: Sendable>: Sendable {
+    private let mutex: Mutex<Value>
+
+    init(_ value: Value) {
+        mutex = Mutex(value)
+    }
+
+    func withLock<Result>(_ body: (inout Value) -> Result) -> Result {
+        mutex.withLock { body(&$0) }
+    }
+}

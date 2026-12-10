@@ -215,7 +215,7 @@ typealias stat_t = stat
 
 /// The places macOS guards with a privacy prompt (TCC): reading inside them asks the person at
 /// the server's screen. Elsewhere there are none, and `FileStat.protected` is absent.
-enum ProtectedLocations {
+public enum ProtectedLocations {
     /// Under the home folder.
     static let homeFolders = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage"]
 
@@ -231,7 +231,7 @@ enum ProtectedLocations {
 
     /// Whether looking `path` up could prompt, judged from the string alone: a guarded home
     /// folder or anything under `/Volumes`.
-    static func mayPrompt(_ path: String, homes: [String]) -> Bool {
+    public static func mayPrompt(_ path: String, homes: [String]) -> Bool {
         #if os(macOS)
         inHomeFolder(path, homes: homes) || path.hasPrefix("/Volumes/")
         #else
