@@ -175,7 +175,7 @@ public final class BelfryHost: Sendable {
                 AccountBinding(configuration: $0, store: try FileAccountStore(url: data.appendingPathComponent("account.json")))
             }
             let info = ServerInfo(name: configuration.serverName, serverVersion: "belfry-host", keyHash: identity.pin.hex,
-                                  platform: platform, feeds: [])
+                                  platform: platform, capabilities: [])
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
                                              limits: options.pairingLimits)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
@@ -198,7 +198,7 @@ public final class BelfryHost: Sendable {
         local = BelfryLocalServer(
             configuration: .init(socketPath: configuration.socketPath,
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
-                                                  keyHash: identity?.pin.hex ?? "", platform: platform, feeds: []),
+                                                  keyHash: identity?.pin.hex ?? "", platform: platform, capabilities: []),
                                  limits: configuration.limits, status: { await report.report() },
                                  handoff: { try await relay.request($0) },
                                  webSetupCode: { renew in

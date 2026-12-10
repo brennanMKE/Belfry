@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 @Suite struct PlatformTests {
-    /// `ServerInfo` as it was before `platform` and `feeds`.
+    /// `ServerInfo` as it was before `platform` and `capabilities`.
     struct OldServerInfo: Codable, Equatable {
         var name: String
         var serverVersion: String
@@ -18,10 +18,10 @@ import Testing
     static let platform = ServerPlatform(os: .linux, osVersion: "6.8.0", architecture: "x86_64", hostName: "cameron")
 
     @Test func anOldClientReadsANewServersInfo() throws {
-        let new = ServerInfo(name: "cameron", serverVersion: "belfry-host", keyHash: "ab", platform: Self.platform, feeds: [])
+        let new = ServerInfo(name: "cameron", serverVersion: "belfry-host", keyHash: "ab", platform: Self.platform, capabilities: [])
         let data = try BelfryJSON.encoder().encode(new)
         let text = String(decoding: data, as: UTF8.self)
-        #expect(text.contains("\"platform\":{") && text.contains("\"os\":\"linux\"") && text.contains("\"feeds\":[]"))
+        #expect(text.contains("\"platform\":{") && text.contains("\"os\":\"linux\"") && text.contains("\"capabilities\":[]"))
         let old = try BelfryJSON.decoder().decode(OldServerInfo.self, from: data)
         #expect(old == OldServerInfo(name: "cameron", serverVersion: "belfry-host", protocolMin: 1, protocolMax: 1, keyHash: "ab"))
         #expect(try BelfryJSON.decoder().decode(ServerInfo.self, from: data) == new)
@@ -31,8 +31,22 @@ import Testing
         let data = try BelfryJSON.encoder().encode(OldServerInfo(name: "mini", serverVersion: "0", protocolMin: 1, protocolMax: 1, keyHash: "cd"))
         let info = try BelfryJSON.decoder().decode(ServerInfo.self, from: data)
         #expect(info == ServerInfo(name: "mini", serverVersion: "0", keyHash: "cd"))
-        #expect(info.platform == nil && info.feeds == nil)
+        #expect(info.platform == nil && info.capabilities == nil)
         #expect(!String(decoding: try BelfryJSON.encoder().encode(info), as: UTF8.self).contains("platform"))
+    }
+
+    @Test func capabilitiesRoundTripWithDialectsAndUnknownNames() throws {
+        let names = ["host/1", "processes/1", "git/1", "files/1", "logs/1+macos", "terminals/1", "telepathy/3+vulcan"]
+        let info = ServerInfo(name: "cameron", serverVersion: "belfry-host", keyHash: "ab", capabilities: names)
+        let data = try BelfryJSON.encoder().encode(info)
+        #expect(!String(decoding: data, as: UTF8.self).contains("feeds"))
+        #expect(try BelfryJSON.decoder().decode(ServerInfo.self, from: data).capabilities == names)
+    }
+
+    @Test func theRetiredFeedsKeyIsIgnored() throws {
+        let json = #"{"name":"mini","serverVersion":"0","protocolMin":1,"protocolMax":1,"keyHash":"cd","feeds":[]}"#
+        let info = try BelfryJSON.decoder().decode(ServerInfo.self, from: Data(json.utf8))
+        #expect(info.capabilities == nil)
     }
 
     @Test func anUnknownOSDecodesAndRoundTrips() throws {

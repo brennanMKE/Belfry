@@ -43,11 +43,12 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     public var account: AccountRequirements?
     /// What the server runs on; nil from older servers.
     public var platform: ServerPlatform?
-    /// The remote-view feeds the server offers; nil from older servers, empty until it has any.
-    public var feeds: [String]?
+    /// The data services the server offers, each `name/major` with an optional `+dialect`
+    /// (`host/1`, `logs/1+macos`). Nil from older servers. Clients ignore names they don't know.
+    public var capabilities: [String]?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,
-                keyHash: String, account: AccountRequirements? = nil, platform: ServerPlatform? = nil, feeds: [String]? = nil) {
+                keyHash: String, account: AccountRequirements? = nil, platform: ServerPlatform? = nil, capabilities: [String]? = nil) {
         self.name = name
         self.serverVersion = serverVersion
         self.protocolMin = protocolRange.lowerBound
@@ -55,7 +56,7 @@ public struct ServerInfo: Codable, Sendable, Equatable {
         self.keyHash = keyHash
         self.account = account
         self.platform = platform
-        self.feeds = feeds
+        self.capabilities = capabilities
     }
 
     public var protocolRange: ClosedRange<Int> { protocolMin...max(protocolMin, protocolMax) }
