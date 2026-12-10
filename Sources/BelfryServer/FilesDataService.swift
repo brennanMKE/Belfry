@@ -138,7 +138,7 @@ public final class FilesDataService: DataService {
             return true
         }
         guard admitted else {
-            throw DataError(code: .limit, message: "the server is still waiting on earlier file reads; try again later")
+            throw DataError(code: .limit, message: "the server is still waiting on earlier file reads; try again later", reason: DataErrorReason.readsBusy)
         }
         let started = clock.now
         let race = ReadRace<Value>()

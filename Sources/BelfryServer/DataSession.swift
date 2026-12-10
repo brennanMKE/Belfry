@@ -258,13 +258,13 @@ actor DataSession {
     private func open(_ channel: UInt32, _ open: DataOpen) async {
         guard let caller = await caller() else { return }
         if let retry = await hub.spendOperation(pin) {
-            return refuse(channel, nil, DataError(code: .limit, message: "too many opens and requests; try again in \(retry) s"))
+            return refuse(channel, nil, DataError(code: .limit, message: "too many opens and requests; try again in \(retry) s", reason: DataErrorReason.operationBudget))
         }
         guard channel != 0, channels[channel] == nil else {
             return refuse(channel, nil, DataError(code: .badChannel, message: channel == 0 ? "channel 0 is the connection" : "channel \(channel) is open"))
         }
         guard channels.count < limits.subscriptionsPerConnection else {
-            return refuse(channel, nil, DataError(code: .limit, message: "at most \(limits.subscriptionsPerConnection) subscriptions per connection"))
+            return refuse(channel, nil, DataError(code: .limit, message: "at most \(limits.subscriptionsPerConnection) subscriptions per connection", reason: DataErrorReason.perConnectionSubscriptions))
         }
         let service: any DataService
         do throws(DataError) {
@@ -389,7 +389,7 @@ actor DataSession {
         guard let caller = await caller() else { return }
         let started = hub.clock.now
         if let retry = await hub.spendOperation(pin) {
-            return answer(channel, id, "-", started, .error(DataError(code: .limit, message: "too many opens and requests; try again in \(retry) s")))
+            return answer(channel, id, "-", started, .error(DataError(code: .limit, message: "too many opens and requests; try again in \(retry) s", reason: DataErrorReason.operationBudget)))
         }
         guard let state = channels[channel] else {
             return answer(channel, id, "-", started, .error(DataError(code: .badChannel, message: "channel \(channel) has no subscription")))
@@ -399,7 +399,7 @@ actor DataSession {
             return answer(channel, id, name, started, .error(DataError(code: .notPermitted, message: "this device may not use \(state.service.capability)")))
         }
         guard requests.count < Self.maxRequestsInFlight else {
-            return answer(channel, id, name, started, .error(DataError(code: .limit, message: "at most \(Self.maxRequestsInFlight) requests at once per connection")))
+            return answer(channel, id, name, started, .error(DataError(code: .limit, message: "at most \(Self.maxRequestsInFlight) requests at once per connection", reason: DataErrorReason.perConnectionRequests)))
         }
         requestCount += 1
         let token = requestCount

@@ -138,11 +138,11 @@ u32 channel        0 = connection-level; feed channels are chosen by the client,
 | 1 `hello` | S→C, first | `{protocol, epoch, feeds: [{kind, schemaVersion}], limits: {maxFeeds, maxMessageBytes}}` |
 | 2 `open` | C→S | `{kind, params}` |
 | 3 `opened` | S→C | `FeedOpened {kind, schemaVersion, platform, capabilities: [String]}` |
-| 4 `refused` | S→C | `{code: unknownKind\|notPermitted\|notFound\|badParams\|limit, message}` |
+| 4 `refused` | S→C | `{code: unknownKind\|notPermitted\|notFound\|badParams\|limit, message, reason?}` (`reason`: issue 0076) |
 | 5 `pause`, 6 `resume`, 7 `close` | C→S | none |
 | 8 `ended` | S→C | `{reason}`: the terminal ended, a permission was removed, too slow |
 | 9 `request` | C→S | `u32 requestID`, then `{name, params}` |
-| 10 `response` | S→C | `u32 requestID`, then `{ok: value}` or `{error: {code, message}}` |
+| 10 `response` | S→C | `u32 requestID`, then `{ok: value}` or `{error: {code, message, reason?}}` |
 | 16 `snapshot` | S→C | `u64 seq`, then the feed's JSON state |
 | 17 `delta` | | reserved, not sent in v1 |
 | 32 and up | | reserved for protocol v2 (credits, terminal channels) |

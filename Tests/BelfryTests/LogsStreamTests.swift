@@ -447,7 +447,8 @@ extension DataPipe {
         #expect(try await book.control(2) == .opened(channel: 2, LogsFixture.opened))
         // A third, even one that would share, and one on the device's other connection, are refused.
         try book.openLogs(3, query(1))
-        #expect(try await refusal(book, 3) == DataError(code: .limit, message: "at most 2 logs/1 subscriptions per device; close one first"))
+        #expect(try await refusal(book, 3) == DataError(code: .limit, message: "at most 2 logs/1 subscriptions per device; close one first",
+                                                                 reason: DataErrorReason.perDevice))
         let (bookAgain, _) = try await fixture.connected()
         try bookAgain.openLogs(1, query(3))
         #expect(try await refusal(bookAgain, 1)?.code == .limit)
@@ -461,7 +462,8 @@ extension DataPipe {
         try desk.openLogs(1, query(5))
         #expect(try await refusal(desk, 1) == DataError(
             code: .limit,
-            message: "the server runs at most 4 distinct logs/1 streams at once; subscribe to one already running or wait for one to close"))
+            message: "the server runs at most 4 distinct logs/1 streams at once; subscribe to one already running or wait for one to close",
+            reason: DataErrorReason.perHost))
         // A query already running needs no new process.
         try desk.openLogs(1, query(1))
         #expect(try await desk.control(1) == .opened(channel: 1, LogsFixture.opened))

@@ -21,6 +21,7 @@ import Testing
         .opened(channel: 3, DataOpened(service: "logs", version: 1, dialect: LogDialect.macOS)),
         .refused(channel: 4, DataError(code: .unsupportedDialect, message: "this server speaks macos")),
         .refused(channel: 5, DataError(code: .limit)),
+        .refused(channel: 6, DataError(code: .limit, message: "at most 2 logs/1 subscriptions per device", reason: DataErrorReason.perDevice)),
         .pause(channel: 1),
         .resume(channel: 1),
         .close(channel: UInt32.max),
@@ -30,6 +31,7 @@ import Testing
         .request(channel: 7, requestID: 1, DataRequest(name: "children")),
         .response(channel: 7, requestID: 0xDEAD_BEEF, .ok(.object(["text": .string("+a"), "truncated": .bool(false)]))),
         .response(channel: 7, requestID: 1, .error(DataError(code: .notFound, message: "gone"))),
+        .response(channel: 7, requestID: 2, .error(DataError(code: .limit, reason: DataErrorReason.showBusy))),
         .snapshot(channel: 1, seq: 1, json: Data(#"{"a":1}"#.utf8)),
         .snapshot(channel: 1, seq: UInt64.max, json: Data(#"{}"#.utf8)),
         .events(channel: 3, seq: 9, json: Data(#"{"dropped":0,"records":[]}"#.utf8)),
@@ -141,6 +143,36 @@ import Testing
         for reason in ["targetEnded", "permissionRemoved", "tooSlow", "failed"] {
             if case .other = DataEndReason(rawValue: reason) { Issue.record("\(reason) should be known") }
         }
+    }
+
+    @Test func errorReasonsArePinned() {
+        #expect(DataErrorReason.perDevice == "perDevice")
+        #expect(DataErrorReason.perHost == "perHost")
+        #expect(DataErrorReason.showBusy == "showBusy")
+        #expect(DataErrorReason.showTooLarge == "showTooLarge")
+        #expect(DataErrorReason.operationBudget == "operationBudget")
+        #expect(DataErrorReason.perConnectionSubscriptions == "perConnectionSubscriptions")
+        #expect(DataErrorReason.perConnectionRequests == "perConnectionRequests")
+        #expect(DataErrorReason.readsBusy == "readsBusy")
+    }
+
+    @Test func errorsWithoutAReasonDecodeAndUnknownReasonsAreKept() throws {
+        let old = try DataFrame(decoding: Data([4, 0, 0, 0, 1]) + Data(#"{"code":"limit","message":"at most 2"}"#.utf8))
+        #expect(old == .refused(channel: 1, DataError(code: .limit, message: "at most 2")))
+        guard case .refused(_, let error) = old else { Issue.record("not a refusal"); return }
+        #expect(error.reason == nil)
+        let oldResponse = try BelfryJSON.decoder().decode(DataResponse.self, from: Data(#"{"error":{"code":"limit"}}"#.utf8))
+        #expect(oldResponse == .error(DataError(code: .limit)))
+
+        let newer = try DataFrame(decoding: Data([4, 0, 0, 0, 1]) + Data(#"{"code":"limit","reason":"perPlanet"}"#.utf8))
+        #expect(newer == .refused(channel: 1, DataError(code: .limit, reason: "perPlanet")))
+        #expect(try DataFrame(decoding: newer.encoded()) == newer)
+
+        let encoded = try BelfryJSON.encoder().encode(DataError(code: .limit, message: "m", reason: DataErrorReason.readsBusy))
+        let object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: String])
+        #expect(object == ["code": "limit", "message": "m", "reason": "readsBusy"])
+        let plain = try BelfryJSON.encoder().encode(DataError(code: .limit, message: "m"))
+        #expect(try JSONSerialization.jsonObject(with: plain) as? [String: String] == ["code": "limit", "message": "m"])
     }
 
     @Test func responsesUseOkOrErrorKeys() throws {

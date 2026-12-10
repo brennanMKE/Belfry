@@ -639,6 +639,29 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   refusals (`terminal limit reached (agent: 16 of 16)`, `create rate limit; retry in 7 s`), and the
   web UI shows the reason when "New terminal" is refused.
 
+### Data connection limit refusals (issue 0076)
+
+On a `/v1/connect` data connection a limit refuses an open (`refused{DataError}`, thrown as
+`BelfryDataError.refused`) or fails a request (`response{error: DataError}`, thrown as
+`BelfryDataError.requestFailed`) with `code: limit`. `DataError.reason: String?` tells them apart;
+switch on it, not on `message`, which is for people and may be reworded. It's optional: older
+servers leave it out, and a value the client doesn't know arrives unchanged as a string. The values
+are pinned as `DataErrorReason` constants (BelfryProtocol):
+
+| `reason` | Refuses | When |
+|---|---|---|
+| `perDevice` | an open | the device already has as many subscriptions to the service as it may (logs/1: 2) |
+| `perHost` | an open | the server already runs as many distinct sources of the service as it may (logs/1: 4 distinct queries); subscribing to one already running is still allowed |
+| `showBusy` | a request | the server already runs 2 logs/1 `show` (history) requests |
+| `showTooLarge` | a request | the `log show` output since `since` is over 32 MiB; ask with a later `since` or a narrower query |
+| `operationBudget` | an open or a request | the device spent its open/request budget (`DataLimits.operationsBurst`, refilled at `operationsPerMinute`); the message says when to try again |
+| `perConnectionSubscriptions` | an open | the connection has `DataLimits.subscriptionsPerConnection` subscriptions |
+| `perConnectionRequests` | a request | the connection has 8 requests in flight |
+| `readsBusy` | a request | files/1 is still waiting on as many reads as it runs at once |
+
+`code` stays `limit` and the messages are unchanged. The field is generic on `DataError`, so other
+codes may set a reason later; treat an unknown or missing reason as the plain code.
+
 ## belfry-host (issue 0023)
 
 belfry-host (and Belfry.app's agent, 0026) serves the same paired-device API as BattyGateway, so
@@ -954,6 +977,14 @@ revision of https://github.com/brennanMKE/Belfry.
   `drop(_:_:kinds:)` (default both) and `count(_:)` (BelfryServer). **Batty changes:** none
   required if it already reconnects on `.permissionsChanged` (0072); after a grant the reconnect's
   `hello` lists the new service (e.g. `logs/1+macos`), so offer it again from there.
+- 2026-12-10: limit reasons (issue 0076), see "Data connection limit refusals": `DataError.reason`
+  (optional; `DataError(code:message:reason:)`, the new parameter defaults to nil) and
+  `DataErrorReason` (`perDevice`, `perHost`, `showBusy`, `showTooLarge`, `operationBudget`,
+  `perConnectionSubscriptions`, `perConnectionRequests`, `readsBusy`) in BelfryProtocol. Wire: every
+  data connection `limit` refusal and failed request carries `reason`; codes and messages are
+  unchanged, and an error without one decodes as before. **Batty changes:** none required; read
+  `reason` from `BelfryDataError.refused` / `.requestFailed` instead of matching messages (keep the
+  text match only for older servers).
 
 ## Later: multiplexed connection
 

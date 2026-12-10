@@ -203,10 +203,10 @@ public actor DataHub {
         let devices = deviceSlots[name, default: [:]]
         let sources = sourceSlots[name, default: [:]]
         if let most = service.maxSubscriptionsPerDevice, devices[pin, default: 0] >= most {
-            throw DataError(code: .limit, message: "at most \(most) \(name) subscriptions per device; close one first")
+            throw DataError(code: .limit, message: "at most \(most) \(name) subscriptions per device; close one first", reason: DataErrorReason.perDevice)
         }
         if let most = service.maxSources, sources[plan.source] == nil, sources.count >= most {
-            throw DataError(code: .limit, message: "the server runs at most \(most) distinct \(name) streams at once; subscribe to one already running or wait for one to close")
+            throw DataError(code: .limit, message: "the server runs at most \(most) distinct \(name) streams at once; subscribe to one already running or wait for one to close", reason: DataErrorReason.perHost)
         }
         deviceSlots[name, default: [:]][pin, default: 0] += 1
         sourceSlots[name, default: [:]][plan.source, default: 0] += 1

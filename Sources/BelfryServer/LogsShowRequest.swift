@@ -27,7 +27,7 @@ extension LogsDataService {
             running += 1
             return true
         }) else {
-            throw DataError(code: .limit, message: "the server runs at most \(most) log history requests at once; try again when one finishes")
+            throw DataError(code: .limit, message: "the server runs at most \(most) log history requests at once; try again when one finishes", reason: DataErrorReason.showBusy)
         }
         defer { shows.withLock { $0 -= 1 } }
 
@@ -81,7 +81,7 @@ extension LogsDataService {
         case .success(let result):
             if capped {
                 let most = maxShowOutputBytes >= 1 << 20 ? "\(maxShowOutputBytes >> 20) MiB" : "\(maxShowOutputBytes) bytes"
-                throw DataError(code: .limit, message: "the log since then is more than \(most); \(narrower)")
+                throw DataError(code: .limit, message: "the log since then is more than \(most); \(narrower)", reason: DataErrorReason.showTooLarge)
             }
             switch result.outcome {
             case .exited(0):

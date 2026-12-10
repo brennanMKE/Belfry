@@ -171,15 +171,43 @@ public enum DataErrorCode: Sendable, Hashable, Codable, RawRepresentable, Custom
     public static let needsPermissionOnServer = DataErrorCode.other("needsPermissionOnServer")
 }
 
-/// A refusal or a failed request. `message` is for people; it never echoes params.
+/// A refusal or a failed request. `message` is for people; it never echoes params. `reason` is
+/// for code: it tells apart refusals that share a `code` (see `DataErrorReason`). Absent from
+/// older servers, and a value this client doesn't know is kept as is.
 public struct DataError: Codable, Sendable, Equatable, Error {
     public var code: DataErrorCode
     public var message: String?
+    public var reason: String?
 
-    public init(code: DataErrorCode, message: String? = nil) {
+    public init(code: DataErrorCode, message: String? = nil, reason: String? = nil) {
         self.code = code
         self.message = message
+        self.reason = reason
     }
+}
+
+/// The `DataError.reason` values this server sends. Plain strings rather than an enum, so new
+/// reasons reach older clients unchanged.
+public enum DataErrorReason {
+    /// `limit`: the device has as many subscriptions to the service as it may (logs/1: 2).
+    public static let perDevice = "perDevice"
+    /// `limit`: the server runs as many distinct sources of the service as it may (logs/1: 4
+    /// distinct queries).
+    public static let perHost = "perHost"
+    /// `limit`: the server is already running as many log history requests as it may.
+    public static let showBusy = "showBusy"
+    /// `limit`: the log history since then is more than the server returns (32 MiB of `log show`
+    /// output).
+    public static let showTooLarge = "showTooLarge"
+    /// `limit`: the device used up its budget of opens and requests; the message says when to
+    /// try again.
+    public static let operationBudget = "operationBudget"
+    /// `limit`: the connection has as many subscriptions as it may.
+    public static let perConnectionSubscriptions = "perConnectionSubscriptions"
+    /// `limit`: the connection has as many requests in flight as it may.
+    public static let perConnectionRequests = "perConnectionRequests"
+    /// `limit`: the server is still waiting on as many file reads as it runs at once.
+    public static let readsBusy = "readsBusy"
 }
 
 /// Why the server ended a subscription. Decodes any string.

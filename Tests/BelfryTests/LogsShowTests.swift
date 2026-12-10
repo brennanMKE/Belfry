@@ -188,7 +188,8 @@ extension DataPipe {
         large.emit(LogLines.lines(1...20))
         #expect(await large.ended() == .interrupted)
         #expect(try await pipe.response(1, id: 2) == .error(DataError(
-            code: .limit, message: "the log since then is more than 2000 bytes; ask with a later since or a narrower query")))
+            code: .limit, message: "the log since then is more than 2000 bytes; ask with a later since or a narrower query",
+            reason: DataErrorReason.showTooLarge)))
         #expect(fixture.service.showsInFlight == 0)
         await pipe.disconnect()
     }
@@ -208,7 +209,8 @@ extension DataPipe {
         let second = try #require(await starts.next())
         try pipe.show(1, id: 3, ShowLines.params())
         #expect(try await pipe.response(1, id: 3) == .error(DataError(
-            code: .limit, message: "the server runs at most 2 log history requests at once; try again when one finishes")))
+            code: .limit, message: "the server runs at most 2 log history requests at once; try again when one finishes",
+            reason: DataErrorReason.showBusy)))
 
         // One finishing frees its place.
         second.emit(LogLines.line(7))

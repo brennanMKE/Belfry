@@ -655,6 +655,37 @@ final class BlockingFileReader: FileReader, Sendable {
             connection.close()
         }
     }
+    @Test func aReadPastTheConcurrentReadsIsRefusedReadsBusy() async throws {
+        let reader = BlockingFileReader()
+        let (finished, finish) = AsyncStream<Void>.makeStream()
+        let service = FilesDataService(reader: reader, clock: clock, deadline: .seconds(5), maxConcurrentReads: 1,
+                                       readFinished: { finish.yield() })
+        let hub = DataHub(services: [service], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            var starts = reader.starts.makeAsyncIterator()
+            var finishes = finished.makeAsyncIterator()
+
+            async let slow = paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/slow"), as: FileStat.self)
+            #expect(await starts.next() == "/Users/cam/slow")
+            do {
+                _ = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/fast"), as: FileStat.self)
+                Issue.record("the read should be refused")
+            } catch BelfryDataError.requestFailed(let error) {
+                #expect(error == DataError(code: .limit, message: "the server is still waiting on earlier file reads; try again later",
+                                           reason: DataErrorReason.readsBusy))
+            }
+            reader.release()
+            #expect(try await slow.resolved == "/Users/cam/slow")
+            await finishes.next()
+            #expect(service.readsInFlight == 0)
+            await paths.close()
+            connection.close()
+        }
+    }
+
     @Test func closingTheSubscriptionCancelsABlockedRead() async throws {
         let reader = BlockingFileReader()
         let (finished, finish) = AsyncStream<Void>.makeStream()
