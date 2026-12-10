@@ -37,6 +37,8 @@ final class PTYProcess: @unchecked Sendable {
     private var writtenTotal: UInt64 = 0
     private var writeWaiters: [(UInt64, @Sendable () -> Void)] = []
     private var finished = false
+    /// Set by `finish`; reported once the master and the exit watch are closed.
+    private var exitCode: Int32?
 
     enum SpawnError: Error {
         case failed(Int32)
@@ -191,10 +193,12 @@ final class PTYProcess: @unchecked Sendable {
             exitSource = exit
             exit.resume()
         }
-        // The stream ends only once both fds are closed.
-        sources.notify(queue: queue) { [master, exitQueue, continuation] in
+        // The exit is reported and the stream ends only once both fds are closed, so whoever sees
+        // the exit sees a process that holds nothing of the terminal any more.
+        sources.notify(queue: queue) { [weak self, master, exitQueue, continuation] in
             close(master)
             if exitQueue >= 0 { close(exitQueue) }
+            if let code = self?.exitCode { continuation.yield(.exited(code)) }
             continuation.finish()
         }
         if let adoptedStatus { finish(adoptedStatus) }
@@ -287,7 +291,7 @@ final class PTYProcess: @unchecked Sendable {
         readSource = nil
         writeSource = nil
         exitSource = nil
-        continuation.yield(.exited(Self.exitCode(status)))
+        exitCode = Self.exitCode(status)
     }
 
     private static func exitCode(_ status: Int32) -> Int32 {

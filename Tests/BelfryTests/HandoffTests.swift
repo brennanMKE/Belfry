@@ -502,6 +502,9 @@ struct HostHandoffTests {
         guard case .exited(let code, _) = last else { Issue.record("no exit after the hand-off"); return }
         #expect(code == 5)
         await waiterStream.close()
+        // The exit frame goes out before the host rewrites its status file, which briefly holds a
+        // temporary file open; this request waits behind that on the provider.
+        #expect(try await client.terminals(labels: [:]).map(\.state) == [.running, .exited(code: 3), .exited(code: 5)])
 
         // A second hand-off, by signal, keeps the same set of fds: nothing leaks from image to image.
         let descriptors = host.descriptors()
