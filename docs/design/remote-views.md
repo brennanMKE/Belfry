@@ -1,6 +1,8 @@
 # Remote views and a Linux belfry-host
 
-Status: plan for the owner's review (2026-12-10). Planning only; nothing here is built.
+Status: **superseded where it conflicts** by the final remote data services plan, Batty `docs/design/remote-data-services.md` (commit `b8153d62`). Belfry has no view-shaped feeds; it offers versioned data services instead. Its pieces are filed as issues 0040–0059. This doc keeps its inventories, the Linux port assessment and the cost measurements.
+
+Earlier status: plan for the owner's review (2026-12-10).
 
 **Owner decision, 2026-12-10:** "Make Linux a lower priority for now. Just keep in mind we want to
 support it and we should not box ourselves into Mac only." Remote views on macOS servers (cameron)
