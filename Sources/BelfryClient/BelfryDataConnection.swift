@@ -74,8 +74,12 @@ public enum BelfryDataError: Error, Sendable, Equatable {
 }
 
 /// One payload on a subscription: the service's snapshot (or events batch), its `seq` on the
-/// channel (from 1, in order, newest wins so there may be gaps) and the `epoch` of the server
-/// process that sent it.
+/// channel (from 1, increasing, possibly with gaps) and the `epoch` of the server process that
+/// sent it. A consumer that falls behind gets only the newest snapshot, and the events batches it
+/// missed merged into one, whose `seq` is the newest batch's: their records in order up to
+/// `BelfryDataConnection.maxMergedEventRecords`, with the oldest past that and every batch's own
+/// `dropped` added to `dropped`. A pending events batch older than the pending snapshot comes
+/// first.
 public struct BelfryDataUpdate<Value: Sendable>: Sendable {
     public typealias Kind = BelfryDataKind
 
@@ -163,7 +167,8 @@ public final class BelfryDataConnection: Sendable {
 
     /// Opens a subscription whose updates are decoded as `Value` (the service's snapshot type, or
     /// a `DataEventBatch` for an events topic). A payload that doesn't decode ends the updates
-    /// with `BelfryDataError.undecodable` and closes the subscription.
+    /// with `BelfryDataError.undecodable` and closes the subscription, as does an events payload
+    /// that isn't a batch.
     public func subscribe<Value: Decodable & Sendable>(_ open: DataOpen, as type: Value.Type) async throws
         -> BelfryDataSubscription<Value> {
         try await self.open(open) { try BelfryJSON.decoder().decode(type, from: $0) }
@@ -177,26 +182,32 @@ public final class BelfryDataConnection: Sendable {
         return try await subscribe(open, as: type)
     }
 
+    /// The most records an events update holds when batches that arrived while the consumer was
+    /// busy are merged; the oldest past it are counted in `dropped`.
+    public static let maxMergedEventRecords = 2_000
+
     private func open<Value: Sendable>(_ open: DataOpen, decode: @escaping @Sendable (Data) throws -> Value) async throws
         -> BelfryDataSubscription<Value> {
-        // Newest wins: a consumer that falls behind sees only the latest state.
-        let (updates, continuation) = AsyncThrowingStream<BelfryDataUpdate<Value>, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let buffer = DataUpdateBuffer(maxMergedRecords: Self.maxMergedEventRecords)
         let sink = DataConnectionCore.Sink(
-            deliver: { kind, seq, epoch, json in
-                do {
-                    continuation.yield(BelfryDataUpdate(kind: kind, seq: seq, epoch: epoch, value: try decode(json)))
-                    return true
-                } catch {
-                    continuation.finish(throwing: BelfryDataError.undecodable(String(describing: error)))
-                    return false
-                }
-            },
-            finish: { error in continuation.finish(throwing: error) })
+            deliver: { kind, seq, epoch, json in buffer.push(kind: kind, seq: seq, epoch: epoch, json: json) },
+            finish: { error in buffer.finish(throwing: error) })
         let (channel, opened) = try await core.open(open, sink: sink)
-        let core = self.core
-        continuation.onTermination = { [weak core] termination in
-            guard case .cancelled = termination, let core else { return }
+        buffer.onStop { [weak core] in
+            guard let core else { return }
             Task { await core.closeChannel(channel) }
+        }
+        // A task cancelled between calls makes the stream drop this closure without calling it, so
+        // the reader stops the buffer (closing the channel) when it is released.
+        let reader = DataUpdateBuffer.Reader(buffer)
+        let updates = AsyncThrowingStream<BelfryDataUpdate<Value>, any Error> {
+            guard let payload = try await reader.buffer.next() else { return nil }
+            do {
+                return BelfryDataUpdate(kind: payload.kind, seq: payload.seq, epoch: payload.epoch, value: try decode(payload.json()))
+            } catch {
+                reader.buffer.stop()
+                throw BelfryDataError.undecodable(String(describing: error))
+            }
         }
         return BelfryDataSubscription(connection: self, channel: channel, opened: opened, updates: updates)
     }
