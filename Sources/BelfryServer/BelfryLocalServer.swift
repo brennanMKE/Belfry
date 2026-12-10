@@ -372,7 +372,8 @@ public struct BelfryLocalServer: Sendable {
                 }
                 let client = try Self.client(name: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) })
                 let secret = request.headers.firstValue(named: "Belfry-Secret").map { request.headers.string(of: $0) }
-                attachment = try await tier.attach(id, role: role, for: client, secret: secret)
+                let conditional = try BelfryServer.ifUncontrolled(query, role: role)
+                attachment = try await tier.attach(id, role: role, ifUncontrolled: conditional, for: client, secret: secret)
             } catch let error as PTYProviderError {
                 try await BelfryServer.refuse(socket, error)
                 return

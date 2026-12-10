@@ -19,6 +19,10 @@ public enum BelfryCloseCode {
     /// is checked against the new permissions, and its `hello` lists the capabilities the device
     /// has now.
     public static let permissionsChanged = 4001
+    /// `/v1/stream` with `ifUncontrolled=1`: another client controls the terminal, so this one
+    /// was not attached and the controller was left alone. Attach as an observer instead, or as
+    /// a controller without the flag to take control.
+    public static let controlled = 4002
 
     /// The close code and reason of a WebSocket close as URLSession reports it. URLSession has no
     /// case for codes it doesn't know (1013, 4001): it reports 1005 and puts the whole close
@@ -46,4 +50,6 @@ public enum BelfryCloseReason {
     public static let ownerRemoved = "account owner removed"
     /// With `BelfryCloseCode.tryAgainLater`.
     public static let serverRestarting = "server restarting"
+    /// With `BelfryCloseCode.controlled`.
+    public static let controlled = "controlled"
 }

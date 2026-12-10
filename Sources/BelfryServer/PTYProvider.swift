@@ -54,6 +54,13 @@ public enum PTYProviderError: Error, Sendable, Equatable {
     case spawnFailed(String)
     /// The request's contents are invalid (labels out of range, say). HTTP 400.
     case invalidRequest(String)
+    /// `attachIfUncontrolled` found another attachment controlling the terminal. A stream closes
+    /// with `BelfryCloseCode.controlled`; HTTP 409.
+    case controlled(String)
+
+    var isControlled: Bool {
+        if case .controlled = self { true } else { false }
+    }
 }
 
 /// A change to a terminal's annotations, already validated and authorized by the server
@@ -83,6 +90,12 @@ public protocol PTYProvider: Sendable {
     /// the first with `.role(.observer)`). The replay snapshot and the live subscription must be
     /// taken atomically, so no output is lost or repeated between them.
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment
+    /// Attaches as controller only when no attachment controls the terminal, else throws
+    /// `controlled` and changes nothing: the controller keeps control and gets no `.role` frame.
+    /// The check and the take must be one step, with no suspension between them. The default
+    /// throws `conflict`, since a check made apart from the attach could demote a controller
+    /// that arrived in between.
+    func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment
     /// Applies an annotation the server has checked. Throws `notFound` for an unknown id.
     func annotate(_ id: String, _ annotation: TerminalAnnotation) async throws
     /// The secrets made at create, for the server to check a caller's secret against.
@@ -105,6 +118,10 @@ extension PTYProvider {
 
     public func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail {
         throw PTYProviderError.conflict("this server can't read output without attaching")
+    }
+
+    public func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment {
+        throw PTYProviderError.conflict("this server can't attach only when uncontrolled")
     }
 }
 

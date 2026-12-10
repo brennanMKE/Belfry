@@ -29,7 +29,7 @@ struct InProcessLocalTierClient: LocalTierClient {
             switch error {
             case .notFound(let id): throw LocalTierError.notFound(id)
             case .notPermitted(let why): throw LocalTierError.refused("not permitted: \(why)")
-            case .conflict(let why): throw LocalTierError.refused(why)
+            case .conflict(let why), .controlled(let why): throw LocalTierError.refused(why)
             case .invalidRequest(let why): throw LocalTierError.invalid(why)
             case .spawnFailed(let why): throw LocalTierError.failed(why)
             }

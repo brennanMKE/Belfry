@@ -342,6 +342,33 @@ when the server closes the stream with a code other than 1000.
 Roles: one controller per terminal. A second controller attaching demotes the first, which
 receives `role(.observer)`; its later input is refused.
 
+### Attach as controller only if nobody controls it (issue 0078)
+
+`GET /v1/stream?terminal=<id>&role=controller&ifUncontrolled=1` takes control only when no stream
+controls the terminal. The provider checks and takes in one step (`PTYProvider.attachIfUncontrolled`,
+no suspension between them), so two such attaches racing for a free terminal have exactly one
+winner. When another stream controls it (any stream, including another from the same device):
+
+- the attach is refused before anything changes: an `error` frame, then close **4002**
+  (`BelfryCloseCode.controlled`, reason `BelfryCloseReason.controlled` = `"controlled"`), with no
+  replay; the controller keeps control and gets no `role` frame;
+- `BelfryStream.frames` yields that `error` frame and finishes by throwing
+  `BelfryStreamEnd.controlled(reason:)` (`shouldReconnect` false). Fall back to
+  `stream(id, role: .observer)`.
+
+Client: `BelfryClient.stream(_:role:ifUncontrolled:)` (`ifUncontrolled` defaults to false; the
+query item name is `BelfryPaths.ifUncontrolled`). Everything else about a controller attach is
+unchanged: the `control` permission, a `creatorOnly` process's secret and a bound server's recent
+sign-in are checked first and refuse with 1008 as before. `ifUncontrolled` takes `1` or `0`; any
+other value, or `1` with `role=observer`, is refused with an `error` frame and 1008. Without the
+item, `role=controller` still always takes control. The local tier's `/v1/stream` takes the same
+item (`LocalTier.attach(_:role:ifUncontrolled:for:secret:)`).
+
+A provider that doesn't implement `attachIfUncontrolled` refuses it with `conflict` (1008, `this
+server can't attach only when uncontrolled`) rather than check and attach separately. A server
+from before 0078 ignores the item and takes control, so send it only to a Belfry at or past this
+change.
+
 Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
 clients receive `exited(code)` and the stream finishes.
 
@@ -357,6 +384,7 @@ logs.
 | 1008 | `.policy` | unpaired (`.deviceUnpaired`), account owner changed or removed (`.ownerChanged`, `.ownerRemoved`), too many data connections, not permitted, not signed in | final: don't reconnect until that changes |
 | 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), or a terminal stream's client fell behind | reconnect |
 | 4001 | `.permissionsChanged` | `setPermissions` took a permission away (streams and data connections), or granted one that changes the data capabilities offered (data connections only); the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions, and its `hello` lists what the device is offered now |
+| 4002 | `.controlled` | `/v1/stream` with `ifUncontrolled=1` while another stream controls the terminal (`.controlled`, `"controlled"`) | not attached; attach as an observer, or as a controller without the flag to take control |
 
 - `BelfryDataConnectionEnd.permissionsChanged(reason:)`, `shouldReconnect == true`. After the
   reconnect, `hello` lists the capabilities the device has now: a service it gained (for example
@@ -368,7 +396,8 @@ logs.
   `DataHub.capabilities(for:)` before and after to decide.
 - `BelfryStreamEnd` (thrown by `BelfryStream.frames`): `.permissionsChanged(reason:)` (4001,
   reopen), `.policy(reason:)` (1008, don't), `.tryAgainLater(reason:)` (1013, reopen),
-  `.closed(code:reason:)` (anything else); `shouldReconnect`. A normal close, or a dropped
+  `.controlled(reason:)` (4002, don't; attach as an observer), `.closed(code:reason:)` (anything
+  else); `shouldReconnect`. A normal close, or a dropped
   connection with no close code, throws URLSession's error as before.
 - URLSession has no `CloseCode` for 1013 or 4001: it reports 1005 (`noStatusReceived`) and puts
   the whole close payload, the two big-endian code bytes first (`0x0F 0xA1` for 4001), in
@@ -985,6 +1014,18 @@ revision of https://github.com/brennanMKE/Belfry.
   unchanged, and an error without one decodes as before. **Batty changes:** none required; read
   `reason` from `BelfryDataError.refused` / `.requestFailed` instead of matching messages (keep the
   text match only for older servers).
+- 2026-12-10: attach as controller only if uncontrolled (issue 0078), see "Attach as controller
+  only if nobody controls it": the `/v1/stream` query item `ifUncontrolled=1` (`BelfryPaths.ifUncontrolled`),
+  close code 4002 `BelfryCloseCode.controlled` and `BelfryCloseReason.controlled` (BelfryProtocol);
+  `BelfryClient.stream(_:role:ifUncontrolled:)` and `BelfryStreamEnd.controlled(reason:)`
+  (BelfryClient); `PTYProvider.attachIfUncontrolled(_:for:)` (default: refuses with `conflict`),
+  `PTYProviderError.controlled` (409 over REST) and `LocalTier.attach`'s `ifUncontrolled`
+  parameter (BelfryServer). `TerminalRole` and existing attaches are unchanged. **Batty changes:**
+  an exhaustive `switch` on `BelfryStreamEnd` or `PTYProviderError` needs the new case. To restore
+  a remote Tab without taking control back, attach with `ifUncontrolled: true` and on
+  `.controlled` attach as an observer. A gateway `PTYProvider` that forwards to the local tier
+  should implement `attachIfUncontrolled` by attaching there with `ifUncontrolled=1` and mapping
+  close 4002 to `PTYProviderError.controlled`.
 
 ## Later: multiplexed connection
 

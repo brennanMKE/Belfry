@@ -439,12 +439,29 @@ public struct BelfryServer: Sendable {
         }
     }
 
-    /// Tells the client why in an `error` frame, then closes the stream (1008).
+    /// Tells the client why in an `error` frame, then closes the stream: 4002 with
+    /// `BelfryCloseReason.controlled` for `controlled`, else 1008 with the message.
     static func refuse(_ socket: WebSocket, _ error: PTYProviderError) async throws {
         let message = message(for: error)
-        logger.notice("\(LogText.refused(1008, "stream: " + message), privacy: .public)")
+        let (code, reason) = if case .controlled = error {
+            (BelfryCloseCode.controlled, BelfryCloseReason.controlled)
+        } else {
+            (BelfryCloseCode.policy, message)
+        }
+        logger.notice("\(LogText.refused(code, "stream: " + message), privacy: .public)")
         try await socket.send(binary: ByteBuffer(bytes: StreamFrame.error(message).encoded()))
-        try await socket.close(code: .policyViolation, reason: closeReason(message))
+        try await socket.close(code: WebSocketCloseCode(rawValue: UInt16(code)), reason: closeReason(reason))
+    }
+
+    /// Whether a `/v1/stream` query asks to take control only when nobody holds it
+    /// (`ifUncontrolled=1`, with `role=controller`).
+    static func ifUncontrolled(_ query: [String: String], role: TerminalRole) throws(PTYProviderError) -> Bool {
+        switch query[BelfryPaths.ifUncontrolled] {
+        case nil, "0": return false
+        case "1" where role == .controller: return true
+        case "1": throw .invalidRequest("ifUncontrolled needs role=controller")
+        default: throw .invalidRequest("ifUncontrolled must be 1 or 0")
+        }
     }
 
     /// Refuses another observer on a terminal that already has `max`. An unknown id passes, for
@@ -465,7 +482,8 @@ public struct BelfryServer: Sendable {
     /// frames in until either side ends. Shared with the browser UI. With `liveStreams`, the
     /// stream is registered under the client's key so unpairing can drop it. A controller attach
     /// to a `creatorOnly` process is checked with `ProcessAccess.checkControl` and `secret`. An
-    /// observer past `maxObservers` is refused.
+    /// observer past `maxObservers` is refused. With `ifUncontrolled=1`, a terminal another
+    /// client controls is refused with 4002 (`BelfryCloseCode.controlled`) and nothing changes.
     public static func serveStream(socket: WebSocket, query: String, provider: any PTYProvider,
                                    client: ClientIdentity, liveStreams: LiveStreams? = nil,
                                    secret: String? = nil, maxObservers: Int = TerminalLimits().maxObservers) async throws {
@@ -484,9 +502,20 @@ public struct BelfryServer: Sendable {
             try await refuse(socket, error)
             return
         }
+        let conditional: Bool
+        do throws(PTYProviderError) {
+            conditional = try ifUncontrolled(query, role: role)
+        } catch {
+            try await refuse(socket, error)
+            return
+        }
         let attachment: any TerminalAttachment
         do {
-            attachment = try await provider.attach(id, role: role, for: client)
+            attachment = conditional ? try await provider.attachIfUncontrolled(id, for: client)
+                : try await provider.attach(id, role: role, for: client)
+        } catch let error as PTYProviderError where error.isControlled {
+            try await refuse(socket, error)
+            return
         } catch {
             try await socket.close(code: .policyViolation, reason: closeReason("\(error)"))
             return
@@ -592,7 +621,7 @@ public struct BelfryServer: Sendable {
         case .notFound: 404
         // Never 403: over a client-certificate connection, Apple's URL loading reports any 403
         // as NSURLErrorClientCertificateRequired (-1206) and drops the body.
-        case .notPermitted, .conflict: 409
+        case .notPermitted, .conflict, .controlled: 409
         case .spawnFailed: 500
         case .invalidRequest: 400
         }
@@ -613,7 +642,7 @@ public struct BelfryServer: Sendable {
         switch error {
         case .notFound(let id): "no terminal \(id)"
         case .notPermitted(let why): "not permitted: \(why)"
-        case .conflict(let why), .spawnFailed(let why), .invalidRequest(let why): why
+        case .conflict(let why), .spawnFailed(let why), .invalidRequest(let why), .controlled(let why): why
         }
     }
 

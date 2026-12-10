@@ -139,10 +139,16 @@ public final class BelfryClient: Sendable {
     /// token provider, a controller stream asks it for `.recentSignIn(maxAge: nil)` up front (a
     /// refused WebSocket handshake isn't retried); a refusal ends `frames` with
     /// `BelfryClientError.unauthorized`.
-    public func stream(_ id: String, role: TerminalRole) -> BelfryStream {
+    ///
+    /// With `ifUncontrolled` (a controller only), the server attaches only if no client controls
+    /// the terminal, checking and taking control in one step; otherwise `frames` yields an
+    /// `error` frame and finishes with `BelfryStreamEnd.controlled`, and the controller is left
+    /// alone. A server from before issue 0078 ignores the flag and takes control.
+    public func stream(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false) -> BelfryStream {
         var components = URLComponents(url: url(BelfryPaths.stream), resolvingAgainstBaseURL: false)!
         components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
         components.queryItems = [URLQueryItem(name: "terminal", value: id), URLQueryItem(name: "role", value: role.rawValue)]
+        if ifUncontrolled { components.queryItems?.append(URLQueryItem(name: BelfryPaths.ifUncontrolled, value: "1")) }
         let url = components.url!
         let session = self.session, token = self.token
         return BelfryStream {
@@ -272,6 +278,10 @@ public enum BelfryStreamEnd: Error, Sendable, Equatable {
     case policy(reason: String)
     /// The server is restarting, or this client fell behind (1013). Open it again.
     case tryAgainLater(reason: String)
+    /// Opened with `ifUncontrolled` while another client controls the terminal (4002,
+    /// `BelfryCloseCode.controlled`): not attached, and the controller kept control. Open it
+    /// as an observer, or as a controller without `ifUncontrolled` to take control.
+    case controlled(reason: String)
     /// Any other close code.
     case closed(code: Int, reason: String)
 
@@ -279,7 +289,7 @@ public enum BelfryStreamEnd: Error, Sendable, Equatable {
     public var shouldReconnect: Bool {
         switch self {
         case .permissionsChanged, .tryAgainLater: true
-        case .policy, .closed: false
+        case .policy, .controlled, .closed: false
         }
     }
 
@@ -293,6 +303,7 @@ public enum BelfryStreamEnd: Error, Sendable, Equatable {
         case BelfryCloseCode.permissionsChanged: self = .permissionsChanged(reason: text)
         case BelfryCloseCode.policy: self = .policy(reason: text)
         case BelfryCloseCode.tryAgainLater: self = .tryAgainLater(reason: text)
+        case BelfryCloseCode.controlled: self = .controlled(reason: text)
         default: self = .closed(code: code, reason: text)
         }
     }

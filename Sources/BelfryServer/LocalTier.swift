@@ -140,14 +140,17 @@ public struct LocalTier: Sendable {
     }
 
     /// Attaches after the `creatorOnly` check for a controller. The caller sends
-    /// `openingFrames(for:)` before the attachment's live frames.
-    public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity, secret: String?) async throws
-        -> any TerminalAttachment {
+    /// `openingFrames(for:)` before the attachment's live frames. With `ifUncontrolled` (a
+    /// controller only), throws `PTYProviderError.controlled` when another client controls it.
+    public func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false, for client: ClientIdentity,
+                       secret: String?) async throws -> any TerminalAttachment {
+        if ifUncontrolled, role != .controller { throw PTYProviderError.invalidRequest("ifUncontrolled needs role=controller") }
         if role == .controller {
             try await access.checkControl(id, by: client, secret: secret)
         } else {
             try await BelfryServer.checkObservers(id, provider: provider, max: limiter.limits.maxObservers)
         }
+        if ifUncontrolled { return try await provider.attachIfUncontrolled(id, for: client) }
         return try await provider.attach(id, role: role, for: client)
     }
 

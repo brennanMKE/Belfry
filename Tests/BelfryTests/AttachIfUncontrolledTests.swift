@@ -1,0 +1,181 @@
+// AttachIfUncontrolledTests.swift
+
+@testable import BelfryClient
+import BelfryIdentity
+import BelfryProtocol
+@testable import BelfryServer
+import BelfryShell
+import Foundation
+import Testing
+
+/// Issue 0078: `ifUncontrolled=1` takes control only when nobody holds it, in one step.
+@Suite(.timeLimit(.minutes(1)))
+struct AttachIfUncontrolledTests {
+    let book = ClientIdentity(deviceName: "book")
+    let air = ClientIdentity(deviceName: "air")
+
+    @Test func theWireValuesArePinned() {
+        #expect(BelfryCloseCode.controlled == 4002)
+        #expect(BelfryCloseReason.controlled == "controlled")
+        #expect(BelfryPaths.ifUncontrolled == "ifUncontrolled")
+        #expect(BelfryStreamEnd(closeCode: 4002, closeReason: Data("controlled".utf8)) == .controlled(reason: "controlled"))
+        #expect(BelfryStreamEnd(closeCode: 1005, closeReason: Data([0x0F, 0xA2]) + Data("controlled".utf8))
+            == .controlled(reason: "controlled"))
+        #expect(BelfryStreamEnd.controlled(reason: "controlled").shouldReconnect == false)
+    }
+
+    @Test func theQueryFlagIsParsedStrictly() throws {
+        #expect(try BelfryServer.ifUncontrolled([:], role: .controller) == false)
+        #expect(try BelfryServer.ifUncontrolled(["ifUncontrolled": "0"], role: .controller) == false)
+        #expect(try BelfryServer.ifUncontrolled(["ifUncontrolled": "1"], role: .controller) == true)
+        #expect(throws: PTYProviderError.invalidRequest("ifUncontrolled needs role=controller")) {
+            try BelfryServer.ifUncontrolled(["ifUncontrolled": "1"], role: .observer)
+        }
+        #expect(throws: PTYProviderError.invalidRequest("ifUncontrolled must be 1 or 0")) {
+            try BelfryServer.ifUncontrolled(["ifUncontrolled": "true"], role: .controller)
+        }
+    }
+
+    @Test func aFreeTerminalIsTaken() async throws {
+        let provider = EchoProvider()
+        let created = try await provider.create(CreateTerminalRequest(), for: book)
+        let attachment = try await provider.attachIfUncontrolled(created.id, for: book)
+        #expect(await attachment.role == .controller)
+        #expect(try #require(await provider.info(created.id)).controller == "book")
+    }
+
+    @Test func aControlledTerminalIsRefusedAndTheControllerKeepsControl() async throws {
+        let provider = EchoProvider()
+        let created = try await provider.create(CreateTerminalRequest(), for: book)
+        let controller = try await provider.attach(created.id, role: .controller, for: book)
+        await #expect(throws: PTYProviderError.controlled("terminal \(created.id) is controlled by another client")) {
+            _ = try await provider.attachIfUncontrolled(created.id, for: air)
+        }
+        #expect(await controller.role == .controller)
+        let info = try #require(await provider.info(created.id))
+        #expect(info.controller == "book" && info.observerCount == 0)
+        // The controller's next frame is its own echo, not a role change.
+        var frames = controller.frames.makeAsyncIterator()
+        await controller.receive(.input(Data("x".utf8)))
+        #expect(await frames.next() == .output(Data("x".utf8)))
+        // Once it detaches, the terminal is free again.
+        await controller.detach()
+        #expect(try await provider.attachIfUncontrolled(created.id, for: air).role == .controller)
+    }
+
+    @Test func concurrentConditionalAttachesHaveExactlyOneWinner() async throws {
+        let provider = EchoProvider()
+        let created = try await provider.create(CreateTerminalRequest(), for: book)
+        let clients = (0..<16).map { ClientIdentity(deviceName: "client \($0)") }
+        let results = await withTaskGroup(of: Bool.self) { group in
+            for client in clients {
+                group.addTask {
+                    do {
+                        _ = try await provider.attachIfUncontrolled(created.id, for: client)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+            }
+            return await group.reduce(into: [Bool]()) { $0.append($1) }
+        }
+        #expect(results.filter { $0 }.count == 1)
+        #expect(try #require(await provider.info(created.id)).observerCount == 0)
+    }
+
+    @Test func aProviderWithoutItRefusesRatherThanRacing() async throws {
+        let base = EchoProvider()
+        let provider = ForgetfulProvider(base: base)
+        let created = try await base.create(CreateTerminalRequest(), for: book)
+        await #expect(throws: PTYProviderError.conflict("this server can't attach only when uncontrolled")) {
+            _ = try await provider.attachIfUncontrolled(created.id, for: book)
+        }
+        #expect(try #require(await base.info(created.id)).controller == nil)
+    }
+
+    @Test func theShellProviderChecksAndTakesInOneStep() async throws {
+        let provider = ShellProviderTests().makeProvider()
+        let info = try await provider.create(CreateTerminalRequest(command: "cat"), for: book)
+        let controller = try await provider.attachIfUncontrolled(info.id, for: book)
+        #expect(await controller.role == .controller)
+        await #expect(throws: PTYProviderError.controlled("terminal \(info.id) is controlled by another client")) {
+            _ = try await provider.attachIfUncontrolled(info.id, for: air)
+        }
+        #expect(await controller.role == .controller)
+        #expect(await provider.terminals().first { $0.id == info.id }?.controller == "book")
+        try await provider.terminate(info.id, by: book)
+    }
+
+    @Test func theLocalTierPassesTheFlagThrough() async throws {
+        let provider = EchoProvider()
+        let tier = LocalTier(provider: provider)
+        let created = try await provider.create(CreateTerminalRequest(), for: .local("batty"))
+        let first = try await tier.attach(created.id, role: .controller, ifUncontrolled: true, for: .local("batty"), secret: nil)
+        #expect(await first.role == .controller)
+        await #expect(throws: PTYProviderError.controlled("terminal \(created.id) is controlled by another client")) {
+            _ = try await tier.attach(created.id, role: .controller, ifUncontrolled: true, for: .local("kolo"), secret: nil)
+        }
+        await #expect(throws: PTYProviderError.invalidRequest("ifUncontrolled needs role=controller")) {
+            _ = try await tier.attach(created.id, role: .observer, ifUncontrolled: true, for: .local("kolo"), secret: nil)
+        }
+        #expect(await first.role == .controller)
+    }
+
+    /// Two clients of one device, since a device controls only what it created.
+    @Test func overTheWire() async throws {
+        let bookIdentity = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [bookIdentity]) { server in
+            let bookClient = server.client(bookIdentity)
+            let otherClient = server.client(bookIdentity)
+            let created = try await bookClient.create(CreateTerminalRequest())
+
+            // Free: attaches as controller, as role=controller would.
+            let mine = bookClient.stream(created.id, role: .controller, ifUncontrolled: true)
+            let mineFrames = FrameReader(mine)
+            #expect(try await mineFrames.next() == .replayEnd)
+            _ = try await mineFrames.next()
+
+            // Controlled: an error frame, then 4002; the controller is untouched.
+            let refused = FrameReader(otherClient.stream(created.id, role: .controller, ifUncontrolled: true))
+            #expect(try await refused.next() == .error("terminal \(created.id) is controlled by another client"))
+            await #expect(throws: BelfryStreamEnd.controlled(reason: BelfryCloseReason.controlled)) { _ = try await refused.next() }
+            try await mine.send(.input(Data("still mine".utf8)))
+            #expect(try await mineFrames.next() == .output(Data("still mine".utf8)))
+            #expect(try await bookClient.terminals().first?.controller == "client")
+
+            // The fallback: an observer attach works.
+            let watching = FrameReader(otherClient.stream(created.id, role: .observer))
+            #expect(try await watching.next() == .replay(Data("still mine".utf8)))
+
+            // The flag on an observer is refused by policy.
+            let wrong = FrameReader(otherClient.stream(created.id, role: .observer, ifUncontrolled: true))
+            #expect(try await wrong.next() == .error("ifUncontrolled needs role=controller"))
+            await #expect(throws: BelfryStreamEnd.policy(reason: "ifUncontrolled needs role=controller")) { _ = try await wrong.next() }
+
+            // role=controller without the flag still takes control.
+            let taker = FrameReader(otherClient.stream(created.id, role: .controller))
+            #expect(try await taker.next() == .replay(Data("still mine".utf8)))
+            #expect(try await mineFrames.next() == .role(.observer))
+        }
+    }
+
+    @Test func concurrentConditionalStreamsHaveExactlyOneWinner() async throws {
+        let bookIdentity = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [bookIdentity]) { server in
+            let clients = [server.client(bookIdentity), server.client(bookIdentity)]
+            let created = try await clients[0].create(CreateTerminalRequest())
+            let streams = clients.map { $0.stream(created.id, role: .controller, ifUncontrolled: true) }
+            let first = try await withThrowingTaskGroup(of: StreamFrame.self) { group in
+                for stream in streams {
+                    group.addTask { try await FrameReader(stream).next() }
+                }
+                return try await group.reduce(into: [StreamFrame]()) { $0.append($1) }
+            }
+            #expect(first.filter { $0 == .replayEnd }.count == 1)
+            #expect(first.filter { $0 == .error("terminal \(created.id) is controlled by another client") }.count == 1)
+            for stream in streams { stream.close() }
+            withExtendedLifetime(clients) {}
+        }
+    }
+}

@@ -325,9 +325,21 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
+        try attach(id, role: role, ifUncontrolled: false, for: client)
+    }
+
+    public func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment {
+        try attach(id, role: .controller, ifUncontrolled: true, for: client)
+    }
+
+    private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, for client: ClientIdentity) throws
+        -> any TerminalAttachment {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
         try checkHandingOff()
+        if ifUncontrolled, session.controller != nil {
+            throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
+        }
         let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback, grid: session.grid,
                                          statusReport: session.info.statusReportIfSet, limits: configuration.outputLimits)
         if role == .controller {

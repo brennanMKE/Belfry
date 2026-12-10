@@ -19,8 +19,12 @@ public enum BelfryPaths {
     public static let info = "/v1/info"
     /// GET takes repeated `label=key=value` filters, ANDed.
     public static let terminals = "/v1/terminals"
-    /// WebSocket; query `terminal=<id>&role=controller|observer`.
+    /// WebSocket; query `terminal=<id>&role=controller|observer`, and `ifUncontrolled=1` with
+    /// `role=controller` to take control only when nobody holds it (else close 4002,
+    /// `BelfryCloseCode.controlled`).
     public static let stream = "/v1/stream"
+    /// The `/v1/stream` query item that makes a controller attach conditional.
+    public static let ifUncontrolled = "ifUncontrolled"
     /// GET: the calling device as the server sees it, with its permissions (`DeviceInfo`).
     public static let device = "/v1/device"
 

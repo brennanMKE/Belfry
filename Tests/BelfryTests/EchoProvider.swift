@@ -134,8 +134,20 @@ actor EchoProvider: LocalPTYProvider {
     }
 
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
+        try attach(id, role: role, ifUncontrolled: false, for: client)
+    }
+
+    func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment {
+        try attach(id, role: .controller, ifUncontrolled: true, for: client)
+    }
+
+    private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, for client: ClientIdentity) throws
+        -> any TerminalAttachment {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
         guard terminal.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        if ifUncontrolled, terminal.controller != nil {
+            throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
+        }
         let grid = TerminalGrid(columns: UInt16(terminal.info.columns), rows: UInt16(terminal.info.rows),
                                 pixelWidth: UInt16(terminal.info.pixelWidth), pixelHeight: UInt16(terminal.info.pixelHeight))
         let attachment = EchoAttachment(provider: self, terminal: id, role: role, replay: terminal.scrollback, grid: grid,
