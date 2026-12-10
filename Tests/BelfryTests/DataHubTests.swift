@@ -603,6 +603,49 @@ enum DataTestError: Error {
         await again.disconnect()
     }
 
+    @Test func statusListsEachDevicesSubscriptionsButNeverTheirParams() async throws {
+        let fixture = DataFixture()
+        #expect(await fixture.hub.connectionStatus().isEmpty)
+        let (book, _) = try await fixture.connected()
+        let (watcher, _) = try await fixture.connected(DataFixture.watcher)
+        try book.open(2, source: "/Users/someone/private")
+        try book.open(1, source: "b")
+        try book.send(.pause(channel: 2))
+        // Frames are handled in order: once the echo is answered, the pause has been applied.
+        try book.send(.request(channel: 1, requestID: 1, DataRequest(name: "echo", params: .int(1))))
+        #expect(try await book.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        #expect(try await book.control(1) == .response(channel: 1, requestID: 1, .ok(.int(1))))
+        #expect(try await book.control(2) == .opened(channel: 2, DataOpened(service: "fake", version: 1)))
+        try watcher.open(3, service: "aggregate")
+        #expect(try await watcher.control(3) == .opened(channel: 3, DataOpened(service: "aggregate", version: 1)))
+
+        let status = await fixture.hub.connectionStatus()
+        #expect(status.count == 2)
+        let bookConnections = try #require(status[DataFixture.book])
+        #expect(bookConnections.count == 1)
+        #expect(bookConnections.first?.subscriptions == [
+            .init(channel: 1, service: "fake", version: 1, topic: "state", paused: false),
+            .init(channel: 2, service: "fake", version: 1, topic: "state", paused: true),
+        ])
+        #expect(status[DataFixture.watcher]?.first?.subscriptions == [
+            .init(channel: 3, service: "aggregate", version: 1, topic: "state", paused: false),
+        ])
+        let json = String(decoding: try BelfryJSON.encoder().encode(bookConnections), as: UTF8.self)
+        #expect(!json.contains("private") && !json.contains("source") && !json.contains("interval"))
+
+        try book.send(.resume(channel: 2))
+        try book.send(.close(channel: 1))
+        try book.send(.request(channel: 2, requestID: 2, DataRequest(name: "echo", params: .int(2))))
+        #expect(try await book.control(2) == .response(channel: 2, requestID: 2, .ok(.int(2))))
+        #expect(await fixture.hub.connectionStatus()[DataFixture.book]?.first?.subscriptions == [
+            .init(channel: 2, service: "fake", version: 1, topic: "state", paused: false),
+        ])
+
+        await book.disconnect()
+        await watcher.disconnect()
+        #expect(await fixture.hub.connectionStatus().isEmpty)
+    }
+
     @Test func connectNeedsTheOwnersTokenOnABoundServer() {
         #expect(AccountGate.need(method: .get, path: DataConnectionProtocol.path, query: "") == .signedIn)
     }

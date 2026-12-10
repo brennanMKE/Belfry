@@ -40,6 +40,7 @@ public struct StatusRows: Sendable, Equatable {
                 Row("Paired devices", report.devices.map { Self.count($0.count, "device") } ?? "device API off"),
                 Row("Terminals", Self.terminals(report.terminals)),
             ]
+            rows += Self.data(report)
             if let pairing = report.pairing, pairing.open || pairing.waiting > 0 {
                 rows.append(Row("Pairing", Self.pairing(pairing, now: now)))
             }
@@ -71,6 +72,24 @@ public struct StatusRows: Sendable, Equatable {
         }
         if terminals.ended > 0 { text += ", \(terminals.ended) ended" }
         return text
+    }
+
+    /// A summary row of counts, then one row per device with open data connections listing each
+    /// subscription's service, topic and state (never its parameters).
+    static func data(_ report: BelfryStatusReport) -> [Row] {
+        guard let counts = report.dataCounts else { return [] }
+        let subscriptions = counts.live + counts.paused
+        var summary = count(counts.connections, "connection")
+        if subscriptions > 0 {
+            summary += " · " + count(subscriptions, "subscription") + " (\(counts.live) live, \(counts.paused) paused)"
+        }
+        var rows = [Row("Data", summary)]
+        for device in report.devices ?? [] {
+            guard let connections = device.dataConnections, !connections.isEmpty else { continue }
+            let lines = connections.flatMap(\.subscriptions).map { "\($0.capability) \($0.topic) · \($0.paused ? "paused" : "live")" }
+            rows.append(Row(device.name, lines.isEmpty ? "connected, no subscriptions" : lines.joined(separator: "\n")))
+        }
+        return rows
     }
 
     static func pairing(_ pairing: BelfryStatusReport.Pairing, now: Date) -> String {

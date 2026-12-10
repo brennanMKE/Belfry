@@ -23,7 +23,7 @@ struct StatusView: View {
             }
             if !status.rows.isEmpty {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                    ForEach(status.rows, id: \.label) { row in
+                    ForEach(Array(status.rows.enumerated()), id: \.offset) { _, row in
                         GridRow {
                             Text(row.label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
                             Text(row.value).textSelection(.enabled)

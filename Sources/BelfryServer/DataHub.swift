@@ -65,6 +65,15 @@ public actor DataHub {
     /// Open data connections.
     public var connectionCount: Int { sessions.count }
 
+    /// Each device's open data connections, oldest first, for the status report.
+    public func connectionStatus() async -> [KeyPin: [BelfryStatusReport.DataConnection]] {
+        var status: [KeyPin: [BelfryStatusReport.DataConnection]] = [:]
+        for session in Array(sessions.values) {
+            status[session.pin, default: []].append(await session.status())
+        }
+        return status.mapValues { $0.sorted { $0.connectedAt < $1.connectedAt } }
+    }
+
     /// Serves one data connection until either side closes it. The caller is the paired device
     /// with `pin`; anyone else is closed with 1008. Past `connectionsPerDevice`, 1008 too; during a
     /// hand-off, 1013. With `liveStreams`, unpairing the device or taking a permission away closes

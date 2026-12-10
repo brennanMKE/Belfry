@@ -127,13 +127,30 @@ enum Format {
             row("paired", devices.isEmpty ? "no devices" : "\(devices.count) device\(devices.count == 1 ? "" : "s")")
             for device in devices {
                 lines.append("    \(oneLine(device.name))  \(device.pinPrefix)…  \(device.permissions.joined(separator: ","))")
+                for connection in device.dataConnections ?? [] {
+                    lines.append("      data since \(connection.connectedAt.formatted(date: .omitted, time: .standard)): "
+                                 + subscriptions(connection.subscriptions.count, paused: connection.subscriptions.count(where: \.paused)))
+                    for subscription in connection.subscriptions {
+                        lines.append("        \(subscription.channel)  \(oneLine(subscription.capability)) \(oneLine(subscription.topic))  "
+                                     + (subscription.paused ? "paused" : "live"))
+                    }
+                }
             }
+        }
+        if let data = report.dataCounts {
+            row("data", "\(data.connections) connection\(data.connections == 1 ? "" : "s"), "
+                + subscriptions(data.live + data.paused, paused: data.paused))
         }
         let account = report.account
         row("account", account.enabled
             ? "bound to \(account.issuer ?? "?"), " + (account.ownerBound ? "owner signed in" : "no owner yet")
             : "binding off")
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// `3 subscriptions (2 live, 1 paused)`.
+    static func subscriptions(_ count: Int, paused: Int) -> String {
+        "\(count) subscription\(count == 1 ? "" : "s")" + (count == 0 ? "" : " (\(count - paused) live, \(paused) paused)")
     }
 
     static func seconds(_ duration: Duration) -> String {

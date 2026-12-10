@@ -1,6 +1,6 @@
 // DiagnosticsTests.swift
 
-import BelfryCLIKit
+@testable import BelfryCLIKit
 import BelfryClient
 @testable import BelfryHost
 import BelfryIdentity
@@ -87,7 +87,12 @@ import Testing
                            limits: .init(server: ServerUsage(active: 2, limit: 128), activePerCreator: 32, agentPerCreator: 16,
                                          createsPerMinute: 6, serverCreatesPerMinute: 30, observersPerTerminal: 8),
                            devices: [.init(name: "Batty on book", pinPrefix: "fedcba9876543210", permissions: ["observe", "control"],
-                                           pairedAt: Date(timeIntervalSince1970: 0))],
+                                           pairedAt: Date(timeIntervalSince1970: 0), dataConnections: [
+                                               .init(connectedAt: Date(timeIntervalSince1970: 60), subscriptions: [
+                                                   .init(channel: 1, service: "host", version: 1, topic: "host", paused: false),
+                                                   .init(channel: 4, service: "git", version: 1, topic: "status", paused: true),
+                                               ]),
+                                           ])],
                            pairing: .init(open: false), account: .init(enabled: false),
                            platform: ServerPlatform(os: .macOS, osVersion: "26.1.0", architecture: "arm64", hostName: "mini"))
     }
@@ -117,6 +122,9 @@ import Testing
         #expect(text.stdout.contains("  key pin    0123456789abcdef… (Secure Enclave key)"))
         #expect(text.stdout.contains("  terminals  2 running (1 agent, 1 interactive), 1 ended"))
         #expect(text.stdout.contains("    Batty on book  fedcba9876543210…  observe,control"))
+        #expect(text.stdout.contains("      data since "))
+        #expect(text.stdout.contains(": 2 subscriptions (1 live, 1 paused)\n        1  host/1 host  live\n        4  git/1 status  paused\n"))
+        #expect(text.stdout.contains("  data       1 connection, 2 subscriptions (1 live, 1 paused)\n"))
         #expect(text.stdout.contains("  account    binding off"))
         #expect(await fixture.run(["diagnostics"]).stdout == text.stdout)
         let json = await fixture.run(["diagnostics", "--json"])
@@ -127,6 +135,29 @@ import Testing
         let own = await fixture.run(["status"], env: ["BELFRY_TERMINAL_ID": created.id])
         #expect(own.exitCode == .ok && own.stdout.isEmpty)
         try await server.stop()
+    }
+
+    @Test func dataConnectionsAreOptionalOnTheWire() throws {
+        var older = Self.report()
+        older.devices?[0].dataConnections = nil
+        let json = try BelfryJSON.encoder().encode(older)
+        #expect(!String(decoding: json, as: UTF8.self).contains("dataConnections"))
+        let decoded = try BelfryJSON.decoder().decode(BelfryStatusReport.self, from: json)
+        #expect(decoded == older && decoded.dataCounts == nil)
+        #expect(Format.report(decoded).contains("  data ") == false)
+
+        // A newer server's extra fields are ignored.
+        var object = try #require(try JSONSerialization.jsonObject(with: BelfryJSON.encoder().encode(Self.report())) as? [String: Any])
+        var devices = try #require(object["devices"] as? [[String: Any]])
+        var connections = try #require(devices[0]["dataConnections"] as? [[String: Any]])
+        var subscriptions = try #require(connections[0]["subscriptions"] as? [[String: Any]])
+        subscriptions[0]["dialect"] = "macos"
+        connections[0]["subscriptions"] = subscriptions
+        connections[0]["bytesSent"] = 12
+        devices[0]["dataConnections"] = connections
+        object["devices"] = devices
+        let newer = try BelfryJSON.decoder().decode(BelfryStatusReport.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(newer == Self.report())
     }
 
     @Test func aHostReportsWhatItServesAndNoSecrets() async throws {
@@ -150,6 +181,8 @@ import Testing
             #expect(report.limits.server == ServerUsage(active: 1, limit: 128))
             #expect(report.devices?.map(\.name) == ["book"])
             #expect(report.devices?.first?.pinPrefix == String(book.pin.hex.prefix(16)))
+            #expect(report.devices?.first?.dataConnections == [])
+            #expect(report.dataCounts.map { [$0.connections, $0.live, $0.paused] } == [0, 0, 0])
             #expect(report.pairing == .init(open: false))
             #expect(report.account == .init(enabled: false))
 

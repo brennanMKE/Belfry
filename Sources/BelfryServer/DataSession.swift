@@ -22,7 +22,8 @@ actor DataSession {
 
     private let hub: DataHub
     private let transport: any DataTransport
-    private let pin: KeyPin
+    let pin: KeyPin
+    private let connectedAt = Date()
     private let devices: any PairedDeviceStore
     private var limits: DataLimits { hub.limits }
     private var channels: [UInt32: Channel] = [:]
@@ -282,6 +283,14 @@ actor DataSession {
         let outcome = if case .error(let error) = response { "error \(error.code)" } else { "ok" }
         logger.notice("data: request \(name, privacy: .public) channel \(channel, privacy: .public) \(self.pinText, privacy: .public): \(outcome, privacy: .public) in \(Int(milliseconds), privacy: .public) ms")
         enqueue(frame)
+    }
+
+    /// What the status report shows: each channel's service, topic and state, never its params.
+    func status() -> BelfryStatusReport.DataConnection {
+        BelfryStatusReport.DataConnection(connectedAt: connectedAt, subscriptions: channels.sorted { $0.key < $1.key }.map { channel, state in
+            BelfryStatusReport.DataSubscription(channel: channel, service: state.open.service, version: state.open.version,
+                                                topic: state.open.topic, paused: state.paused)
+        })
     }
 
     private func logClosed(_ channel: UInt32, _ state: Channel, why: String) {

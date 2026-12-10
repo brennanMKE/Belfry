@@ -82,14 +82,64 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
         public var permissions: [String]
         public var pairedAt: Date
         public var lastConnectedAt: Date?
+        /// The device's open data connections (`/v1/connect`), oldest first; nil from older servers.
+        public var dataConnections: [DataConnection]?
 
-        public init(name: String, pinPrefix: String, permissions: [String], pairedAt: Date, lastConnectedAt: Date? = nil) {
+        public init(name: String, pinPrefix: String, permissions: [String], pairedAt: Date, lastConnectedAt: Date? = nil,
+                    dataConnections: [DataConnection]? = nil) {
             self.name = name
             self.pinPrefix = pinPrefix
             self.permissions = permissions
             self.pairedAt = pairedAt
             self.lastConnectedAt = lastConnectedAt
+            self.dataConnections = dataConnections
         }
+    }
+
+    /// One data connection and its subscriptions: services, topics and states only, never a
+    /// subscription's parameters (paths, predicates).
+    public struct DataConnection: Codable, Sendable, Equatable {
+        public var connectedAt: Date
+        /// By channel.
+        public var subscriptions: [DataSubscription]
+
+        public init(connectedAt: Date, subscriptions: [DataSubscription]) {
+            self.connectedAt = connectedAt
+            self.subscriptions = subscriptions
+        }
+    }
+
+    public struct DataSubscription: Codable, Sendable, Equatable {
+        public var channel: UInt32
+        /// A `DataServiceName`.
+        public var service: String
+        public var version: Int
+        /// The topic's name (`status`, `list`); its parameters are never reported.
+        public var topic: String
+        /// Paused while the client isn't showing it; live otherwise.
+        public var paused: Bool
+
+        public init(channel: UInt32, service: String, version: Int, topic: String, paused: Bool) {
+            self.channel = channel
+            self.service = service
+            self.version = version
+            self.topic = topic
+            self.paused = paused
+        }
+
+        /// `git/1`.
+        public var capability: String { "\(service)/\(version)" }
+    }
+
+    /// Data connections and subscriptions over every device; nil when no device reports them
+    /// (an older server, or the device API off).
+    public var dataCounts: (connections: Int, live: Int, paused: Int)? {
+        let reported = (devices ?? []).compactMap(\.dataConnections)
+        guard !reported.isEmpty else { return nil }
+        let connections = reported.flatMap { $0 }
+        let subscriptions = connections.flatMap(\.subscriptions)
+        let paused = subscriptions.count(where: \.paused)
+        return (connections.count, subscriptions.count - paused, paused)
     }
 
     public struct Pairing: Codable, Sendable, Equatable {

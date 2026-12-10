@@ -145,6 +145,31 @@ final class FakeServer: ServerStopper, ServerProbe, @unchecked Sendable {
         #expect(values["Pairing"] == "open, 2:05 left · 1 request waiting")
     }
 
+    @Test func listsDataSubscriptionsPerDeviceWithoutParams() {
+        var report = HostStatusTests.report()
+        let at = Date(timeIntervalSince1970: 0)
+        report.devices = [
+            .init(name: "MacBook", pinPrefix: "ab", permissions: [], pairedAt: at, dataConnections: [
+                .init(connectedAt: at, subscriptions: [.init(channel: 1, service: "host", version: 1, topic: "host", paused: false)]),
+                .init(connectedAt: at, subscriptions: [.init(channel: 2, service: "git", version: 1, topic: "status", paused: true)]),
+            ]),
+            .init(name: "iPad", pinPrefix: "cd", permissions: [], pairedAt: at, dataConnections: []),
+            .init(name: "Name", pinPrefix: "ef", permissions: [], pairedAt: at, dataConnections: [.init(connectedAt: at, subscriptions: [])]),
+        ]
+        let rows = StatusRows(status: .running(report), origin: nil, variant: .prod).rows
+        let data = Array(rows.drop { $0.label != "Data" })
+        #expect(data == [
+            .init("Data", "3 connections · 2 subscriptions (1 live, 1 paused)"),
+            .init("MacBook", "host/1 host · live\ngit/1 status · paused"),
+            .init("Name", "connected, no subscriptions"),
+        ])
+
+        report.devices = [.init(name: "MacBook", pinPrefix: "ab", permissions: [], pairedAt: at, dataConnections: [])]
+        #expect(StatusRows(status: .running(report), origin: nil, variant: .prod).rows.last == .init("Data", "0 connections"))
+        report.devices?[0].dataConnections = nil
+        #expect(!StatusRows(status: .running(report), origin: nil, variant: .prod).rows.contains { $0.label == "Data" })
+    }
+
     @Test func describesOtherStates() {
         #expect(StatusRows(status: .notRunning, origin: nil, variant: .prod).headline == "belfry-host isn't running")
         #expect(StatusRows(status: .failed("nope"), origin: nil, variant: .prod).rows == [.init("Error", "nope")])

@@ -472,9 +472,10 @@ final class StatusReporter: Sendable {
             pairing = .init(open: await coordinator.isOpen, expiresAt: await coordinator.windowExpiresAt,
                             waiting: await coordinator.requests.count)
         }
+        let data = await api?.dataHub.connectionStatus() ?? [:]
         let devices = api?.devices.all().sorted { $0.pairedAt < $1.pairedAt }.map {
             BelfryStatusReport.Device(name: $0.name, pinPrefix: String($0.pin.hex.prefix(prefix)), permissions: $0.permissions.names,
-                                      pairedAt: $0.pairedAt, lastConnectedAt: $0.lastConnectedAt)
+                                      pairedAt: $0.pairedAt, lastConnectedAt: $0.lastConnectedAt, dataConnections: data[$0.pin] ?? [])
         }
         let account = api?.account.map {
             BelfryStatusReport.Account(enabled: true, issuer: $0.configuration.issuer, ownerBound: $0.owner != nil)
