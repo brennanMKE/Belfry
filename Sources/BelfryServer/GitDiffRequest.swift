@@ -22,6 +22,9 @@ extension GitDataService {
               let path = FilesService.expandedPath(statusParams.path, home: home) else {
             throw DataError(code: .badParams)
         }
+        if Self.leftUntouched(path, statusParams, homes: homes) {
+            throw DataError(code: .needsPermissionOnServer, message: Self.untouchedMessage)
+        }
         let diff = try await scanner.diff(params, from: path)
         do {
             return try JSONValue(encoding: diff)

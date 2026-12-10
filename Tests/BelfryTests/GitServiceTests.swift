@@ -670,3 +670,90 @@ final class ManualWatchers: @unchecked Sendable {
         }
     }
 }
+
+/// `git/1` on protected locations: no git and no watcher unless the subscription sets `touch`.
+/// The home is a made-up `/Users/cam` and git only ever reaches a recording runner, so nothing
+/// here looks a protected folder up.
+@Suite(.timeLimit(.minutes(1))) struct GitProtectedPathTests {
+    let hubClock = ManualDataClock()
+    let scanClock = ManualDataClock()
+    let watchers = ManualWatchers()
+
+    func makeService(_ runner: ScriptedRunner) -> GitDataService {
+        GitDataService(runner: runner, home: "/Users/cam", clock: scanClock, watchers: watchers.factory,
+                       git: { "/g/usr/bin/git" }, now: { Date() })
+    }
+
+    func failure(_ body: () async throws -> Void) async -> DataErrorCode? {
+        do {
+            try await body()
+        } catch let BelfryDataError.requestFailed(error) {
+            return error.code
+        } catch {
+            return .other("\(error)")
+        }
+        return nil
+    }
+
+    @Test func aProtectedPathReportsNeedsPermissionWithoutSpawningGit() async throws {
+        let runner = ScriptedRunner { _ in .failure(.spawnFailed(EPERM)) }
+        let service = makeService(runner)
+        let hub = DataHub(services: [service], clock: hubClock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let untouched = GitStatusUpdate(state: .scanFailed, failure: GitScanFailure(code: .needsPermissionOnServer,
+                                                                                        message: GitDataService.untouchedMessage,
+                                                                                        accessUnknown: true))
+            for path in ["~/Desktop/repo", "/Users/cam/Desktop", "~/Documents/../Documents/x", "~/Desktop/../proj", "/Volumes/Disk/repo"] {
+                let subscription = try await connection.subscribe(service: DataServiceName.git, version: GitService.version,
+                                                                  topic: GitService.statusTopic, params: GitStatusParams(path: path),
+                                                                  as: GitStatusUpdate.self)
+                var updates = subscription.makeAsyncIterator()
+                #expect(try await updates.next()?.value == untouched)
+                #expect(await failure {
+                    _ = try await subscription.request(GitService.Request.diff, params: GitDiffParams(file: "a.txt"), as: GitDiff.self)
+                } == .needsPermissionOnServer)
+                await subscription.close()
+            }
+            #expect(runner.commands.isEmpty)
+            #expect(watchers.watched.isEmpty)
+            #expect(await service.repositoryCount == 0)
+
+            // Opting in runs git there, which is what may raise the prompt.
+            let touched = try await connection.subscribe(service: DataServiceName.git, version: GitService.version,
+                                                         topic: GitService.statusTopic,
+                                                         params: GitStatusParams(path: "~/Desktop/repo", touch: true), as: GitStatusUpdate.self)
+            var updates = touched.makeAsyncIterator()
+            var update = try #require(try await updates.next()).value
+            while update.state == .loading {
+                _ = await hubClock.sleepers()
+                hubClock.advance(by: .seconds(1))
+                update = try #require(try await updates.next()).value
+            }
+            #expect(update == .scanFailed(.needsPermissionOnServer, GitScanner.permissionMessage))
+            #expect(update.failure?.accessUnknown == nil)
+            let lookup = try #require(runner.commands.first)
+            #expect(lookup.arguments.suffix(2) == ["rev-parse", "--show-toplevel"] && lookup.workingDirectory == "/Users/cam/Desktop/repo")
+            let before = runner.commands.count
+            #expect(await failure {
+                _ = try await touched.request(GitService.Request.diff, params: GitDiffParams(file: "a.txt"), as: GitDiff.self)
+            } == .timedOut)
+            #expect(runner.commands.count == before + 1)
+            await touched.close()
+            await service.stop()
+            connection.close()
+        }
+    }
+
+    @Test func protectedParamsStayOptionalOnTheWire() throws {
+        let params = try BelfryJSON.decoder().decode(GitStatusParams.self, from: Data(#"{"path":"~/x"}"#.utf8))
+        #expect(params.touch == nil)
+        let failure = GitScanFailure(code: .needsPermissionOnServer, message: "m", accessUnknown: true)
+        let json = try #require(String(data: try BelfryJSON.encoder().encode(failure), encoding: .utf8))
+        #expect(json.contains(#""accessUnknown":true"#))
+        #expect(!(try #require(String(data: try BelfryJSON.encoder().encode(GitScanFailure(code: .failed)), encoding: .utf8))).contains("accessUnknown"))
+        let old = try BelfryJSON.decoder().decode(GitScanFailure.self, from: Data(#"{"code":"needsPermissionOnServer"}"#.utf8))
+        #expect(old.accessUnknown == nil && old.code == .needsPermissionOnServer)
+    }
+}

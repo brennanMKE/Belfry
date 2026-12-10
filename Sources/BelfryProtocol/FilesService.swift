@@ -18,6 +18,13 @@ import Foundation
 /// as that user. Nothing is ever opened for reading except a folder's entry names, and nothing is
 /// written. Paths are never logged.
 ///
+/// Protected locations (`FileStat.protected`) are judged from the path's text first: `~` expanded,
+/// `.` and `..` applied lexically, and every folder the lookup would pass through counted. For such
+/// a path `stat` answers without touching the file system (`FileStat.accessUnknown`) and `list`
+/// fails `needsPermissionOnServer`, unless the request sets `touch`: then the server looks, and
+/// macOS may show its privacy prompt on the server's screen. This check is only an early exit; a
+/// symlink into a protected location isn't seen until the path is looked up.
+///
 /// Every request runs off the serving path with a deadline of `deadlineSeconds`; one that misses
 /// it (macOS may be showing a privacy prompt on the server's screen) fails `timedOut`. At most
 /// `maxConcurrentReads` reads run at once, counting ones abandoned at their deadline; past that a
@@ -62,15 +69,33 @@ public enum FilesService {
         guard expanded.hasPrefix("/"), expanded.utf8.count <= maxPathBytes else { return nil }
         return expanded
     }
+
+    /// An absolute `path` with empty and `.` components dropped and `..` applied lexically; `..`
+    /// at the root stays at the root. Symlinks aren't followed.
+    public static func normalizedPath(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+            switch part {
+            case ".": continue
+            case "..": _ = parts.popLast()
+            default: parts.append(part)
+            }
+        }
+        return "/" + parts.joined(separator: "/")
+    }
 }
 
 /// The params of `stat`.
 public struct FileStatParams: Codable, Sendable, Equatable {
     /// Absolute, or starting with `~`.
     public var path: String
+    /// Look the path up even when it is in a protected location, which may show macOS's privacy
+    /// prompt on the server's screen. Default false: a protected path answers `accessUnknown`.
+    public var touch: Bool?
 
-    public init(path: String) {
+    public init(path: String, touch: Bool? = nil) {
         self.path = path
+        self.touch = touch
     }
 }
 
@@ -82,11 +107,16 @@ public struct FileListParams: Codable, Sendable, Equatable {
     public var directoriesOnly: Bool?
     /// Also names starting with `.`. Default false.
     public var includeHidden: Bool?
+    /// List the folder even when it is in a protected location, which may show macOS's privacy
+    /// prompt on the server's screen. Default false: a protected folder fails
+    /// `needsPermissionOnServer`.
+    public var touch: Bool?
 
-    public init(path: String, directoriesOnly: Bool? = nil, includeHidden: Bool? = nil) {
+    public init(path: String, directoriesOnly: Bool? = nil, includeHidden: Bool? = nil, touch: Bool? = nil) {
         self.path = path
         self.directoriesOnly = directoriesOnly
         self.includeHidden = includeHidden
+        self.touch = touch
     }
 }
 
@@ -139,9 +169,16 @@ public struct FileStat: Codable, Sendable, Equatable {
     /// The server's user may not look the path up (a folder above it can't be searched, or macOS
     /// refused); `exists` and `kind` are then unknown and reported as false and absent.
     public var denied: Bool?
+    /// The path is in a protected location and the server didn't look it up, so as not to cause a
+    /// privacy prompt (the request didn't set `touch`). `exists`, `kind`, `readable` and
+    /// `repositoryToplevel` are then unknown and reported as false and absent, `protected` is true,
+    /// and `resolved` is only lexical: `~` expanded and `.` and `..` applied, symlinks not followed.
+    /// Absent otherwise.
+    public var accessUnknown: Bool?
 
     public init(resolved: String, exists: Bool, kind: FileKind? = nil, readable: Bool, home: String,
-                homeRelative: String? = nil, repositoryToplevel: String? = nil, protected: Bool? = nil, denied: Bool? = nil) {
+                homeRelative: String? = nil, repositoryToplevel: String? = nil, protected: Bool? = nil, denied: Bool? = nil,
+                accessUnknown: Bool? = nil) {
         self.resolved = resolved
         self.exists = exists
         self.kind = kind
@@ -151,6 +188,7 @@ public struct FileStat: Codable, Sendable, Equatable {
         self.repositoryToplevel = repositoryToplevel
         self.protected = protected
         self.denied = denied
+        self.accessUnknown = accessUnknown
     }
 }
 

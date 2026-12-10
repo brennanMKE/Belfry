@@ -117,6 +117,34 @@ final class TemporaryHome {
         #expect(!ProtectedLocations.mayPrompt(home.real + "/Developer", homes: [home.real]))
     }
 
+    @Test func protectedPathsAreJudgedFromTheirTextBeforeAnyLookup() throws {
+        let homes = ["/Users/cam"]
+        func guarded(_ path: String) -> Bool { ProtectedLocations.mayPromptBeforeLookup(path, homes: homes) }
+        #expect(guarded("/Users/cam/Desktop"))
+        #expect(guarded("/Users/cam/Desktop/x"))
+        #expect(guarded("/Users/cam/Documents/../Documents/x"))
+        #expect(guarded("/Users/cam/./Downloads//a"))
+        #expect(guarded("/Users/cam/x/../../cam/Library/CloudStorage/Box"))
+        #expect(guarded("/Users/cam/Library/Mobile Documents"))
+        // The lookup searches ~/Desktop on its way, so this is guarded too.
+        #expect(guarded("/Users/cam/Desktop/../proj"))
+        #expect(guarded("/Volumes/Backup/x"))
+        #expect(!guarded("/Users/cam"))
+        #expect(!guarded("/Users/cam/Developer/../Desktopish"))
+        #expect(!guarded("/Users/cam/Library"))
+        #expect(!guarded("/Volumes"))
+        #expect(!guarded("/"))
+        #expect(ProtectedLocations.mayPromptBeforeLookup("/home/cam/Desktop", homes: ["/Users/cam", "/home/cam"]))
+        #expect(FilesService.normalizedPath("/a/./b//../../..") == "/" && FilesService.normalizedPath("/a/b/../c/.") == "/a/c")
+
+        let home = try TemporaryHome()
+        try home.folder("Documents/repo")
+        let reader = LocalFileReader(home: home.root + "/")
+        #expect(reader.homes == [home.real, home.root])
+        #expect(ProtectedLocations.mayPromptBeforeLookup(home.root + "/Documents/repo", homes: reader.homes))
+        #expect(ProtectedLocations.mayPromptBeforeLookup(home.real + "/Documents/repo", homes: reader.homes))
+    }
+
     @Test func permissionDeniedPathsAreReportedAndNotListed() throws {
         guard getuid() != 0 else { return }
         let home = try TemporaryHome()
@@ -203,6 +231,51 @@ final class TemporaryHome {
         """#.utf8))
         #expect(listing.entries[0].kind.rawValue == "socketish" && listing.entries[1].targetKind == .directory)
         #expect(DataErrorCode(rawValue: "timedOut") == .timedOut)
+
+        let untouched = FileStat(resolved: "/Users/cam/Desktop", exists: false, readable: false, home: "/Users/cam",
+                                 homeRelative: "~/Desktop", protected: true, accessUnknown: true)
+        let untouchedJSON = try BelfryJSON.encoder().encode(untouched)
+        #expect(try #require(String(data: untouchedJSON, encoding: .utf8)).contains(#""accessUnknown":true"#))
+        let old = try BelfryJSON.decoder().decode(OldFileStat.self, from: untouchedJSON)
+        #expect(!old.exists && !old.readable && old.kind == nil && old.protected == true)
+        let oldParams = try BelfryJSON.decoder().decode(FileStatParams.self, from: Data(#"{"path":"~/x"}"#.utf8))
+        #expect(oldParams.touch == nil)
+        #expect(!(try #require(String(data: try BelfryJSON.encoder().encode(FileListParams(path: "/x")), encoding: .utf8))).contains("touch"))
+        #expect(DataErrorCode(rawValue: "needsPermissionOnServer") == .needsPermissionOnServer)
+        #expect(DataErrorCode.needsPermissionOnServer.rawValue == "needsPermissionOnServer")
+    }
+}
+
+/// `FileStat` as a client built before `accessUnknown` decodes it.
+struct OldFileStat: Decodable {
+    var resolved: String
+    var exists: Bool
+    var kind: FileKind?
+    var readable: Bool
+    var home: String
+    var homeRelative: String?
+    var repositoryToplevel: String?
+    var protected: Bool?
+    var denied: Bool?
+}
+
+/// A `FileReader` that touches nothing and records every path it is asked about, so a test can
+/// fail when a protected path reaches it.
+final class RecordingFileReader: FileReader, Sendable {
+    let home = "/Users/cam"
+    private let calls = Mutex<[String]>([])
+
+    var paths: [String] { calls.withLock { $0 } }
+    var protectedPaths: [String] { paths.filter { ProtectedLocations.mayPromptBeforeLookup($0, homes: [home]) } }
+
+    func stat(_ path: String) -> FileStat {
+        calls.withLock { $0.append(path) }
+        return FileStat(resolved: path, exists: true, kind: .directory, readable: true, home: home, protected: false)
+    }
+
+    func list(_ path: String, directoriesOnly: Bool, includeHidden: Bool, limit: Int) throws(FileReadError) -> FileListing {
+        calls.withLock { $0.append(path) }
+        return FileListing(resolved: path, entries: [FileEntry(name: "a", kind: .file)], totalCount: 1)
     }
 }
 
@@ -299,6 +372,80 @@ final class BlockingFileReader: FileReader, Sendable {
                                                             params: .object(["path": .string("~")])))
             } == .badParams)
             #expect(await hub.producerCount == 0)
+            await paths.close()
+            connection.close()
+        }
+    }
+
+    @Test func protectedPathsAreAnsweredWithoutTouchingThemUnlessAsked() async throws {
+        let reader = RecordingFileReader()
+        let hub = DataHub(services: [FilesDataService(reader: reader, clock: clock)], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            func stat(_ path: String, touch: Bool? = nil) async throws -> FileStat {
+                try await paths.request(FilesService.Request.stat, params: FileStatParams(path: path, touch: touch), as: FileStat.self)
+            }
+            func untouched(_ resolved: String, _ homeRelative: String?) -> FileStat {
+                FileStat(resolved: resolved, exists: false, readable: false, home: "/Users/cam", homeRelative: homeRelative,
+                         protected: true, accessUnknown: true)
+            }
+
+            #expect(try await stat("~/Desktop") == untouched("/Users/cam/Desktop", "~/Desktop"))
+            #expect(try await stat("/Users/cam/Desktop") == untouched("/Users/cam/Desktop", "~/Desktop"))
+            #expect(try await stat("~/Documents/../Documents/x") == untouched("/Users/cam/Documents/x", "~/Documents/x"))
+            #expect(try await stat("~/Desktop/../proj") == untouched("/Users/cam/proj", "~/proj"))
+            #expect(try await stat("~/Library/CloudStorage/Box/a", touch: false) == untouched("/Users/cam/Library/CloudStorage/Box/a",
+                                                                                              "~/Library/CloudStorage/Box/a"))
+            #expect(try await stat("/Volumes/Backup") == untouched("/Volumes/Backup", nil))
+            let raw = try await paths.request(DataRequest(name: FilesService.Request.stat, params: .object(["path": .string("~/Downloads")])))
+            let old = try raw.decode(OldFileStat.self)
+            #expect(!old.exists && old.protected == true && old.resolved == "/Users/cam/Downloads")
+            #expect(await failure {
+                _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~/Downloads"), as: FileListing.self)
+            } == .needsPermissionOnServer)
+            #expect(await failure {
+                _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~/Documents/../Documents", directoriesOnly: true),
+                                            as: FileListing.self)
+            } == .needsPermissionOnServer)
+            #expect(reader.paths.isEmpty)
+
+            // Elsewhere the reader answers as before.
+            #expect(try await stat("~/Developer/../proj").accessUnknown == nil)
+            #expect(reader.paths == ["/Users/cam/Developer/../proj"])
+
+            // A client that opts in has the server look, and the reader is called.
+            let touched = try await stat("~/Desktop", touch: true)
+            #expect(touched.exists && touched.accessUnknown == nil)
+            let listing = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~/Desktop", touch: true),
+                                                  as: FileListing.self)
+            #expect(listing.entries.map(\.name) == ["a"])
+            #expect(reader.protectedPaths == ["/Users/cam/Desktop", "/Users/cam/Desktop"])
+            await paths.close()
+            connection.close()
+        }
+    }
+
+    @Test func aRealProtectedFolderIsOnlyLookedUpWhenAsked() async throws {
+        let home = try TemporaryHome()
+        try home.folder("Documents/repo/.git")
+        let hub = DataHub(services: [FilesDataService(reader: LocalFileReader(home: home.root), clock: clock)], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            let untouched = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/Documents/repo"), as: FileStat.self)
+            #expect(untouched == FileStat(resolved: home.real + "/Documents/repo", exists: false, readable: false, home: home.real,
+                                          homeRelative: "~/Documents/repo", protected: true, accessUnknown: true))
+            let touched = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/Documents/repo", touch: true),
+                                                  as: FileStat.self)
+            #expect(touched == FileStat(resolved: home.real + "/Documents/repo", exists: true, kind: .directory, readable: true, home: home.real,
+                                        homeRelative: "~/Documents/repo", repositoryToplevel: home.real + "/Documents/repo", protected: true))
+            let listing = try await paths.request(FilesService.Request.list,
+                                                  params: FileListParams(path: "~/Documents/repo", includeHidden: true, touch: true),
+                                                  as: FileListing.self)
+            #expect(listing.entries == [FileEntry(name: ".git", kind: .directory)])
             await paths.close()
             connection.close()
         }

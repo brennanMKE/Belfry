@@ -11,12 +11,15 @@ import Synchronization
 /// repository), then follows the one `GitRepositoryMonitor` for that toplevel, which every path
 /// inside it shares: a folder watcher, a debounced and spaced scheduler, and the scans. Git runs
 /// only through the injected `CommandRunner`, at an absolute path, with an explicit environment.
-/// `diff` requests (`GitDiffRequest.swift`) run git on their own, off the scheduler.
-/// Offered only to controlOwn. Paths are never logged.
+/// `diff` requests (`GitDiffRequest.swift`) run git on their own, off the scheduler. A path in a
+/// protected location, judged from its text, runs no git and starts no watcher unless the
+/// subscription sets `touch`. Offered only to controlOwn. Paths are never logged.
 public final class GitDataService: DataService {
     public let name = DataServiceName.git
     public let version = GitService.version
     let home: String
+    /// `home`'s spellings, for the protected-location check.
+    let homes: [String]
     private let runner: any CommandRunner
     private let repositories: GitRepositories
     let scanner: GitScanner
@@ -33,6 +36,7 @@ public final class GitDataService: DataService {
          git: @escaping @Sendable () -> String?, now: @escaping @Sendable () -> Date,
          timeout: Duration = .seconds(GitService.scanTimeoutSeconds)) {
         self.home = home
+        homes = ProtectedLocations.homeSpellings(home)
         self.runner = runner
         self.watchers = watchers
         scanner = GitScanner(runner: runner, home: home, git: git, now: now, timeout: timeout)
@@ -63,11 +67,31 @@ public final class GitDataService: DataService {
         guard let path = FilesService.expandedPath(params.path, home: home) else {
             throw DataError(code: .badParams, message: "a path is absolute or starts with ~/, at most \(FilesService.maxPathBytes) bytes")
         }
+        if Self.leftUntouched(path, params, homes: homes) {
+            return DataSubscriptionPlan(opened: DataOpened(service: name, version: version), source: "untouched \(path)",
+                                        interval: .seconds(1), updates: { Self.untouchedUpdates() })
+        }
         let follower = GitPathFollower(path: path, scanner: scanner, watchers: watchers, schedule: schedule,
                                        repositories: repositories)
         return DataSubscriptionPlan(opened: DataOpened(service: name, version: version), source: "status \(path)",
                                     interval: .seconds(1), updates: { follower.updates() })
     }
+
+    /// Whether `path` is in a protected location the subscription didn't ask to touch.
+    static func leftUntouched(_ path: String, _ params: GitStatusParams, homes: [String]) -> Bool {
+        params.touch != true && ProtectedLocations.mayPromptBeforeLookup(path, homes: homes)
+    }
+
+    /// The one update of a subscription left untouched; the stream stays open until it is closed.
+    static func untouchedUpdates() -> AsyncThrowingStream<Data, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let update = GitStatusUpdate(state: .scanFailed, failure: GitScanFailure(code: .needsPermissionOnServer,
+                                                                                  message: untouchedMessage, accessUnknown: true))
+        if let data = try? BelfryJSON.encoder().encode(update) { continuation.yield(data) }
+        return stream
+    }
+
+    static let untouchedMessage = "macOS guards this folder with a privacy prompt; subscribe with touch to let the server run git there, which may show the prompt on its screen"
 
     /// Before a hand-off: every repository stops watching and every git child is killed and reaped.
     public func stop() async {
@@ -230,7 +254,7 @@ struct GitScanner: Sendable {
     func execute(_ git: String, _ arguments: [String], in folder: String, protectedPath: String,
                  deadline: ContinuousClock.Instant, stdoutLimit: Int = CommandSpec.defaultStdoutLimit) async -> Execution {
         let remaining = ContinuousClock.now.duration(to: deadline)
-        let mayPrompt = ProtectedLocations.mayPrompt(protectedPath, homes: [home])
+        let mayPrompt = ProtectedLocations.mayPromptBeforeLookup(protectedPath, homes: [home])
         guard remaining > .zero else { return .failed(timedOut(mayPrompt)) }
         let command = CommandSpec(executable: git, arguments: Self.globalArguments + arguments, environment: environment,
                                   workingDirectory: folder, timeout: remaining, stdoutLimit: stdoutLimit, stderrLimit: 16 << 10)
@@ -269,7 +293,7 @@ struct GitScanner: Sendable {
         if message.contains("not a git repository") || message.contains("must be run in a work tree") {
             return .notARepository
         }
-        if message.contains("Operation not permitted"), ProtectedLocations.mayPrompt(protectedPath, homes: [home]) {
+        if message.contains("Operation not permitted"), ProtectedLocations.mayPromptBeforeLookup(protectedPath, homes: [home]) {
             return .scanFailed(.needsPermissionOnServer, Self.permissionMessage)
         }
         GitDataService.logger.notice("git/1: git failed: \(String(describing: result.outcome), privacy: .public)")

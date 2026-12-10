@@ -164,6 +164,11 @@ public enum DataErrorCode: Sendable, Hashable, Codable, RawRepresentable, Custom
     }
 
     public var description: String { rawValue }
+
+    /// The path is in a location macOS guards with a privacy prompt, and the server didn't touch
+    /// it because the request didn't ask it to (`files/1` `list`, `git/1` `diff`). An `other`
+    /// value rather than a case, so clients that switch over every case still build.
+    public static let needsPermissionOnServer = DataErrorCode.other("needsPermissionOnServer")
 }
 
 /// A refusal or a failed request. `message` is for people; it never echoes params.

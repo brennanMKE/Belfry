@@ -10,7 +10,9 @@ import Synchronization
 /// subscription, read by a `FileReader` on a GCD thread rather than the serving path, so a
 /// privacy prompt on the server can hold a read but never the hub. A read that misses the
 /// deadline is abandoned (it still counts against `maxConcurrentReads` until it returns) and the
-/// request fails `timedOut`. Offered only to controlOwn. Paths are never logged.
+/// request fails `timedOut`. A path in a protected location never reaches the reader unless the
+/// request sets `touch`: `stat` answers `accessUnknown` and `list` fails `needsPermissionOnServer`
+/// (`ProtectedLocations.mayPromptBeforeLookup`). Offered only to controlOwn. Paths are never logged.
 public final class FilesDataService: DataService {
     public let name = DataServiceName.files
     public let version = FilesService.version
@@ -57,10 +59,17 @@ public final class FilesDataService: DataService {
         case FilesService.Request.stat:
             let params: FileStatParams = try Self.decode(request.params, "params are {path}")
             let path = try expanded(params.path)
-            value = try await read { .success(reader.stat(path)) }
+            if params.touch != true, ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes) {
+                value = untouched(path)
+            } else {
+                value = try await read { .success(reader.stat(path)) }
+            }
         case FilesService.Request.list:
             let params: FileListParams = try Self.decode(request.params, "params are {path, directoriesOnly?, includeHidden?}")
             let path = try expanded(params.path)
+            if params.touch != true, ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes) {
+                throw DataError(code: .needsPermissionOnServer, message: Self.protectedMessage)
+            }
             let directoriesOnly = params.directoriesOnly ?? false
             let includeHidden = params.includeHidden ?? false
             value = try await read { () -> Result<FileListing, DataError> in
@@ -87,6 +96,24 @@ public final class FilesDataService: DataService {
         }
         return expanded
     }
+
+    /// The answer for a protected path left untouched: what its text alone says.
+    private func untouched(_ path: String) -> FileStat {
+        let resolved = FilesService.normalizedPath(path)
+        let home = reader.home
+        var homeRelative: String?
+        if home != "/" {
+            if resolved == home {
+                homeRelative = "~"
+            } else if resolved.hasPrefix(home + "/") {
+                homeRelative = "~" + resolved.dropFirst(home.count)
+            }
+        }
+        return FileStat(resolved: resolved, exists: false, readable: false, home: home, homeRelative: homeRelative,
+                        protected: true, accessUnknown: true)
+    }
+
+    static let protectedMessage = "macOS guards this folder with a privacy prompt; ask with touch to let the server look, which may show the prompt on its screen"
 
     /// Runs `work` on a GCD thread and waits for it until the deadline.
     private func read<Value: Sendable>(_ work: @escaping @Sendable () -> Result<Value, DataError>) async throws(DataError) -> Value {

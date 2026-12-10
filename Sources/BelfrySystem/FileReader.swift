@@ -17,8 +17,14 @@ import Musl
 public protocol FileReader: Sendable {
     /// The server user's home, resolved.
     var home: String { get }
+    /// The home's spellings, resolved and as given, for judging paths by their text alone.
+    var homes: [String] { get }
     func stat(_ path: String) -> FileStat
     func list(_ path: String, directoriesOnly: Bool, includeHidden: Bool, limit: Int) throws(FileReadError) -> FileListing
+}
+
+extension FileReader {
+    public var homes: [String] { [home] }
 }
 
 public enum FileReadError: Error, Equatable, Sendable {
@@ -33,14 +39,12 @@ public enum FileReadError: Error, Equatable, Sendable {
 /// `statfs` for `FileStat.protected`.
 public struct LocalFileReader: FileReader {
     public let home: String
-    /// `home` resolved and as given, for judging symlink targets by their spelling alone.
-    private let homes: [String]
+    public let homes: [String]
 
     /// `home` is the server user's home as given (`ShellProvider`'s); it is resolved here.
     public init(home: String) {
-        let trimmed = home.count > 1 && home.hasSuffix("/") ? String(home.dropLast()) : home
-        self.home = Self.realpath(trimmed) ?? trimmed
-        homes = self.home == trimmed ? [trimmed] : [self.home, trimmed]
+        homes = ProtectedLocations.homeSpellings(home)
+        self.home = homes[0]
     }
 
     public func stat(_ path: String) -> FileStat {
@@ -140,18 +144,8 @@ public struct LocalFileReader: FileReader {
         return (normalized(path), failure)
     }
 
-    /// `path` with empty and `.` components dropped and `..` applied lexically; `..` at the root
-    /// stays at the root.
     static func normalized(_ path: String) -> String {
-        var parts: [Substring] = []
-        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
-            switch part {
-            case ".": continue
-            case "..": _ = parts.popLast()
-            default: parts.append(part)
-            }
-        }
-        return "/" + parts.joined(separator: "/")
+        FilesService.normalizedPath(path)
     }
 
     static func parent(_ path: String) -> String {
@@ -172,7 +166,7 @@ public struct LocalFileReader: FileReader {
         }
     }
 
-    private static func realpath(_ path: String) -> String? {
+    static func realpath(_ path: String) -> String? {
         #if canImport(Darwin)
         guard let pointer = Darwin.realpath(path, nil) else { return nil }
         #elseif canImport(Glibc)
@@ -226,6 +220,35 @@ public enum ProtectedLocations {
         inHomeFolder(expanded, homes: homes) || inHomeFolder(resolved, homes: homes) || onOtherVolume(resolved)
         #else
         nil
+        #endif
+    }
+
+    /// `home` resolved, then as given when that differs, without a trailing `/`.
+    public static func homeSpellings(_ home: String) -> [String] {
+        let trimmed = home.count > 1 && home.hasSuffix("/") ? String(home.dropLast()) : home
+        let resolved = LocalFileReader.realpath(trimmed) ?? trimmed
+        return resolved == trimmed ? [trimmed] : [resolved, trimmed]
+    }
+
+    /// The early exit taken before any file system call: whether looking the absolute,
+    /// `~`-expanded `path` up could prompt, judged from its text alone. Each folder the lookup
+    /// passes through counts, with `.` and `..` applied on the way, so `~/Documents/../x` (which
+    /// searches ~/Documents) is guarded as much as `~/Documents/x`. Symlinks can't be seen without
+    /// touching the disk, so false never means a path is safe, and true never grants anything.
+    public static func mayPromptBeforeLookup(_ path: String, homes: [String]) -> Bool {
+        #if os(macOS)
+        var parts: [Substring] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+            switch part {
+            case ".": continue
+            case "..": _ = parts.popLast()
+            default: parts.append(part)
+            }
+            if mayPrompt("/" + parts.joined(separator: "/"), homes: homes) { return true }
+        }
+        return false
+        #else
+        false
         #endif
     }
 

@@ -4,10 +4,12 @@ import Foundation
 
 /// `git/1`: a repository's status on the server, as the server's user.
 ///
-/// Open `{service: "git", version: 1, topic: "status", params: {path}}`. `path` follows
+/// Open `{service: "git", version: 1, topic: "status", params: {path, touch?}}`. `path` follows
 /// `FilesService.expandedPath(_:home:)`: absolute or starting with `~`, at most
 /// `FilesService.maxPathBytes`. It may be any folder inside a working tree; subscriptions whose
-/// paths share a toplevel share one scanner.
+/// paths share a toplevel share one scanner. A path in a protected location, judged from its text
+/// as `files/1` does, runs no git unless `touch` is set: its one update is `scanFailed` with
+/// `needsPermissionOnServer` and `accessUnknown`, and `diff` on it fails `needsPermissionOnServer`.
 ///
 /// Each snapshot is a `GitStatusUpdate`, sent when the state changes: `loading` first, then
 /// `notARepository`, `scanFailed` with a `GitScanFailure`, or `snapshot` with a
@@ -60,9 +62,15 @@ public enum GitService {
 public struct GitStatusParams: Codable, Sendable, Equatable {
     /// Absolute, or starting with `~`; a folder in a working tree.
     public var path: String
+    /// Run git even when the path is in a protected location, which may show macOS's privacy
+    /// prompt on the server's screen. Default false: such a path answers `scanFailed` with
+    /// `needsPermissionOnServer` and `accessUnknown` without running git, and `diff` fails
+    /// `needsPermissionOnServer`.
+    public var touch: Bool?
 
-    public init(path: String) {
+    public init(path: String, touch: Bool? = nil) {
         self.path = path
+        self.touch = touch
     }
 }
 
@@ -193,10 +201,15 @@ public struct GitScanFailure: Codable, Sendable, Equatable {
     public var code: GitScanFailureCode
     /// For people, not programs; may quote git.
     public var message: String?
+    /// With `needsPermissionOnServer`: git wasn't run, because the path is in a protected location
+    /// and the subscription didn't set `touch`; whether the server may read it is unknown. Absent
+    /// when git ran and was refused or held by the prompt.
+    public var accessUnknown: Bool?
 
-    public init(code: GitScanFailureCode, message: String? = nil) {
+    public init(code: GitScanFailureCode, message: String? = nil, accessUnknown: Bool? = nil) {
         self.code = code
         self.message = message
+        self.accessUnknown = accessUnknown
     }
 }
 
