@@ -43,7 +43,11 @@ public final class ProcessCommandRunner: CommandRunner {
         }
         for process in live { process.interrupt() }
         for process in live { _ = await process.result() }
-        state.withLock { $0.stopping -= 1 }
+        // Each child's own call removes it only when its task next runs; a reaped child is not running.
+        state.withLock { state in
+            for process in live { state.children.removeValue(forKey: ObjectIdentifier(process)) }
+            state.stopping -= 1
+        }
     }
 
     /// The children running now.
