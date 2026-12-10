@@ -11,9 +11,14 @@ public enum BelfryDataConnectionEnd: Sendable, Equatable {
     /// The server is restarting or handing off (1013). Connect again and subscribe again; the
     /// new connection's `epoch` will differ.
     case restarting(reason: String)
-    /// The server closed it by policy (1008): the device isn't paired, lost the permission, or
-    /// has too many data connections. Don't reconnect until that changes.
+    /// The server closed it by policy (1008): the device isn't paired or was unpaired, the
+    /// account owner changed, or the device has too many data connections. Don't reconnect until
+    /// that changes.
     case policy(reason: String)
+    /// The device's permissions changed while it stayed paired (4001,
+    /// `BelfryCloseCode.permissionsChanged`). Connect again now: the new `hello` lists the
+    /// capabilities the device has now, and a subscription it lost is refused `notPermitted`.
+    case permissionsChanged(reason: String)
     /// A frame either side couldn't use (1002, 1003, 1007, 1009, or a malformed frame from the
     /// server). Reconnecting would fail the same way.
     case protocolError(code: Int, reason: String)
@@ -29,26 +34,20 @@ public enum BelfryDataConnectionEnd: Sendable, Equatable {
     /// Whether a client should connect again (with backoff for `failed` and `http`).
     public var shouldReconnect: Bool {
         switch self {
-        case .restarting, .failed: true
+        case .restarting, .permissionsChanged, .failed: true
         case .http(let status): status >= 500
         case .closed, .policy, .protocolError, .unauthorized: false
         }
     }
 
-    /// The end for a WebSocket closed with `code` and `reason`. URLSession has no close code for
-    /// 1013: it reports 1005 and puts the whole close payload, the two code bytes first, in
-    /// `reason`, so the real code is read from there.
+    /// The end for a WebSocket closed with `code` and `reason`, read through
+    /// `BelfryCloseCode.decode` (URLSession reports 1013 and 4001 as 1005).
     init(closeCode: Int, closeReason: Data?) {
-        var code = closeCode
-        var reason = closeReason ?? Data()
-        if code == 1005, reason.count >= 2 {
-            code = Int(reason[reason.startIndex]) << 8 | Int(reason[reason.startIndex + 1])
-            reason = Data(reason.dropFirst(2))
-        }
-        let text = String(decoding: reason, as: UTF8.self)
+        let (code, text) = BelfryCloseCode.decode(code: closeCode, reason: closeReason)
         switch code {
-        case 1013: self = .restarting(reason: text)
-        case 1008: self = .policy(reason: text)
+        case BelfryCloseCode.tryAgainLater: self = .restarting(reason: text)
+        case BelfryCloseCode.policy: self = .policy(reason: text)
+        case BelfryCloseCode.permissionsChanged: self = .permissionsChanged(reason: text)
         case 1002, 1003, 1007, 1009: self = .protocolError(code: code, reason: text)
         case 0, 1005, 1006: self = .failed(code: nil, reason: text)
         default: self = .failed(code: code, reason: text)

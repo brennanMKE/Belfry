@@ -846,6 +846,7 @@ enum DataTestError: Error {
             #expect(try server.server.unpair(book.pin) == 1)
             await #expect(throws: (any Error).self) { while true { _ = try await task.receive() } }
             #expect(task.closeCode == .policyViolation)
+            #expect(task.closeReason == Data(BelfryCloseReason.deviceUnpaired.utf8))
             #expect(await hub.producerCount == 0)
         }
     }
@@ -863,7 +864,11 @@ enum DataTestError: Error {
 
             #expect(try server.server.setPermissions([.controlOwn, .observeOthers], for: book.pin) != nil)
             await #expect(throws: (any Error).self) { while true { _ = try await task.receive() } }
-            #expect(task.closeCode == .policyViolation)
+            // 0072: 4001, not 1008, so clients reconnect. URLSession doesn't know 4001 either: it
+            // reports 1005 and passes the close payload, code included, as the reason.
+            let closed = BelfryCloseCode.decode(code: task.closeCode.rawValue, reason: task.closeReason)
+            #expect(closed.code == BelfryCloseCode.permissionsChanged)
+            #expect(closed.reason == BelfryCloseReason.permissionsChanged)
             #expect(await hub.producerCount == 0)
 
             let again = connect(server, book)

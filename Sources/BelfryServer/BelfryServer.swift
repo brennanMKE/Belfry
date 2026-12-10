@@ -98,7 +98,7 @@ public struct BelfryServer: Sendable {
         guard let account else { throw .noOwner }
         let previous = account.owner
         let owner = try await account.bindOwner(token: token)
-        if previous != owner { liveStreams.dropAll(reason: "account owner changed") }
+        if previous != owner { liveStreams.dropAll(reason: BelfryCloseReason.ownerChanged) }
         return owner
     }
 
@@ -107,12 +107,13 @@ public struct BelfryServer: Sendable {
     /// can't be written.
     public func unbindOwner() throws(AccountError) {
         try account?.unbindOwner()
-        liveStreams.dropAll(reason: "account owner removed")
+        liveStreams.dropAll(reason: BelfryCloseReason.ownerRemoved)
     }
 
     /// Changes a paired device's permissions and saves them. When a permission is taken away,
-    /// the device's open streams are dropped (close code 1008) and checked again when it
-    /// reconnects; REST requests are checked against the store every time. Returns the updated
+    /// the device's open terminal streams and data connections are closed with
+    /// `BelfryCloseCode.permissionsChanged` (4001), so its clients reconnect and are checked
+    /// against the new permissions; REST requests are checked against the store every time. Returns the updated
     /// device, or nil when `pin` isn't paired. Throws the store's error, and changes nothing,
     /// when the store can't be written.
     @discardableResult
@@ -121,7 +122,7 @@ public struct BelfryServer: Sendable {
         let removed = !device.permissions.subtracting(permissions).isEmpty
         device.permissions = permissions
         try devices.save(device)
-        if removed { liveStreams.drop(pin, reason: "device permissions changed") }
+        if removed { liveStreams.drop(pin, .permissionsChanged) }
         return device
     }
 
@@ -131,7 +132,7 @@ public struct BelfryServer: Sendable {
     @discardableResult
     public func unpair(_ pin: KeyPin) throws -> Int {
         try devices.remove(pin)
-        return liveStreams.drop(pin, reason: "device unpaired")
+        return liveStreams.drop(pin, .unpaired)
     }
 
     /// Runs until `shutdown` resolves, then drains. `onListening` gets the bound addresses.
@@ -481,8 +482,8 @@ public struct BelfryServer: Sendable {
             try await socket.close(code: .policyViolation, reason: closeReason("\(error)"))
             return
         }
-        let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:))) { reason in
-            Task { try? await socket.close(code: .policyViolation, reason: closeReason(reason)) }
+        let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:))) { drop in
+            Task { try? await socket.close(code: WebSocketCloseCode(rawValue: UInt16(drop.code)), reason: closeReason(drop.reason)) }
         }
         let opened = Date()
         logger.notice("\(LogText.streamOpened(id, role: role, client: client.creator), privacy: .public)")

@@ -283,6 +283,9 @@ function sendResize(state) {
 
 // A host restarting in place (an update) ends streams with this reason; the terminal survives.
 const restartingReason = 'server restarting';
+// BelfryCloseCode.permissionsChanged: the caller's permissions changed; reopen and be checked again.
+// A 1008 ("sign in first", "signed out") means this session lost access and stays final.
+const permissionsChangedCode = 4001;
 
 function openTerminal(id, role, attempt = 0) {
   closeTerminal();
@@ -313,6 +316,11 @@ function openTerminal(id, role, attempt = 0) {
   ws.onclose = (event) => {
     if (view !== state || state.ended) return;
     const next = state.opened ? 1 : attempt + 1;
+    if (event.code === permissionsChangedCode) {
+      setStatus('Permissions changed; reconnecting');
+      setTimeout(() => { if (view === state) openTerminal(id, state.requestedRole, next); }, 250);
+      return;
+    }
     if (event.reason === restartingReason || (attempt > 0 && !state.opened && attempt < 40)) {
       setStatus('Server restarting; reconnecting');
       setTimeout(() => { if (view === state) openTerminal(id, state.requestedRole, next); }, Math.min(250 * next, 2000));

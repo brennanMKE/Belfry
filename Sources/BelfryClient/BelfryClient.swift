@@ -260,7 +260,47 @@ public final class BelfryClient: Sendable {
     }
 }
 
-/// A live terminal stream over a WebSocket.
+/// How the server closed a terminal stream. `BelfryStream.frames` finishes by throwing it when
+/// the server closed the stream with a code other than 1000.
+public enum BelfryStreamEnd: Error, Sendable, Equatable {
+    /// The device's permissions changed while it stayed paired (4001,
+    /// `BelfryCloseCode.permissionsChanged`). Open the stream again; it is checked against the new
+    /// permissions.
+    case permissionsChanged(reason: String)
+    /// Refused or dropped by policy (1008): not permitted, unpaired, or the account owner
+    /// changed. Don't open it again until that changes.
+    case policy(reason: String)
+    /// The server is restarting, or this client fell behind (1013). Open it again.
+    case tryAgainLater(reason: String)
+    /// Any other close code.
+    case closed(code: Int, reason: String)
+
+    /// Whether to open the stream again.
+    public var shouldReconnect: Bool {
+        switch self {
+        case .permissionsChanged, .tryAgainLater: true
+        case .policy, .closed: false
+        }
+    }
+
+    /// The end for a close with `code` and `reason` (through `BelfryCloseCode.decode`), or nil for
+    /// a normal close, none, or a dropped connection (whose URLSession error is thrown instead).
+    init?(closeCode: Int, closeReason: Data?) {
+        if closeCode == 0, closeReason == nil { return nil }
+        let (code, text) = BelfryCloseCode.decode(code: closeCode, reason: closeReason)
+        switch code {
+        case BelfryCloseCode.normal, 0, 1005, 1006: return nil
+        case BelfryCloseCode.permissionsChanged: self = .permissionsChanged(reason: text)
+        case BelfryCloseCode.policy: self = .policy(reason: text)
+        case BelfryCloseCode.tryAgainLater: self = .tryAgainLater(reason: text)
+        default: self = .closed(code: code, reason: text)
+        }
+    }
+}
+
+/// A live terminal stream over a WebSocket. `frames` finishes by throwing `BelfryStreamEnd`
+/// when the server closes the stream with a code, so a client can tell a permissions change
+/// (reopen) from a policy close (don't).
 public final class BelfryStream: Sendable {
     private let ready: Task<URLSessionWebSocketTask, any Error>
     public let frames: AsyncThrowingStream<StreamFrame, any Error>
@@ -294,6 +334,8 @@ public final class BelfryStream: Sendable {
                 } catch {
                     if let challenge = BelfryClient.challenge(task?.response) {
                         continuation.finish(throwing: BelfryClientError.unauthorized(challenge))
+                    } else if let task, let end = BelfryStreamEnd(closeCode: task.closeCode.rawValue, closeReason: task.closeReason) {
+                        continuation.finish(throwing: end)
                     } else {
                         continuation.finish(throwing: error)
                     }

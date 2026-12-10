@@ -91,8 +91,8 @@ public actor DataHub {
 
     /// Serves one data connection until either side closes it. The caller is the paired device
     /// with `pin`; anyone else is closed with 1008. Past `connectionsPerDevice`, 1008 too; during a
-    /// hand-off, 1013. With `liveStreams`, unpairing the device or taking a permission away closes
-    /// it (1008).
+    /// hand-off, 1013. With `liveStreams`, unpairing the device closes it (1008), and taking a
+    /// permission away closes it with `BelfryCloseCode.permissionsChanged` (4001).
     public nonisolated func serve<Inbound: AsyncSequence & Sendable>(
         transport: any DataTransport, inbound: Inbound, pin: KeyPin?, devices: any PairedDeviceStore,
         liveStreams: LiveStreams? = nil
@@ -112,8 +112,8 @@ public actor DataHub {
             await transport.close(code: code, reason: reason)
             return
         }
-        let registration = liveStreams?.register(caller.device.pin) { reason in
-            Task { await session.finish(code: 1008, reason: BelfryServer.closeReason(reason)) }
+        let registration = liveStreams?.register(caller.device.pin) { drop in
+            Task { await session.finish(code: UInt16(drop.code), reason: BelfryServer.closeReason(drop.reason)) }
         }
         let hello = DataHello(epoch: epoch, capabilities: capabilities(for: caller), limits: limits)
         await session.run(inbound: inbound, hello: hello)
@@ -128,7 +128,7 @@ public actor DataHub {
         handingOff = true
         let open = Array(sessions.values)
         Self.logger.notice("data: hand-off closes \(open.count, privacy: .public) connections")
-        for session in open { await session.finish(code: 1013, reason: "server restarting") }
+        for session in open { await session.finish(code: 1013, reason: BelfryCloseReason.serverRestarting) }
         for producer in producers.values { await producer.stop() }
         producers.removeAll()
         for producer in eventProducers.values { await producer.stop() }
@@ -144,7 +144,7 @@ public actor DataHub {
     // MARK: - Connections
 
     private func admit(_ session: DataSession, _ pin: KeyPin) -> (UInt16, String)? {
-        if handingOff { return (1013, "server restarting") }
+        if handingOff { return (1013, BelfryCloseReason.serverRestarting) }
         let open = connections[pin, default: 0]
         guard open < limits.connectionsPerDevice else {
             return (1008, "this device already has \(limits.connectionsPerDevice) data connections")

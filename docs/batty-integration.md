@@ -130,9 +130,12 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   closes with 1008. Never 403.
 - Server's user: `try BelfryServer.setPermissions(_:for:)` saves the change and returns the
   updated `PairedDevice` (nil if not paired); it throws the store's error, changing nothing, when
-  the store can't be written. Taking a permission away drops that device's open streams
-  (1008, "device permissions changed"); they are checked again when it reconnects. REST requests
-  read the store every time. List devices with `devices.all()`. Writing the store directly also
+  the store can't be written. Taking a permission away closes that device's open terminal
+  streams and `/v1/connect` data connections with **4001** (`BelfryCloseCode.permissionsChanged`,
+  reason `BelfryCloseReason.permissionsChanged`, "device permissions changed"), not 1008: the
+  device is still paired, so its clients reconnect at once and are checked against the new
+  permissions (see "Close codes"). Granting a permission closes nothing. REST requests read the
+  store every time. List devices with `devices.all()`. Writing the store directly also
   works but leaves open streams alone.
 - Client: `BelfryClient.device()` (`GET /v1/device`) returns `DeviceInfo { deviceName, keyHash,
   permissions: [String] }`; names are `controlOwn`, `observeOthers`, `observeLocal`, `mcp`, `logs`
@@ -330,11 +333,46 @@ Liveness is WebSocket ping/pong, not a frame: the server pings a stream that has
 `BelfryServer.defaultStreamKeepalive`), so a dead controller is detached within about 30 s.
 URLSession and browsers answer pings themselves; `BelfryStream.ping()` checks the server.
 
+Close codes: see "Close codes". `BelfryStream.frames` finishes by throwing `BelfryStreamEnd`
+when the server closes the stream with a code other than 1000.
+
 Roles: one controller per terminal. A second controller attaching demotes the first, which
 receives `role(.observer)`; its later input is refused.
 
 Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
 clients receive `exited(code)` and the stream finishes.
+
+## Close codes
+
+Built (issue 0072). `/v1/stream` and `/v1/connect` end with these WebSocket close codes. Match on
+the code (public constants in BelfryProtocol), never on the reason text, which is for people and
+logs.
+
+| Code | `BelfryCloseCode` | Cause (`BelfryCloseReason`) | Client |
+|---|---|---|---|
+| 1000 | `.normal` | a normal close | done |
+| 1008 | `.policy` | unpaired (`.deviceUnpaired`), account owner changed or removed (`.ownerChanged`, `.ownerRemoved`), too many data connections, not permitted, not signed in | final: don't reconnect until that changes |
+| 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), or a terminal stream's client fell behind | reconnect |
+| 4001 | `.permissionsChanged` | `setPermissions` took a permission away; the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions |
+
+- `BelfryDataConnectionEnd.permissionsChanged(reason:)`, `shouldReconnect == true`. After the
+  reconnect, `hello` lists the capabilities the device has now, and an open of a service it lost
+  is refused `notPermitted`. `.policy` (1008) stays `shouldReconnect == false`.
+- `BelfryStreamEnd` (thrown by `BelfryStream.frames`): `.permissionsChanged(reason:)` (4001,
+  reopen), `.policy(reason:)` (1008, don't), `.tryAgainLater(reason:)` (1013, reopen),
+  `.closed(code:reason:)` (anything else); `shouldReconnect`. A normal close, or a dropped
+  connection with no close code, throws URLSession's error as before.
+- URLSession has no `CloseCode` for 1013 or 4001: it reports 1005 (`noStatusReceived`) and puts
+  the whole close payload, the two big-endian code bytes first (`0x0F 0xA1` for 4001), in
+  `closeReason`. `BelfryCloseCode.decode(code:reason:)` reads the real code from there; both end
+  types use it. Use it too if you read `URLSessionWebSocketTask` yourself.
+- Why a close and not `ended{permissionRemoved}` on the subscriptions the device lost: `hello`
+  carries the capabilities, and changing them mid-connection would change that contract; a
+  reconnect gives a fresh `hello` with no new frame. `DataEndReason.permissionRemoved` stays for
+  services that end one subscription themselves.
+- The web UI reopens a stream closed with 4001 (it is never sent one today: browser streams
+  aren't per device). A 1008 there ("sign in first", "signed out") means the web session lost
+  access and stays final.
 
 ## Output reads
 
@@ -888,6 +926,18 @@ revision of https://github.com/brennanMKE/Belfry.
   change updates `TerminalInfo` and sends a `metadata` frame with only the changed fields.
   `workingDirectory` is the kernel's resolved path. **Batty changes:** none required; it already
   merges `metadata.workingDirectory`, and may read `foregroundPid`.
+
+- 2026-12-10: close codes (issue 0072), see "Close codes": `BelfryCloseCode` (`normal`, `policy`,
+  `tryAgainLater`, `permissionsChanged` = 4001, `decode(code:reason:)`) and `BelfryCloseReason`
+  (BelfryProtocol); `BelfryDataConnectionEnd.permissionsChanged(reason:)` (`shouldReconnect`
+  true); `BelfryStreamEnd` (BelfryClient), which `BelfryStream.frames` now throws for a server
+  close with a code (was: URLSession's error); `LiveStreams.Drop` (`.unpaired`,
+  `.permissionsChanged`), `register` drop closures take a `Drop`, `drop(_:_:)` replaces
+  `drop(_:reason:)` (BelfryServer). Wire: taking a permission away closes the device's streams
+  and data connections with 4001 instead of 1008. **Batty changes:** an exhaustive `switch` on
+  `BelfryDataConnectionEnd` needs the new case; treat it as reconnect now (no backoff), then
+  re-subscribe and expect `notPermitted` for what was taken away. A terminal client may reopen on
+  `BelfryStreamEnd.permissionsChanged`.
 
 ## Later: multiplexed connection
 

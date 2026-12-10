@@ -1,6 +1,6 @@
 // PermissionsTests.swift
 
-import BelfryClient
+@testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
@@ -214,12 +214,48 @@ extension Caller.Action {
             try server.server.setPermissions(.standard.union(.mcp), for: air.pin)
             #expect(server.server.liveStreams.count == 2)
             try server.server.setPermissions([.controlOwn], for: air.pin)
-            await #expect(throws: (any Error).self) {
+            // 0072: 4001, so the client knows to open it again; the reopen is checked against
+            // the new permissions and refused by policy.
+            await #expect(throws: BelfryStreamEnd.permissionsChanged(reason: BelfryCloseReason.permissionsChanged)) {
                 while true { _ = try await watching.next() }
             }
             #expect(server.server.liveStreams.count == 1)
-            try await expectRefused(airClient.stream(created.id, role: .observer), "no terminal \(created.id)")
+            let reopened = FrameReader(airClient.stream(created.id, role: .observer))
+            #expect(try await reopened.next() == .error("no terminal \(created.id)"))
+            await #expect(throws: BelfryStreamEnd.policy(reason: "no terminal \(created.id)")) { _ = try await reopened.next() }
         }
+    }
+
+    @Test func unpairingClosesTheDevicesStreamsByPolicy() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book]) { server in
+            let client = server.client(book)
+            let created = try await client.create(CreateTerminalRequest())
+            let stream = FrameReader(client.stream(created.id, role: .controller))
+            #expect(try await stream.next() == .replayEnd)
+            _ = try await stream.next()
+            #expect(try server.server.unpair(book.pin) == 1)
+            await #expect(throws: BelfryStreamEnd.policy(reason: BelfryCloseReason.deviceUnpaired)) {
+                while true { _ = try await stream.next() }
+            }
+        }
+    }
+
+    @Test func streamEndsDecodeCloseCodes() {
+        let changed = BelfryStreamEnd(closeCode: 1005, closeReason: Data([0x0F, 0xA1]) + Data("device permissions changed".utf8))
+        #expect(changed == .permissionsChanged(reason: "device permissions changed"))
+        #expect(changed?.shouldReconnect == true)
+        #expect(BelfryStreamEnd(closeCode: 4001, closeReason: nil) == .permissionsChanged(reason: ""))
+        #expect(BelfryStreamEnd(closeCode: 1008, closeReason: Data("signed out".utf8)) == .policy(reason: "signed out"))
+        #expect(BelfryStreamEnd.policy(reason: "").shouldReconnect == false)
+        let restarting = BelfryStreamEnd(closeCode: 1005, closeReason: Data([0x03, 0xF5]) + Data("server restarting".utf8))
+        #expect(restarting == .tryAgainLater(reason: "server restarting"))
+        #expect(restarting?.shouldReconnect == true)
+        #expect(BelfryStreamEnd(closeCode: 1011, closeReason: nil) == .closed(code: 1011, reason: ""))
+        #expect(BelfryStreamEnd(closeCode: 1000, closeReason: nil) == nil)
+        #expect(BelfryStreamEnd(closeCode: 0, closeReason: nil) == nil)
+        #expect(BelfryStreamEnd(closeCode: 1005, closeReason: nil) == nil)
+        #expect(BelfryStreamEnd(closeCode: 1006, closeReason: nil) == nil)
     }
 }
 

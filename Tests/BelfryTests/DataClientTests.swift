@@ -257,8 +257,43 @@ import Testing
                 Issue.record("unpairing should close by policy, not \(end)")
                 return
             }
+            #expect(end == .policy(reason: BelfryCloseReason.deviceUnpaired))
             #expect(!end.shouldReconnect)
             #expect(await dataError { for try await _ in subscription {} } == .disconnected(end))
+        }
+    }
+
+    /// 0072: a permissions change that leaves the device paired is 4001, `.permissionsChanged`,
+    /// and the reconnect's `hello` lists what the device may use now.
+    @Test func aPermissionsChangeSaysReconnectAndTheNewHelloFollowsIt() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        let logs = FakeDataService(name: "logs", permissions: [.controlOwn, .logs])
+        let hub = DataHub(services: [fake, logs], clock: clock, epoch: "epoch-1")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let client = server.client(book)
+            let first = try await client.dataConnection()
+            #expect(first.capabilities.map(\.name) == ["fake", "logs"])
+            let subscription = try await first.subscribe(service: "logs", version: 1, topic: "state",
+                                                         params: state("a"), as: Sample.self)
+
+            try server.server.setPermissions([.controlOwn, .observeOthers], for: book.pin)
+            let end = await first.ended()
+            #expect(end == .permissionsChanged(reason: BelfryCloseReason.permissionsChanged))
+            #expect(end.shouldReconnect)
+            #expect(await dataError { for try await _ in subscription {} } == .disconnected(end))
+
+            let second = try await client.dataConnection()
+            #expect(second !== first)
+            #expect(second.capabilities.map(\.name) == ["fake"])
+            let refused = await dataError {
+                _ = try await second.subscribe(service: "logs", version: 1, topic: "state", params: state("a"), as: Sample.self)
+            }
+            guard case .refused(let error) = refused else {
+                Issue.record("a lost service should be refused, not \(String(describing: refused))")
+                return
+            }
+            #expect(error.code == .notPermitted)
+            second.close()
         }
     }
 
@@ -407,6 +442,12 @@ final class FakeDataSocket: BelfryDataSocket, @unchecked Sendable {
         #expect(BelfryDataConnectionEnd(closeCode: 1011, closeReason: Data("send failed".utf8)) == .failed(code: 1011, reason: "send failed"))
         #expect(BelfryDataConnectionEnd(closeCode: 1005, closeReason: nil) == .failed(code: nil, reason: ""))
         #expect(BelfryDataConnectionEnd(closeCode: 1006, closeReason: nil) == .failed(code: nil, reason: ""))
+        let changed = BelfryDataConnectionEnd(closeCode: 1005, closeReason: Data([0x0F, 0xA1]) + Data("device permissions changed".utf8))
+        #expect(changed == .permissionsChanged(reason: "device permissions changed"))
+        #expect(changed.shouldReconnect)
+        #expect(BelfryDataConnectionEnd(closeCode: 4001, closeReason: Data("changed".utf8)) == .permissionsChanged(reason: "changed"))
+        #expect(BelfryCloseCode.decode(code: 1005, reason: Data([0x0F, 0xA1])) == (4001, ""))
+        #expect(BelfryCloseCode.decode(code: 1008, reason: Data("x".utf8)) == (1008, "x"))
 
         #expect(!BelfryDataConnectionEnd.policy(reason: "").shouldReconnect)
         #expect(!BelfryDataConnectionEnd.protocolError(code: 1002, reason: "").shouldReconnect)
