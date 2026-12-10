@@ -285,6 +285,15 @@ public struct DataEventBatch<Record: Codable & Sendable>: Codable, Sendable {
         self.dropped = dropped
         self.records = records
     }
+
+    private enum CodingKeys: String, CodingKey { case dropped, records }
+
+    /// A missing `dropped` is 0 and missing `records` is empty.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        dropped = try container.decodeIfPresent(UInt64.self, forKey: .dropped) ?? 0
+        records = try container.decodeIfPresent([Record].self, forKey: .records) ?? []
+    }
 }
 
 extension DataEventBatch: Equatable where Record: Equatable {}

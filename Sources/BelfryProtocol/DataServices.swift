@@ -9,7 +9,8 @@ import Foundation
 /// - sizes and memory are bytes (`DataBytes`);
 /// - a process's CPU is percent of one core (`ProcessCPUPercent`), so it may exceed 100;
 /// - the host aggregate and each core are 0 to 100 (`HostPercent`);
-/// - times are ISO 8601 (`Date` through `BelfryJSON`);
+/// - times are ISO 8601 (`Date` through `BelfryJSON`, whole seconds; log records use `LogTime`,
+///   ISO 8601 in UTC to the microsecond);
 /// - lists arrive in a stable order (processes by pid, git entries in git's order); clients sort.
 ///
 /// Within a major version fields are only added and are optional, and a decoder ignores fields it
@@ -25,7 +26,8 @@ public enum DataServiceName {
     public static let run = "run"
 }
 
-/// The query dialects of `logs/1`, which the server names in its capability (`logs/1+macos`).
+/// The query dialects of `logs/1`, which the server names in its capability (`logs/1+macos`) and
+/// a `LogQuery` names as its one key.
 public enum LogDialect {
     /// An NSPredicate string for `/usr/bin/log`.
     public static let macOS = "macos"
