@@ -21,10 +21,29 @@ import Foundation
 /// `maxListBytes` of path text; `totalCount` always counts every entry. Paths are relative to
 /// `GitRepositoryStatus.toplevel`.
 ///
+/// A `status` subscription carries one request, `diff` with `GitDiffParams`, answering `GitDiff`:
+/// one file's unified diff, as `git diff` prints it, at most `maxDiffBytes`. The file is relative
+/// to the subscription's toplevel and must stay inside it (no `..`, no `.git`, no symlinked folder
+/// leading out). git runs with `--literal-pathspecs --no-ext-diff --no-textconv --no-color`, the
+/// file after `--`, within `scanTimeoutSeconds`. Errors: `badParams` (the file breaks the rules),
+/// `notFound` (the path isn't in a repository, or an untracked file is gone), `timedOut` (git was
+/// killed at the deadline, or macOS is asking for permission on the server's screen) and `failed`
+/// (no git, or git failed).
+///
 /// Offered only to devices with controlOwn.
 public enum GitService {
     public static let version = 1
     public static let statusTopic = "status"
+
+    /// Requests on a `status` subscription.
+    public enum Request {
+        /// `GitDiffParams`; answers `GitDiff`.
+        public static let diff = "diff"
+    }
+
+    /// The most diff text a `diff` answer carries, in bytes; past it the text is cut at a line end
+    /// and `truncated` is set.
+    public static let maxDiffBytes = 256 << 10
 
     public static let maxListEntries = 2_000
     /// The most path text, in UTF-8 bytes, all of one snapshot's lists and worktrees carry.
@@ -44,6 +63,67 @@ public struct GitStatusParams: Codable, Sendable, Equatable {
 
     public init(path: String) {
         self.path = path
+    }
+}
+
+/// The params of a `diff` request.
+public struct GitDiffParams: Codable, Sendable, Equatable {
+    /// Relative to the toplevel, as a status list has it: no leading `/`, no empty, `.`, `..` or
+    /// `.git` component, at most `FilesService.maxPathBytes`, no NUL.
+    public var file: String
+    /// The index against HEAD (`git diff --cached`). Otherwise the working tree against the index,
+    /// or, for an untracked file, the file against nothing. Absent means false.
+    public var staged: Bool
+    /// For a renamed or copied entry, the path it came from, so git pairs the two; same rules.
+    public var origPath: String?
+
+    public init(file: String, staged: Bool = false, origPath: String? = nil) {
+        self.file = file
+        self.staged = staged
+        self.origPath = origPath
+    }
+
+    private enum CodingKeys: String, CodingKey { case file, staged, origPath }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        file = try container.decode(String.self, forKey: .file)
+        staged = try container.decodeIfPresent(Bool.self, forKey: .staged) ?? false
+        origPath = try container.decodeIfPresent(String.self, forKey: .origPath)
+    }
+
+    /// Whether `path` is a repository-relative path `diff` accepts.
+    public static func isRelativePath(_ path: String) -> Bool {
+        guard !path.isEmpty, path.utf8.count <= FilesService.maxPathBytes, !path.utf8.contains(0) else { return false }
+        return path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { component in
+            !component.isEmpty && component != "." && component != ".." && component.lowercased() != ".git"
+        }
+    }
+}
+
+/// The answer to `diff`.
+public struct GitDiff: Codable, Sendable, Equatable {
+    /// git's unified diff, UTF-8 with U+FFFD for bad bytes; empty when the file has no change in
+    /// that view. Absent for a binary file.
+    public var text: String?
+    /// The text stopped at `GitService.maxDiffBytes`, at the end of a line.
+    public var truncated: Bool
+    /// git found the file binary and printed no lines for it.
+    public var binary: Bool
+
+    public init(text: String?, truncated: Bool = false, binary: Bool = false) {
+        self.text = text
+        self.truncated = truncated
+        self.binary = binary
+    }
+
+    private enum CodingKeys: String, CodingKey { case text, truncated, binary }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        binary = try container.decodeIfPresent(Bool.self, forKey: .binary) ?? false
     }
 }
 

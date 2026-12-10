@@ -11,14 +11,15 @@ import Synchronization
 /// repository), then follows the one `GitRepositoryMonitor` for that toplevel, which every path
 /// inside it shares: a folder watcher, a debounced and spaced scheduler, and the scans. Git runs
 /// only through the injected `CommandRunner`, at an absolute path, with an explicit environment.
+/// `diff` requests (`GitDiffRequest.swift`) run git on their own, off the scheduler.
 /// Offered only to controlOwn. Paths are never logged.
 public final class GitDataService: DataService {
     public let name = DataServiceName.git
     public let version = GitService.version
-    private let home: String
+    let home: String
     private let runner: any CommandRunner
     private let repositories: GitRepositories
-    private let scanner: GitScanner
+    let scanner: GitScanner
     private let watchers: FolderWatcherFactory
     private let schedule: ScanSchedule
 
@@ -203,8 +204,31 @@ struct GitScanner: Sendable {
         case interrupted
     }
 
-    private func run(_ git: String, _ arguments: [String], in folder: String, protectedPath: String,
-                     deadline: ContinuousClock.Instant, stdoutLimit: Int = CommandSpec.defaultStdoutLimit) async -> Output {
+    func run(_ git: String, _ arguments: [String], in folder: String, protectedPath: String,
+             deadline: ContinuousClock.Instant, stdoutLimit: Int = CommandSpec.defaultStdoutLimit) async -> Output {
+        switch await execute(git, arguments, in: folder, protectedPath: protectedPath, deadline: deadline, stdoutLimit: stdoutLimit) {
+        case .interrupted: return .interrupted
+        case .failed(let update): return .failed(update)
+        case .finished(let result) where result.outcome == .exited(0): return .output(result.stdout)
+        case .finished(let result):
+            if result.outcome == .outputCapped, result.stdoutTruncated {
+                return .failed(.scanFailed(.outputTooLarge, "git status wrote more than \(GitService.maxPorcelainBytes >> 20) MiB"))
+            }
+            return .failed(failure(result, protectedPath: protectedPath))
+        }
+    }
+
+    enum Execution {
+        /// It ran; it may still have failed.
+        case finished(CommandResult)
+        case failed(GitStatusUpdate)
+        case interrupted
+    }
+
+    /// Runs git; a spawn failure, a kill at the deadline or an interruption is mapped here, any
+    /// other ending is the caller's to judge.
+    func execute(_ git: String, _ arguments: [String], in folder: String, protectedPath: String,
+                 deadline: ContinuousClock.Instant, stdoutLimit: Int = CommandSpec.defaultStdoutLimit) async -> Execution {
         let remaining = ContinuousClock.now.duration(to: deadline)
         let mayPrompt = ProtectedLocations.mayPrompt(protectedPath, homes: [home])
         guard remaining > .zero else { return .failed(timedOut(mayPrompt)) }
@@ -228,29 +252,28 @@ struct GitScanner: Sendable {
             }
         }
         switch result.outcome {
-        case .exited(0):
-            return .output(result.stdout)
         case .interrupted:
             return .interrupted
         case .timedOut:
             GitDataService.logger.notice("git/1: git killed at its deadline")
             return .failed(timedOut(mayPrompt))
-        case .outputCapped:
-            if result.stdoutTruncated {
-                return .failed(.scanFailed(.outputTooLarge, "git status wrote more than \(GitService.maxPorcelainBytes >> 20) MiB"))
-            }
-            return .failed(.scanFailed(.failed, "git wrote too many errors"))
-        case .exited, .signaled:
-            let message = Self.firstLine(result.stderr)
-            if message.contains("not a git repository") || message.contains("must be run in a work tree") {
-                return .failed(.notARepository)
-            }
-            if message.contains("Operation not permitted"), mayPrompt {
-                return .failed(.scanFailed(.needsPermissionOnServer, Self.permissionMessage))
-            }
-            GitDataService.logger.notice("git/1: git failed: \(String(describing: result.outcome), privacy: .public)")
-            return .failed(.scanFailed(.failed, message.isEmpty ? "git failed" : message))
+        default:
+            return .finished(result)
         }
+    }
+
+    /// What a run that ended badly means.
+    func failure(_ result: CommandResult, protectedPath: String) -> GitStatusUpdate {
+        if result.outcome == .outputCapped { return .scanFailed(.failed, "git wrote too many errors") }
+        let message = Self.firstLine(result.stderr)
+        if message.contains("not a git repository") || message.contains("must be run in a work tree") {
+            return .notARepository
+        }
+        if message.contains("Operation not permitted"), ProtectedLocations.mayPrompt(protectedPath, homes: [home]) {
+            return .scanFailed(.needsPermissionOnServer, Self.permissionMessage)
+        }
+        GitDataService.logger.notice("git/1: git failed: \(String(describing: result.outcome), privacy: .public)")
+        return .scanFailed(.failed, message.isEmpty ? "git failed" : message)
     }
 
     private func timedOut(_ mayPrompt: Bool) -> GitStatusUpdate {
@@ -410,7 +433,7 @@ actor ScanScheduler {
 /// One `GitRepositoryMonitor` per toplevel, shared by every path inside it, made on the first
 /// follower and stopped when the last leaves.
 actor GitRepositories {
-    private let scanner: GitScanner
+    let scanner: GitScanner
     private let watchers: FolderWatcherFactory
     private let schedule: ScanSchedule
     private var monitors: [String: GitRepositoryMonitor] = [:]
@@ -455,7 +478,7 @@ actor GitRepositories {
 /// state to its listeners. A state equal to the last one (but for `scannedAt`) isn't sent again.
 actor GitRepositoryMonitor {
     nonisolated let toplevel: String
-    private let scanner: GitScanner
+    let scanner: GitScanner
     private let watchers: FolderWatcherFactory
     private let schedule: ScanSchedule
     private let stopped: @Sendable (GitRepositoryMonitor) async -> Void
