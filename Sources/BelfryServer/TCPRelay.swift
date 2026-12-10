@@ -1,6 +1,7 @@
 // TCPRelay.swift
 
 import BelfryProtocol
+import Darwin
 import HTTPCore
 import NetworkTransport
 import os
@@ -16,13 +17,18 @@ final class TCPRelay: Sendable {
     private static var logger: Logger { BelfryLogging.logger("relay") }
     private static let chunk = 64 * 1024
 
+    /// How many ports a relay on port 0 tries before giving up (see ``start()``).
+    static let bindAttempts = 8
+
     let listener: BSDSocketListener
+    let bindsWildcard: Bool
     let targetHost: String
     let targetPort: UInt16
     private let open = Mutex<(closed: Bool, connections: [ObjectIdentifier: BSDSocketTransport])>((false, [:]))
 
     init(host: String, port: UInt16, targetHost: String, targetPort: UInt16) throws {
         listener = try BSDSocketListener(configuration: .init(host: Self.bindHost(host), port: port))
+        bindsWildcard = Self.bindHost(host) == "::"
         self.targetHost = targetHost
         self.targetPort = targetPort
     }
@@ -38,9 +44,47 @@ final class TCPRelay: Sendable {
         host == "127.0.0.1" || host == "::1" || host == "localhost"
     }
 
-    /// Binds; returns the bound port.
+    /// Binds; returns the bound port. On the wildcard address it throws
+    /// `TransportError.failed(code: EADDRINUSE)` (and closes) when another socket already holds
+    /// the port on 127.0.0.1 or ::1. Darwin lets `[::]:port` bind next to such a socket, and even
+    /// picks its port for port 0 (an IPv6 wildcard's ephemeral pick skips only IPv6 sockets), but
+    /// connections to loopback then reach that other socket, not this relay.
     func start() async throws -> UInt16 {
-        try await listener.start()
+        let port = try await listener.start()
+        if bindsWildcard, !Self.loopbackIsFree(port) {
+            await listener.close()
+            throw TransportError.failed(code: EADDRINUSE)
+        }
+        return port
+    }
+
+    /// Whether no other socket holds `port` on 127.0.0.1 or ::1. A bind with `SO_REUSEADDR` (and
+    /// not `SO_REUSEPORT`) succeeds next to this relay's wildcard socket, and fails with
+    /// `EADDRINUSE` next to another socket on that exact address.
+    static func loopbackIsFree(_ port: UInt16) -> Bool {
+        var v4 = sockaddr_in()
+        v4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        v4.sin_family = sa_family_t(AF_INET)
+        v4.sin_port = port.bigEndian
+        v4.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        var v6 = sockaddr_in6()
+        v6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        v6.sin6_family = sa_family_t(AF_INET6)
+        v6.sin6_port = port.bigEndian
+        v6.sin6_addr = in6addr_loopback
+        return probeIsFree(&v4, family: AF_INET) && probeIsFree(&v6, family: AF_INET6)
+    }
+
+    private static func probeIsFree<Address>(_ address: inout Address, family: Int32) -> Bool {
+        let fd = socket(family, SOCK_STREAM, 0)
+        guard fd >= 0 else { return true }
+        defer { Darwin.close(fd) }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<Address>.size)) }
+        }
+        return bound == 0 || errno != EADDRINUSE
     }
 
     /// Relays connections until cancelled or closed.

@@ -189,11 +189,22 @@ public struct BelfryServer: Sendable {
                     return
                 }
                 guard let target = addresses.first else { throw TransportError.closed }
-                let relay = try TCPRelay(host: host, port: port, targetHost: target.host, targetPort: target.port)
-                guard await relayHolder.set(relay) else { return }
-                let bound = try await relay.start()
-                onListening(["\(TransportAddress(host: TCPRelay.bindHost(host), port: bound))"])
-                await relay.run()
+                var attempt = 1
+                while true {
+                    let relay = try TCPRelay(host: host, port: port, targetHost: target.host, targetPort: target.port)
+                    guard await relayHolder.set(relay) else { return }
+                    let bound: UInt16
+                    do {
+                        bound = try await relay.start()
+                    } catch TransportError.failed(code: EADDRINUSE) where port == 0 && attempt < TCPRelay.bindAttempts {
+                        // Port 0 landed on a port a loopback listener holds (see TCPRelay.start): take the next.
+                        attempt += 1
+                        continue
+                    }
+                    onListening(["\(TransportAddress(host: TCPRelay.bindHost(host), port: bound))"])
+                    await relay.run()
+                    return
+                }
             }
             group.addTask {
                 await shutdown()

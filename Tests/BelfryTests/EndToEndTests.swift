@@ -6,6 +6,7 @@ import BelfryProtocol
 @testable import BelfryServer
 import Foundation
 import HTTPCore
+import NetworkTransport
 import Testing
 
 /// A BelfryServer on loopback with mutual TLS and real self-signed identities.
@@ -23,7 +24,7 @@ struct LoopbackServer {
     static func start(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
                       permissions: DevicePermissions = .standard,
                       account: AccountBinding? = nil, limits: TerminalLimits = TerminalLimits(),
-                      limiter: TerminalLimiter? = nil, host: String = "127.0.0.1",
+                      limiter: TerminalLimiter? = nil, host: String = "127.0.0.1", port: UInt16 = 0,
                       dataHub: DataHub? = nil, provider: EchoProvider? = nil) async throws -> LoopbackServer {
         let serverIdentity = try serverIdentity ?? DeviceIdentity.ephemeral(name: "server")
         let devices = InMemoryPairedDeviceStore(pairedClients.enumerated().map { index, client in
@@ -32,7 +33,7 @@ struct LoopbackServer {
         })
         let provider = provider ?? EchoProvider()
         let server = BelfryServer(
-            configuration: try .init(host: host, port: 0,
+            configuration: try .init(host: host, port: port,
                                  identity: serverIdentity,
                                  info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex),
                                  limits: limits),
@@ -40,13 +41,17 @@ struct LoopbackServer {
         let (listening, listeningContinuation) = AsyncStream<[String]>.makeStream()
         let (stopSignal, stop) = AsyncStream<Void>.makeStream()
         let task = Task {
+            defer { listeningContinuation.finish() }
             try await server.run(onListening: { listeningContinuation.yield($0) }) {
                 for await _ in stopSignal { return }
             }
         }
         var iterator = listening.makeAsyncIterator()
-        let addresses = await iterator.next()
-        guard let address = addresses?.first,
+        guard let addresses = await iterator.next() else {
+            try await task.value
+            throw LoopbackError.notListening
+        }
+        guard let address = addresses.first,
               let port = address.split(separator: ":").last.flatMap({ UInt16($0) }) else {
             task.cancel()
             throw LoopbackError.notListening
@@ -294,6 +299,22 @@ final class FrameReader {
         } catch {
             try? await server.shutdown()
             throw error
+        }
+    }
+
+    /// Darwin lets `[::]:port` bind next to a socket on `127.0.0.1:port`, and loopback
+    /// connections then reach that socket: a plain HTTP server there failed the client's
+    /// handshake with -9836 (issue 0060). The relay refuses such a port instead.
+    @Test(.timeLimit(.minutes(1))) func wildcardRelayRefusesAPortALoopbackListenerHolds() async throws {
+        let paired = try DeviceIdentity.ephemeral(name: "paired")
+        for host in ["127.0.0.1", "::1"] {
+            let holder = try BSDSocketListener(configuration: .init(host: host, port: 0))
+            let port = try await holder.start()
+            #expect(!TCPRelay.loopbackIsFree(port))
+            await #expect(throws: TransportError.failed(code: EADDRINUSE)) {
+                try await LoopbackServer.start(pairedClients: [paired], host: "0.0.0.0", port: port).shutdown()
+            }
+            await holder.close()
         }
     }
 
