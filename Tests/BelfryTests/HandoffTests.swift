@@ -7,6 +7,7 @@ import BelfryServer
 @testable import BelfryShell
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @Suite struct HandoffFileTests {
@@ -148,9 +149,13 @@ final class HostUnderTest: @unchecked Sendable {
     static let host = root.appendingPathComponent(".build/debug/belfry-host-beta").path
     static let cli = root.appendingPathComponent(".build/debug/belfry-beta").path
 
+    /// The hang guard on each wait for the host: generous, so it only ever ends a hang.
+    static let guardLimit = Duration.seconds(30)
+
     let folder: URL
     let process = Process()
     let lines = Lines()
+    private let exit = ExitSignal()
     var socket: String { folder.appendingPathComponent("run/belfry.sock").path }
     var pid: Int32 { process.processIdentifier }
 
@@ -170,6 +175,15 @@ final class HostUnderTest: @unchecked Sendable {
             await withCheckedContinuation { waiters.append((condition, $0)) }
         }
 
+        /// `wait(until:)` with the hang guard; the host's output so far when it fires.
+        func wait(_ what: String, until condition: @escaping @Sendable ([String]) -> Bool) async throws {
+            do {
+                try await withHangGuard(HostUnderTest.guardLimit, what) { await self.wait(until: condition) }
+            } catch HangGuardError.timedOut(let what, _) {
+                throw HangGuardError.timedOut(what, detail: "the host printed:\n\(text)")
+            }
+        }
+
         var text: String { all.joined(separator: "\n") }
     }
 
@@ -186,24 +200,47 @@ final class HostUnderTest: @unchecked Sendable {
         process.standardOutput = output
         process.standardError = output
         process.standardInput = FileHandle.nullDevice
+        let exit = self.exit
+        process.terminationHandler = { _ in exit.fire() }
         try process.run()
+        // Not `FileHandle.bytes`: its reads are serialized process-wide, so a read waiting on
+        // another pipe that has nothing to say holds back this host's lines until it does.
+        let (stream, continuation) = AsyncStream<String>.makeStream()
+        let splitter = LineSplitter()
+        output.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                continuation.finish()
+                return
+            }
+            splitter.feed(data).forEach { continuation.yield($0) }
+        }
         let lines = self.lines
         Task.detached {
-            do {
-                for try await line in output.fileHandleForReading.bytes.lines { await lines.append(line) }
-            } catch {}
+            for await line in stream { await lines.append(line) }
         }
     }
 
     /// Until the host has printed its "listening" line `count` times (once per image).
-    func ready(_ count: Int) async {
-        await lines.wait { $0.count { $0.hasPrefix("  listening") } >= count }
+    func ready(_ count: Int) async throws {
+        try await lines.wait("listening line \(count)") { $0.count { $0.hasPrefix("  listening") } >= count }
     }
 
+    /// Until the host process has exited.
+    func exited() async throws {
+        let exit = self.exit
+        try await withHangGuard(Self.guardLimit, "the host's exit") { await exit.wait() }
+    }
+
+    /// SIGTERM, then SIGKILL if the host hasn't exited within the guard: never blocks for good.
     func stop() {
         if process.isRunning {
             process.terminate()
-            process.waitUntilExit()
+            if !exit.wait(for: Self.guardLimit) {
+                kill(pid, SIGKILL)
+                _ = exit.wait(for: Self.guardLimit)
+            }
         }
         try? FileManager.default.removeItem(at: folder)
     }
@@ -212,8 +249,11 @@ final class HostUnderTest: @unchecked Sendable {
         UnixSocketLocalTierClient(socketPath: socket, client: name)
     }
 
-    func cli(_ arguments: [String]) async -> CLIOutput {
-        await BelfryCLI.run(arguments + ["--socket", socket], context: CLIContext(environment: [:], variant: .beta))
+    func cli(_ arguments: [String]) async throws -> CLIOutput {
+        let socket = self.socket
+        return try await withHangGuard(Self.guardLimit, "belfry-beta \(arguments.joined(separator: " "))") {
+            await BelfryCLI.run(arguments + ["--socket", socket], context: CLIContext(environment: [:], variant: .beta))
+        }
     }
 
     static func freePort() throws -> UInt16 {
@@ -251,17 +291,133 @@ enum HostUnderTestError: Error {
     case noPort
 }
 
-/// Output frames until `done`, through the local tier's stream.
-func collect(_ stream: any LocalTierStream, until done: (StreamFrame, String) -> Bool) async throws -> (String, StreamFrame?) {
-    var text = ""
-    var last: StreamFrame?
-    for try await frame in stream.frames {
-        if case .output(let bytes) = frame { text += String(decoding: bytes, as: UTF8.self) }
-        if case .replay(let bytes) = frame { text += String(decoding: bytes, as: UTF8.self) }
-        last = frame
-        if done(frame, text) { break }
+/// Splits a pipe's bytes into lines; used from one serial readability handler only.
+final class LineSplitter: @unchecked Sendable {
+    private var pending = Data()
+
+    func feed(_ data: Data) -> [String] {
+        pending.append(data)
+        var lines: [String] = []
+        while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
+            lines.append(String(decoding: pending[pending.startIndex..<newline], as: UTF8.self))
+            pending.removeSubrange(pending.startIndex...newline)
+        }
+        return lines
     }
-    return (text, last)
+}
+
+/// Fires once the host process has exited; waits for that from async code or, bounded, from
+/// synchronous code.
+final class ExitSignal: Sendable {
+    private let state = Mutex<(fired: Bool, waiters: [CheckedContinuation<Void, Never>])>((false, []))
+    private let semaphore = DispatchSemaphore(value: 0)
+
+    func fire() {
+        let waiters = state.withLock { state in
+            defer { state = (true, []) }
+            return state.fired ? [] : state.waiters
+        }
+        waiters.forEach { $0.resume() }
+        semaphore.signal()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let fired = state.withLock { state in
+                if !state.fired { state.waiters.append(continuation) }
+                return state.fired
+            }
+            if fired { continuation.resume() }
+        }
+    }
+
+    /// Whether the host exited within `limit`.
+    func wait(for limit: Duration) -> Bool {
+        if state.withLock({ $0.fired }) { return true }
+        let (seconds, attoseconds) = limit.components
+        let fired = semaphore.wait(timeout: .now() + .nanoseconds(Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000))) == .success
+        if fired { semaphore.signal() }
+        return fired
+    }
+}
+
+enum HangGuardError: Error, CustomStringConvertible {
+    case timedOut(String, detail: String = "")
+
+    var description: String {
+        switch self {
+        case .timedOut(let what, let detail): "hang guard: no \(what) in time" + (detail.isEmpty ? "" : "; \(detail)")
+        }
+    }
+}
+
+/// `body`'s result, or `HangGuardError` once `limit` passes (`CancellationError` if the test is
+/// cancelled first). Either way `body` is cancelled but not awaited, so a wait that ignores
+/// cancellation (a continuation, a blocking call) still ends.
+func withHangGuard<T: Sendable>(_ limit: Duration, _ what: String,
+                                _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+    let outcome = FirstOutcome<T>()
+    let work = Task {
+        do {
+            outcome.finish(.success(try await body()))
+        } catch {
+            outcome.finish(.failure(error))
+        }
+    }
+    let timer = Task {
+        do {
+            try await Task.sleep(for: limit)
+        } catch {
+            return
+        }
+        work.cancel()
+        outcome.finish(.failure(HangGuardError.timedOut(what)))
+    }
+    defer { timer.cancel() }
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { outcome.deliver(to: $0) }
+    } onCancel: {
+        work.cancel()
+        outcome.finish(.failure(CancellationError()))
+    }
+}
+
+/// The first of several results, handed to one continuation whichever arrives first.
+final class FirstOutcome<T: Sendable>: Sendable {
+    private let state = Mutex<(result: Result<T, any Error>?, continuation: CheckedContinuation<T, any Error>?)>((nil, nil))
+
+    func finish(_ result: Result<T, any Error>) {
+        let continuation = state.withLock { state -> CheckedContinuation<T, any Error>? in
+            if state.result != nil { return nil }
+            state.result = result
+            return state.continuation
+        }
+        continuation?.resume(with: result)
+    }
+
+    func deliver(to continuation: CheckedContinuation<T, any Error>) {
+        let finished = state.withLock { state -> Result<T, any Error>? in
+            state.continuation = continuation
+            return state.result
+        }
+        if let finished { continuation.resume(with: finished) }
+    }
+}
+
+/// Output frames until `done`, through the local tier's stream, within the hang guard.
+func collect(_ stream: any LocalTierStream, until done: @escaping @Sendable (StreamFrame, String) -> Bool)
+    async throws -> (String, StreamFrame?) {
+    try await withHangGuard(HostUnderTest.guardLimit, "frame that ends the collect") {
+        var text = ""
+        var last: StreamFrame?
+        for try await frame in stream.frames {
+            if case .output(let bytes) = frame { text += String(decoding: bytes, as: UTF8.self) }
+            if case .replay(let bytes) = frame { text += String(decoding: bytes, as: UTF8.self) }
+            last = frame
+            if done(frame, text) { break }
+        }
+        return (text, last)
+    }
 }
 
 func isExit(_ frame: StreamFrame) -> Bool {
@@ -273,7 +429,7 @@ struct HostHandoffTests {
     @Test func aHandOffKeepsEveryTerminalAndItsSecrets() async throws {
         let host = try HostUnderTest()
         defer { host.stop() }
-        await host.ready(1)
+        try await host.ready(1)
         let client = host.client()
         let pid = host.pid
 
@@ -295,12 +451,12 @@ struct HostHandoffTests {
         let setup = try await admin.webSetupCode(renew: false)
         #expect(setup.state == .available && setup.code != nil)
 
-        let handoff = await host.cli(["handoff", "--json"])
+        let handoff = try await host.cli(["handoff", "--json"])
         #expect(handoff.exitCode == .ok, "\(handoff.stderr)")
         let accepted = try BelfryJSON.decoder().decode(LocalHandoffResponse.self, from: handoff.stdoutData)
         #expect(accepted.pid == pid && accepted.running == 2 && accepted.handoffs == 0)
         #expect(accepted.executable == HostUnderTest.host)
-        await host.ready(2)
+        try await host.ready(2)
 
         // The open stream was told why it ended.
         let (_, closing) = try await collect(catStream) { frame, _ in frame == .error(ShellProvider.restartingReason) }
@@ -351,7 +507,7 @@ struct HostHandoffTests {
         let descriptors = host.descriptors()
         #expect(descriptors["\(PROX_FDTYPE_VNODE)", default: 0] >= 2 && descriptors["\(PROX_FDTYPE_KQUEUE)", default: 0] >= 1)
         #expect(kill(pid, SIGUSR1) == 0)
-        await host.ready(3)
+        try await host.ready(3)
         #expect(try await client.serverStatus().handoffs == 2)
         #expect(try await admin.webSetupCode(renew: false) == setup)
         #expect(host.descriptors() == descriptors)
@@ -362,13 +518,13 @@ struct HostHandoffTests {
     @Test func aBinaryThatCantAdoptLeavesTheHostAsItWas() async throws {
         let host = try HostUnderTest()
         defer { host.stop() }
-        await host.ready(1)
+        try await host.ready(1)
         let client = host.client()
         let cat = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"]))
 
-        let echo = await host.cli(["handoff", "--executable", "/bin/echo"])
+        let echo = try await host.cli(["handoff", "--executable", "/bin/echo"])
         #expect(echo.exitCode == .failed && echo.stderr.contains("can't adopt"), "\(echo.stderr)")
-        let missing = await host.cli(["handoff", "--executable", "/nonexistent/belfry-host"])
+        let missing = try await host.cli(["handoff", "--executable", "/nonexistent/belfry-host"])
         #expect(missing.exitCode == .failed && missing.stderr.contains("not an executable"), "\(missing.stderr)")
 
         // An agent's process is refused before any check.
@@ -395,7 +551,7 @@ struct HostHandoffTests {
     @Test func aFailedExecServesOnAsBefore() async throws {
         let host = try HostUnderTest()
         defer { host.stop() }
-        await host.ready(1)
+        try await host.ready(1)
         let client = host.client()
         let cat = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"]))
         let vanishing = host.folder.appendingPathComponent("vanishing-host").path
@@ -405,8 +561,8 @@ struct HostHandoffTests {
         let admin = host.client(BelfryLocalAdmin.client)
         let accepted = try await admin.handoff(LocalHandoffRequest(executable: vanishing))
         #expect(accepted.executable == vanishing && accepted.running == 1)
-        await host.ready(2)
-        await host.lines.wait { $0.contains { $0.contains("hand-off failed: exec") } }
+        try await host.ready(2)
+        try await host.lines.wait("hand-off failed line") { $0.contains { $0.contains("hand-off failed: exec") } }
 
         let status = try await client.serverStatus()
         #expect(status.pid == host.pid && (status.handoffs ?? 0) == 0)
@@ -416,7 +572,7 @@ struct HostHandoffTests {
         await stream.close()
 
         // And a later hand-off still works.
-        let handoff = await host.cli(["handoff"])
+        let handoff = try await host.cli(["handoff"])
         #expect(handoff.exitCode == .ok, "\(handoff.stderr)")
         #expect(try await client.serverStatus().handoffs == 1)
         #expect(try await client.terminals(labels: [:]).map(\.state) == [.running])
@@ -428,7 +584,7 @@ struct HostHandoffTests {
     @Test func serverStopEndsTheHostWithExitStatusZero() async throws {
         let host = try HostUnderTest()
         defer { host.stop() }
-        await host.ready(1)
+        try await host.ready(1)
         let client = host.client()
         _ = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"]))
 
@@ -443,14 +599,15 @@ struct HostHandoffTests {
         await agentStream.close()
         #expect(try await client.serverStatus().pid == host.pid)
 
-        let process = host.process
-        let exited = Task.detached { process.waitUntilExit() }
-        let stop = await BelfryCLI.run(["server", "stop", "--yes", "--socket", host.socket],
-                                       context: CLIContext(environment: [:], variant: .beta, stopper: SignalStopper()))
+        let socket = host.socket
+        let stop = try await withHangGuard(HostUnderTest.guardLimit, "belfry-beta server stop") {
+            await BelfryCLI.run(["server", "stop", "--yes", "--socket", socket],
+                                context: CLIContext(environment: [:], variant: .beta, stopper: SignalStopper()))
+        }
         #expect(stop.exitCode == .ok, "\(stop.stderr)")
         #expect(stop.stdout == "stopped belfry-host-beta (pid \(host.pid)), ending 1 shell\n")
-        await exited.value
-        #expect(process.terminationReason == .exit && process.terminationStatus == 0)
-        await host.lines.wait { $0.contains { $0.contains("stopping, ending 1 shell") } }
+        try await host.exited()
+        #expect(host.process.terminationReason == .exit && host.process.terminationStatus == 0)
+        try await host.lines.wait("stopping line") { $0.contains { $0.contains("stopping, ending 1 shell") } }
     }
 }
