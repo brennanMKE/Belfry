@@ -213,7 +213,7 @@ final class HostUnderTest: @unchecked Sendable {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("bh-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         process.executableURL = URL(fileURLWithPath: Self.host)
-        process.arguments = ["--local-only", "--no-advertise", "--api-off", "--port", String(try Self.freePort()),
+        process.arguments = ["--local-only", "--no-advertise", "--api-off", "--port", "0",
                              "--data", folder.path]
         let output = Pipe()
         process.standardOutput = output
@@ -275,22 +275,6 @@ final class HostUnderTest: @unchecked Sendable {
         }
     }
 
-    static func freePort() throws -> UInt16 {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(fd) }
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let bound = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer in
-                Darwin.bind(fd, pointer, length) == 0 && getsockname(fd, pointer, &length) == 0
-            }
-        }
-        guard bound else { throw HostUnderTestError.noPort }
-        return UInt16(bigEndian: address.sin_port)
-    }
-
     /// The host's open fds by kind, sockets left out (clients come and go).
     func descriptors() -> [String: Int] {
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
@@ -307,7 +291,6 @@ final class HostUnderTest: @unchecked Sendable {
 
 enum HostUnderTestError: Error {
     case notBuilt
-    case noPort
 }
 
 /// Splits a pipe's bytes into lines; used from one serial readability handler only.

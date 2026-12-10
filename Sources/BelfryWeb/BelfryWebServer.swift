@@ -61,7 +61,10 @@ public struct BelfryWebServer: Sendable {
 
     public func run(onListening: @escaping @Sendable ([String]) -> Void = { _ in },
                     until shutdown: @escaping @Sendable () async -> Void) async throws {
-        let listener = try TCPListener(configuration: .init(host: configuration.host, port: configuration.port), tls: nil)
+        // BSD sockets, not `TCPListener`: under load an `NWListener` sometimes stayed in setup for
+        // over 30 s before it bound (issue 0070). The local tier binds the same way.
+        let host = configuration.host == "localhost" ? "127.0.0.1" : configuration.host
+        let listener = try BSDSocketListener(configuration: .init(host: host, port: configuration.port))
         let gate = WebGate(authenticator: authenticator, origin: origin)
         let stream = makeStream()
         let router = try makeRouter()
