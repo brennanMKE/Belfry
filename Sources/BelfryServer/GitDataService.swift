@@ -12,14 +12,16 @@ import Synchronization
 /// inside it shares: a folder watcher, a debounced and spaced scheduler, and the scans. Git runs
 /// only through the injected `CommandRunner`, at an absolute path, with an explicit environment.
 /// `diff` requests (`GitDiffRequest.swift`) run git on their own, off the scheduler. A path in a
-/// protected location, judged from its text, runs no git and starts no watcher unless the
-/// subscription sets `touch`. Offered only to controlOwn. Paths are never logged.
+/// protected location, judged from its text and then with symlinks followed, runs no git and
+/// starts no watcher unless the subscription sets `touch`. Offered only to controlOwn. Paths are
+/// never logged.
 public final class GitDataService: DataService {
     public let name = DataServiceName.git
     public let version = GitService.version
     let home: String
     /// `home`'s spellings, for the protected-location check.
     let homes: [String]
+    let lookup: LookupFileSystem
     private let runner: any CommandRunner
     private let repositories: GitRepositories
     let scanner: GitScanner
@@ -34,9 +36,10 @@ public final class GitDataService: DataService {
 
     init(runner: any CommandRunner, home: String, clock: any DataClock, watchers: @escaping FolderWatcherFactory,
          git: @escaping @Sendable () -> String?, now: @escaping @Sendable () -> Date,
-         timeout: Duration = .seconds(GitService.scanTimeoutSeconds)) {
+         timeout: Duration = .seconds(GitService.scanTimeoutSeconds), lookup: LookupFileSystem = .system) {
         self.home = home
         homes = ProtectedLocations.homeSpellings(home)
+        self.lookup = lookup
         self.runner = runner
         self.watchers = watchers
         scanner = GitScanner(runner: runner, home: home, git: git, now: now, timeout: timeout)
@@ -67,7 +70,7 @@ public final class GitDataService: DataService {
         guard let path = FilesService.expandedPath(params.path, home: home) else {
             throw DataError(code: .badParams, message: "a path is absolute or starts with ~/, at most \(FilesService.maxPathBytes) bytes")
         }
-        if Self.leftUntouched(path, params, homes: homes) {
+        if await leftUntouched(path, params) {
             return DataSubscriptionPlan(opened: DataOpened(service: name, version: version), source: "untouched \(path)",
                                         interval: .seconds(1), updates: { Self.untouchedUpdates() })
         }
@@ -78,8 +81,40 @@ public final class GitDataService: DataService {
     }
 
     /// Whether `path` is in a protected location the subscription didn't ask to touch.
-    static func leftUntouched(_ path: String, _ params: GitStatusParams, homes: [String]) -> Bool {
-        params.touch != true && ProtectedLocations.mayPromptBeforeLookup(path, homes: homes)
+    func leftUntouched(_ path: String, _ params: GitStatusParams) async -> Bool {
+        guard params.touch != true else { return false }
+        if ProtectedLocations.mayPromptBeforeLookup(path, homes: homes) { return true }
+        return await Self.walk(path, homes: homes, fileSystem: lookup)
+    }
+
+    static let walkLimit = Duration.seconds(FilesService.deadlineSeconds)
+
+    /// `ProtectedLocations.mayPromptOnLookup` on a GCD thread, since an `lstat` on a hung mount
+    /// can block; a walk still running at `walkLimit` counts as one that may prompt.
+    static func walk(_ path: String, homes: [String], fileSystem: LookupFileSystem) async -> Bool {
+        let race = LockedValue<CheckedContinuation<Bool, Never>?>(nil)
+        @Sendable func finish(_ verdict: Bool) {
+            race.withLock { continuation in
+                defer { continuation = nil }
+                return continuation
+            }?.resume(returning: verdict)
+        }
+        let timer = LockedValue<Task<Void, Never>?>(nil)
+        let verdict = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            race.withLock { $0 = continuation }
+            DispatchQueue.global(qos: .userInitiated).async {
+                finish(ProtectedLocations.mayPromptOnLookup(path, homes: homes, fileSystem: fileSystem))
+            }
+            timer.withLock {
+                $0 = Task {
+                    guard (try? await Task.sleep(for: walkLimit)) != nil else { return }
+                    logger.notice("git/1: the protected-location walk missed its limit")
+                    finish(true)
+                }
+            }
+        }
+        timer.withLock { $0 }?.cancel()
+        return verdict
     }
 
     /// The one update of a subscription left untouched; the stream stays open until it is closed.

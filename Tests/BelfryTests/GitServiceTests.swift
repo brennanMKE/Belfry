@@ -746,6 +746,48 @@ final class ManualWatchers: @unchecked Sendable {
         }
     }
 
+    @Test func aSymlinkedPathIntoAProtectedFolderSpawnsNoGit() async throws {
+        let runner = ScriptedRunner { _ in .failure(.spawnFailed(EPERM)) }
+        let lookup = RecordingLookup.fake(["/Users/cam/proj/repo": .symlink(target: "../Documents/repo"),
+                                           "/Users/cam/proj/a": .symlink(target: "b"),
+                                           "/Users/cam/proj/b": .symlink(target: "/Users/cam/Desktop"),
+                                           "/Users/cam/proj/safe": .symlink(target: "/Users/cam/Developer/repo")])
+        let service = GitDataService(runner: runner, home: "/Users/cam", clock: scanClock, watchers: watchers.factory,
+                                     git: { "/g/usr/bin/git" }, now: { Date() }, lookup: lookup.fileSystem)
+        let hub = DataHub(services: [service], clock: hubClock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let untouched = GitStatusUpdate(state: .scanFailed, failure: GitScanFailure(code: .needsPermissionOnServer,
+                                                                                        message: GitDataService.untouchedMessage,
+                                                                                        accessUnknown: true))
+            for path in ["~/proj/repo", "~/proj/repo/sub", "~/proj/a/repo"] {
+                let subscription = try await connection.subscribe(service: DataServiceName.git, version: GitService.version,
+                                                                  topic: GitService.statusTopic, params: GitStatusParams(path: path),
+                                                                  as: GitStatusUpdate.self)
+                var updates = subscription.makeAsyncIterator()
+                #expect(try await updates.next()?.value == untouched)
+                #expect(await failure {
+                    _ = try await subscription.request(GitService.Request.diff, params: GitDiffParams(file: "a.txt"), as: GitDiff.self)
+                } == .needsPermissionOnServer)
+                await subscription.close()
+            }
+            #expect(runner.commands.isEmpty)
+            #expect(watchers.watched.isEmpty)
+            #expect(lookup.paths.allSatisfy { !ProtectedLocations.mayPrompt($0, homes: ["/Users/cam"]) })
+
+            // A link that stays outside protected folders is followed as before.
+            let safe = try await connection.subscribe(service: DataServiceName.git, version: GitService.version,
+                                                      topic: GitService.statusTopic, params: GitStatusParams(path: "~/proj/safe"),
+                                                      as: GitStatusUpdate.self)
+            var updates = safe.makeAsyncIterator()
+            #expect(try await updates.next()?.value == .loading)
+            await safe.close()
+            await service.stop()
+            connection.close()
+        }
+    }
+
     @Test func protectedParamsStayOptionalOnTheWire() throws {
         let params = try BelfryJSON.decoder().decode(GitStatusParams.self, from: Data(#"{"path":"~/x"}"#.utf8))
         #expect(params.touch == nil)

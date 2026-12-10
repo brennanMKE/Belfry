@@ -145,6 +145,65 @@ final class TemporaryHome {
         #expect(ProtectedLocations.mayPromptBeforeLookup(home.real + "/Documents/repo", homes: reader.homes))
     }
 
+    @Test func symlinksIntoProtectedFoldersAreFollowedWithoutLookingInside() throws {
+        let home = try TemporaryHome()
+        try home.folder("Documents/x")
+        try home.folder("Developer/sub")
+        try home.folder("proj")
+        try home.link("proj/docs", to: home.root + "/Documents/x")
+        try home.link("proj/a", to: "b")
+        try home.link("proj/b", to: home.real + "/Desktop/x")
+        try home.link("proj/rel", to: "../Downloads/y")
+        try home.link("proj/loop1", to: "loop2")
+        try home.link("proj/loop2", to: "loop1")
+        try home.link("proj/out", to: "../Developer")
+        try home.link("proj/dangling", to: "../gone")
+        let homes = LocalFileReader(home: home.root).homes
+        let lookup = RecordingLookup(.system)
+        func guarded(_ path: String) -> Bool {
+            ProtectedLocations.mayPromptOnLookup(home.root + "/" + path, homes: homes, fileSystem: lookup.fileSystem)
+        }
+
+        #expect(guarded("proj/docs"))
+        #expect(guarded("proj/docs/inner/file"))
+        #expect(guarded("proj/a"))
+        #expect(guarded("proj/rel"))
+        #expect(guarded("proj/out/../Documents"))
+        #expect(!guarded("proj/out"))
+        #expect(!guarded("proj/out/sub"))
+        #expect(!guarded("proj/out/missing/../../Documents"))
+        #expect(!guarded("proj/dangling"))
+        #expect(!guarded("proj"))
+        let before = lookup.paths.count
+        #expect(!guarded("proj/loop1"))
+        let loopSteps = lookup.paths.count - before
+        #expect(loopSteps > ProtectedLocations.maxSymlinkHops && loopSteps < ProtectedLocations.maxSymlinkHops + 32)
+        #expect(!lookup.paths.isEmpty && lookup.paths.allSatisfy { !ProtectedLocations.mayPrompt($0, homes: homes) })
+        #expect(!lookup.paths.contains { $0.contains("/Documents") || $0.contains("/Desktop") || $0.contains("/Downloads") })
+        #expect(!ProtectedLocations.mayPromptOnLookup(home.root + "/proj/docs", homes: ["/Users/nobody"]))
+
+        // Through the data volume's spelling of the home, too.
+        #expect(ProtectedLocations.mayPrompt("/System/Volumes/Data/Users/cam/Documents/x", homes: ["/Users/cam"]))
+        #expect(!ProtectedLocations.mayPrompt("/System/Volumes/Data/Users/cam/Developer", homes: ["/Users/cam"]))
+    }
+
+    @Test func theWalkStopsAtOtherVolumesAndLinksItCannotRead() {
+        let homes = ["/Users/cam"]
+        let lookup = RecordingLookup.fake(["/Users/cam/net": .symlink(target: "/mnt/share"), "/mnt/share": .otherVolume,
+                                           "/Users/cam/odd": .unfollowable, "/Users/cam/gone": .stops,
+                                           "/Users/cam/vol": .symlink(target: "/Volumes/Backup/x")])
+        func guarded(_ path: String) -> Bool { ProtectedLocations.mayPromptOnLookup(path, homes: homes, fileSystem: lookup.fileSystem) }
+        #expect(guarded("/Users/cam/net/repo"))
+        #expect(guarded("/Users/cam/odd/x"))
+        #expect(guarded("/Users/cam/vol"))
+        #expect(!guarded("/Users/cam/gone/x/y"))
+        #expect(!guarded("/Users/cam/proj"))
+        #expect(!lookup.paths.contains("/mnt/share/repo") && !lookup.paths.contains("/Volumes/Backup/x")
+                && !lookup.paths.contains("/Users/cam/gone/x"))
+        let before = lookup.paths.count
+        #expect(guarded("/Users/cam/Desktop/x") && lookup.paths.count == before)
+    }
+
     @Test func permissionDeniedPathsAreReportedAndNotListed() throws {
         guard getuid() != 0 else { return }
         let home = try TemporaryHome()
@@ -276,6 +335,30 @@ final class RecordingFileReader: FileReader, Sendable {
     func list(_ path: String, directoriesOnly: Bool, includeHidden: Bool, limit: Int) throws(FileReadError) -> FileListing {
         calls.withLock { $0.append(path) }
         return FileListing(resolved: path, entries: [FileEntry(name: "a", kind: .file)], totalCount: 1)
+    }
+}
+
+/// A `LookupFileSystem` that records every path the walk asks about.
+final class RecordingLookup: Sendable {
+    private let base: LookupFileSystem
+    private let calls = Mutex<[String]>([])
+
+    init(_ base: LookupFileSystem) {
+        self.base = base
+    }
+
+    /// A made-up tree: the paths given answer their step, anything else is present.
+    static func fake(_ steps: [String: LookupStep]) -> RecordingLookup {
+        RecordingLookup(LookupFileSystem { steps[$0] ?? .present })
+    }
+
+    var paths: [String] { calls.withLock { $0 } }
+
+    var fileSystem: LookupFileSystem {
+        LookupFileSystem { path in
+            self.calls.withLock { $0.append(path) }
+            return self.base.step(path)
+        }
     }
 }
 
@@ -446,6 +529,80 @@ final class BlockingFileReader: FileReader, Sendable {
                                                   params: FileListParams(path: "~/Documents/repo", includeHidden: true, touch: true),
                                                   as: FileListing.self)
             #expect(listing.entries == [FileEntry(name: ".git", kind: .directory)])
+            await paths.close()
+            connection.close()
+        }
+    }
+
+    @Test func aSymlinkIntoAProtectedFolderIsAnsweredWithoutReachingTheReader() async throws {
+        let reader = RecordingFileReader()
+        let lookup = RecordingLookup.fake(["/Users/cam/proj/link": .symlink(target: "/Users/cam/Documents/x"),
+                                           "/Users/cam/proj/a": .symlink(target: "b"),
+                                           "/Users/cam/proj/b": .symlink(target: "/Users/cam/Desktop/x"),
+                                           "/Users/cam/proj/rel": .symlink(target: "../Downloads/y"),
+                                           "/Users/cam/proj/loop": .symlink(target: "loop"),
+                                           "/Users/cam/proj/out": .symlink(target: "../Developer")])
+        let hub = DataHub(services: [FilesDataService(reader: reader, lookup: lookup.fileSystem, clock: clock, readFinished: nil)], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            func stat(_ path: String, touch: Bool? = nil) async throws -> FileStat {
+                try await paths.request(FilesService.Request.stat, params: FileStatParams(path: path, touch: touch), as: FileStat.self)
+            }
+            func list(_ path: String, touch: Bool? = nil) async -> DataErrorCode? {
+                await failure { _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: path, touch: touch), as: FileListing.self) }
+            }
+
+            for path in ["link", "link/inner", "a", "rel"] {
+                #expect(try await stat("~/proj/" + path) == FileStat(resolved: "/Users/cam/proj/" + path, exists: false, readable: false,
+                                                                      home: "/Users/cam", homeRelative: "~/proj/" + path,
+                                                                      protected: true, accessUnknown: true))
+                #expect(await list("~/proj/" + path) == .needsPermissionOnServer)
+            }
+            #expect(reader.paths.isEmpty)
+            #expect(lookup.paths.allSatisfy { !ProtectedLocations.mayPrompt($0, homes: ["/Users/cam"]) })
+
+            // A loop, and a link that stays outside protected folders, reach the reader as before.
+            #expect(try await stat("~/proj/loop").accessUnknown == nil)
+            #expect(try await stat("~/proj/out").accessUnknown == nil)
+            #expect(await list("~/proj/out") == nil)
+            #expect(reader.paths == ["/Users/cam/proj/loop", "/Users/cam/proj/out", "/Users/cam/proj/out"])
+
+            // touch skips the walk.
+            let walked = lookup.paths.count
+            #expect(try await stat("~/proj/link", touch: true).accessUnknown == nil)
+            #expect(await list("~/proj/link", touch: true) == nil)
+            #expect(lookup.paths.count == walked)
+            #expect(reader.paths.suffix(2) == ["/Users/cam/proj/link", "/Users/cam/proj/link"])
+            await paths.close()
+            connection.close()
+        }
+    }
+
+    @Test func aRealSymlinkIntoAProtectedFolderIsOnlyFollowedWhenAsked() async throws {
+        let home = try TemporaryHome()
+        try home.folder("Documents/repo/.git")
+        try home.folder("proj")
+        try home.link("proj/link", to: "../Documents/repo")
+        try home.link("proj/loop", to: "loop")
+        let hub = DataHub(services: [FilesDataService(reader: LocalFileReader(home: home.root), clock: clock)], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            let untouched = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/proj/link"), as: FileStat.self)
+            #expect(untouched == FileStat(resolved: home.real + "/proj/link", exists: false, readable: false, home: home.real,
+                                          homeRelative: "~/proj/link", protected: true, accessUnknown: true))
+            let touched = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/proj/link", touch: true),
+                                                  as: FileStat.self)
+            #expect(touched == FileStat(resolved: home.real + "/Documents/repo", exists: true, kind: .directory, readable: true, home: home.real,
+                                        homeRelative: "~/Documents/repo", repositoryToplevel: home.real + "/Documents/repo", protected: true))
+            let loop = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/proj/loop"), as: FileStat.self)
+            #expect(loop.accessUnknown == nil && loop.kind == .symlink && !loop.readable)
+            #expect(await failure {
+                _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~/proj/loop"), as: FileListing.self)
+            } == .notFound)
             await paths.close()
             connection.close()
         }

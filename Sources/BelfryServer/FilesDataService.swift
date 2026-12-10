@@ -11,12 +11,15 @@ import Synchronization
 /// privacy prompt on the server can hold a read but never the hub. A read that misses the
 /// deadline is abandoned (it still counts against `maxConcurrentReads` until it returns) and the
 /// request fails `timedOut`. A path in a protected location never reaches the reader unless the
-/// request sets `touch`: `stat` answers `accessUnknown` and `list` fails `needsPermissionOnServer`
-/// (`ProtectedLocations.mayPromptBeforeLookup`). Offered only to controlOwn. Paths are never logged.
+/// request sets `touch`: `stat` answers `accessUnknown` and `list` fails `needsPermissionOnServer`.
+/// A path whose text is protected is answered at once (`ProtectedLocations.mayPromptBeforeLookup`);
+/// any other is first walked with symlinks followed (`mayPromptOnLookup`) inside its read, since
+/// that walk touches the disk. Offered only to controlOwn. Paths are never logged.
 public final class FilesDataService: DataService {
     public let name = DataServiceName.files
     public let version = FilesService.version
     private let reader: any FileReader
+    private let lookup: LookupFileSystem
     private let clock: any DataClock
     private let deadline: Duration
     private let maxConcurrentReads: Int
@@ -30,9 +33,11 @@ public final class FilesDataService: DataService {
         self.init(reader: reader, clock: clock, deadline: deadline, maxConcurrentReads: maxConcurrentReads, readFinished: nil)
     }
 
-    init(reader: any FileReader, clock: any DataClock, deadline: Duration, maxConcurrentReads: Int,
+    init(reader: any FileReader, lookup: LookupFileSystem = .system, clock: any DataClock,
+         deadline: Duration = .seconds(FilesService.deadlineSeconds), maxConcurrentReads: Int = FilesService.maxConcurrentReads,
          readFinished: (@Sendable () -> Void)?) {
         self.reader = reader
+        self.lookup = lookup
         self.clock = clock
         self.deadline = deadline
         self.maxConcurrentReads = maxConcurrentReads
@@ -54,15 +59,21 @@ public final class FilesDataService: DataService {
 
     public func request(_ request: DataRequest, on open: DataOpen, for caller: Caller) async throws(DataError) -> JSONValue {
         let reader = self.reader
+        let lookup = self.lookup
         let value: any Encodable & Sendable
         switch request.name {
         case FilesService.Request.stat:
             let params: FileStatParams = try Self.decode(request.params, "params are {path}")
             let path = try expanded(params.path)
-            if params.touch != true, ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes) {
-                value = untouched(path)
-            } else {
+            let untouched = untouched(path)
+            if params.touch == true {
                 value = try await read { .success(reader.stat(path)) }
+            } else if ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes) {
+                value = untouched
+            } else {
+                value = try await read {
+                    .success(ProtectedLocations.mayPromptOnLookup(path, homes: reader.homes, fileSystem: lookup) ? untouched : reader.stat(path))
+                }
             }
         case FilesService.Request.list:
             let params: FileListParams = try Self.decode(request.params, "params are {path, directoriesOnly?, includeHidden?}")
@@ -70,9 +81,13 @@ public final class FilesDataService: DataService {
             if params.touch != true, ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes) {
                 throw DataError(code: .needsPermissionOnServer, message: Self.protectedMessage)
             }
+            let walk = params.touch != true
             let directoriesOnly = params.directoriesOnly ?? false
             let includeHidden = params.includeHidden ?? false
             value = try await read { () -> Result<FileListing, DataError> in
+                if walk, ProtectedLocations.mayPromptOnLookup(path, homes: reader.homes, fileSystem: lookup) {
+                    return .failure(DataError(code: .needsPermissionOnServer, message: Self.protectedMessage))
+                }
                 do throws(FileReadError) {
                     return .success(try reader.list(path, directoriesOnly: directoriesOnly, includeHidden: includeHidden,
                                                     limit: FilesService.maxListEntries))
@@ -97,7 +112,7 @@ public final class FilesDataService: DataService {
         return expanded
     }
 
-    /// The answer for a protected path left untouched: what its text alone says.
+    /// The answer for a protected path left untouched: what its text alone says, symlinks unresolved.
     private func untouched(_ path: String) -> FileStat {
         let resolved = FilesService.normalizedPath(path)
         let home = reader.home
