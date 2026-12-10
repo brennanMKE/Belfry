@@ -1,7 +1,9 @@
 // Logging.swift
 
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Synchronization
 
 /// The `os.Logger` subsystem every Belfry library logs under. An executable calls
@@ -22,9 +24,11 @@ public enum BelfryLogging {
         configured.withLock { $0 } ?? defaultSubsystem
     }
 
+    #if canImport(os)
     public static func logger(_ category: String) -> Logger {
         Logger(subsystem: subsystem, category: category)
     }
+    #endif
 }
 
 /// The text of Belfry's persisted log lines, apart from the logging so tests can read it. Takes
