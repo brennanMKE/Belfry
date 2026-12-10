@@ -275,6 +275,7 @@ import Testing
             // The device creator controls its creatorOnly terminal by its key alone.
             let stream = client.stream(tagged.id, role: .controller)
             let frames = FrameReader(stream)
+            #expect(try await frames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await frames.next() == .replayEnd)
             _ = try await frames.next()
             try await stream.ping()
@@ -288,6 +289,7 @@ import Testing
             #expect(try await client.terminals(labels: ["agora.task": "7"]).first?.attention.level == .question)
 
             let observer = FrameReader(client.stream(tagged.id, role: .observer))
+            #expect(try await observer.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await observer.next() == .replay(Data("hi".utf8)))
             #expect(try await observer.next() == .replayEnd)
             _ = try await observer.next()

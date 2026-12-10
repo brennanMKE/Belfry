@@ -260,6 +260,7 @@ public struct BelfryServer: Sendable {
     static func features(of provider: any PTYProvider) -> [String] {
         (provider.attachesIfUncontrolled ? [ServerCapability.streamIfUncontrolled] : [])
             + (provider.tracksOutputOffsets ? [ServerCapability.streamReplayTruncation] : [])
+            + [ServerCapability.streamGeometryFirst]
     }
 
     func makeRouter() throws -> Router {
@@ -659,6 +660,9 @@ public struct BelfryServer: Sendable {
             frames.append(.replayPosition(position))
             replay = replay.suffix(Int(end - position.start))
         }
+        // First so a client sizes its screen before drawing the replay; again after `replayEnd`
+        // for clients that read it there.
+        frames.append(.geometry(attachment.grid))
         frames += stride(from: 0, to: replay.count, by: replayChunkSize).map { offset in
             let start = replay.startIndex + offset
             return .replay(Data(replay[start..<min(start + replayChunkSize, replay.endIndex)]))

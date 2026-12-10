@@ -360,11 +360,11 @@ struct WebServerTests {
         let socket = URLSession.shared.webSocketTask(with: stream)
         socket.resume()
         var kinds: [StreamFrame] = []
-        while kinds.count < 2 {
+        while kinds.count < 3 {
             guard case .data(let data) = try await socket.receive() else { continue }
             kinds.append(try StreamFrame(decoding: data))
         }
-        #expect(kinds == [.replayEnd, .geometry(TerminalGrid(columns: 80, rows: 24))])
+        #expect(kinds == [.geometry(TerminalGrid(columns: 80, rows: 24)), .replayEnd, .geometry(TerminalGrid(columns: 80, rows: 24))])
         socket.cancel(with: .normalClosure, reason: nil)
 
         server.stop.yield()

@@ -468,6 +468,7 @@ final class TokenSource: Sendable {
             #expect(try await client.terminals().map(\.id) == [created.id])
             #expect(tokens.needs == [.recentSignIn(maxAge: nil), .signedIn])
             let controller = FrameReader(client.stream(created.id, role: .controller))
+            #expect(try await controller.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await controller.next() == .replayEnd)
             _ = try await controller.next()
 
@@ -509,6 +510,7 @@ final class TokenSource: Sendable {
             // Observing and listing need only a valid token.
             #expect(try await client.terminals().map(\.id) == [created.id])
             let observer = FrameReader(client.stream(created.id, role: .observer))
+            #expect(try await observer.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await observer.next() == .replayEnd)
             _ = try await observer.next()
 

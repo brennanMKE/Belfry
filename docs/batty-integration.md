@@ -311,11 +311,15 @@ Server to client, always in this order:
 
 0. `replayPosition(ReplayPosition)`, only when the client sent `since` (see "Reattaching without
    losing output", issue 0086).
+0. `geometry(TerminalGrid)`: the PTY grid at attach, before any replay so a client sizes its
+   screen first (issue 0089, `ServerCapability.streamGeometryFirst`, `"stream.geometryFirst"`).
+   An observer draws the replay at this grid.
 1. `replay(Data)`: scrollback captured at attach, in chunks of at most 64 KiB. Zero or more.
 2. `replayEnd`: exactly one, even when there was no replay. **Batty must feed `replay` bytes
    through its replay path, which suppresses terminal query replies (DA, DSR), and switch to the
    live path at `replayEnd`.**
-3. `geometry(TerminalGrid)`: the PTY grid at attach. `TerminalGrid` is columns, rows, pixel
+3. `geometry(TerminalGrid)`: the PTY grid at attach again (the same value), kept for clients
+   that read it here. `TerminalGrid` is columns, rows, pixel
    width and pixel height (UInt16 each; pixels 0 when unknown).
 4. `status(TerminalStatusReport)`, only when the terminal has attention or a status.
 5. Live frames: `output(Data)`, `geometry` (on every controller resize; observers render that
@@ -331,7 +335,7 @@ Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 
 16 (just before a refusal's `error` frame, issue 0087). Kinds are only ever added, never renumbered; **a client skips a kind
 it doesn't know** (`BelfryStream` does; the web UI does). Integers are big-endian.
 
-The server builds 1 to 4 itself from the attachment's `replay`, `grid` and `statusReport`, and drops
+The server builds 0 to 4 itself from the attachment's `replay`, `grid` and `statusReport`, and drops
 replay frames a provider puts in its live `frames`, so the ordering holds whatever the provider
 does. The provider must take the replay snapshot and the live subscription atomically.
 
@@ -1288,6 +1292,17 @@ revision of https://github.com/brennanMKE/Belfry.
   changes:** on a refused attach, take the `reason` of a `refusal` frame when one arrived and
   fall back to the text otherwise; an exhaustive `switch` over `PTYProviderError` needs the new
   case.
+
+- 2026-12-10 (#0089): `geometry` before the replay, see "Stream". BelfryProtocol:
+  `ServerCapability.streamGeometryFirst` (`"stream.geometryFirst"`), listed by every server from
+  this build on, after the other `stream.*` features. BelfryServer: `openingFrames` sends
+  `geometry` after `replayPosition` (when asked for) and before the first `replay`, and still
+  after `replayEnd`. Wire: one extra `geometry` frame per attach; nothing removed or reordered
+  among the existing frames. **Batty changes (#0845):** when
+  `info.offers(ServerCapability.streamGeometryFirst)`, size the observer's screen from the first
+  `geometry` and draw the replay as it arrives; otherwise hold the replay until the `geometry`
+  after `replayEnd` as now. A client that counts frames before `replayEnd`, or compares
+  `ServerInfo.capabilities` as a whole list, sees the extra entry.
 
 ## Later: multiplexed connection
 

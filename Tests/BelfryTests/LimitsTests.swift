@@ -343,6 +343,7 @@ struct ForgetfulProvider: PTYProvider {
             #expect(try await second.next() == .error("terminal \(created.id) already has 1 observers"))
             let controller = client.stream(created.id, role: .controller)
             let controllerReader = FrameReader(controller)
+            #expect(try await controllerReader.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await controllerReader.next() == .replayEnd)
             first.close()
             controller.close()

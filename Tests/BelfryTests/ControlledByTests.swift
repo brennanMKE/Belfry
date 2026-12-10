@@ -171,6 +171,7 @@ struct ControlledByTests {
 
             let stale = staleClient.stream(created.id, role: .controller, ifUncontrolled: true)
             let staleFrames = FrameReader(stale)
+            #expect(try await staleFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await staleFrames.next() == .replayEnd)
             _ = try await staleFrames.next()
             var listed = try #require(try await relaunched.terminals().first)
@@ -180,6 +181,7 @@ struct ControlledByTests {
             // The same device: taken, and the stale stream is demoted.
             let fresh = relaunched.stream(created.id, role: .controller, ifUncontrolled: true)
             let freshFrames = FrameReader(fresh)
+            #expect(try await freshFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await freshFrames.next() == .replayEnd)
             #expect(try await staleFrames.next() == .role(.observer))
             _ = try await freshFrames.next()

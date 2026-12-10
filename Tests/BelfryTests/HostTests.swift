@@ -245,7 +245,7 @@ struct RunningHost {
             let info = try await client.info()
             #expect(info.keyHash == serverPin.hex)
             #expect(info.platform == ServerPlatform.current() && info.platform?.os == .macOS)
-            #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation]
+            #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst]
                 + Self.hostCapabilities)
             let created = try await client.create(CreateTerminalRequest(command: "cat"))
             #expect(created.creator == .device(name: "Batty on book", keyHash: book.pin.hex))

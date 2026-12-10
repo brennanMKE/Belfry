@@ -52,6 +52,9 @@ public enum ServerCapability {
     /// `/v1/stream` accepts `since` and `resume` (`StreamReplayRequest`) and answers with a
     /// `.replayPosition` frame. A server without it ignores both and sends no such frame.
     public static let streamReplayTruncation = "stream.replayTruncation"
+    /// Every `/v1/stream` attach sends `geometry` before any `replay` frame (after
+    /// `replayPosition`), as well as after `replayEnd`. A server without it sends it only after.
+    public static let streamGeometryFirst = "stream.geometryFirst"
     /// `logs/1` `show` honours `LogShowParams.until`. Listed only alongside a `logs/1` entry.
     public static let logsShowUntil = "logs.showUntil"
 }

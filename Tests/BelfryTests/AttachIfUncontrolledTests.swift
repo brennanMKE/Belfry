@@ -36,16 +36,16 @@ struct AttachIfUncontrolledTests {
         #expect(newer.offers(ServerCapability.streamIfUncontrolled))
         #expect(newer.dataCapabilities == [DataCapability(name: "host", major: 1)])
 
-        let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation]
+        let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst]
         #expect(BelfryServer.features(of: EchoProvider()) == both)
         #expect(BelfryServer.features(of: ShellProviderTests().makeProvider()) == both)
-        #expect(BelfryServer.features(of: ForgetfulProvider(base: EchoProvider())).isEmpty)
+        #expect(BelfryServer.features(of: ForgetfulProvider(base: EchoProvider())) == [ServerCapability.streamGeometryFirst])
     }
 
     @Test func theLocalTierAdvertisesItToo() async throws {
-        let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation]
+        let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst]
         for (provider, expected) in [(EchoProvider() as any PTYProvider, both),
-                                     (ForgetfulProvider(base: EchoProvider()), nil)] {
+                                     (ForgetfulProvider(base: EchoProvider()), [ServerCapability.streamGeometryFirst])] {
             let server = try await LocalSocketServer.start(provider: provider)
             let response = try await rawRequest(server.path, .get, BelfryPaths.info)
             #expect(response.code == 200)
@@ -164,6 +164,7 @@ struct AttachIfUncontrolledTests {
             // Free: attaches as controller, as role=controller would.
             let mine = bookClient.stream(created.id, role: .controller, ifUncontrolled: true)
             let mineFrames = FrameReader(mine)
+            #expect(try await mineFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await mineFrames.next() == .replayEnd)
             _ = try await mineFrames.next()
 
@@ -183,6 +184,7 @@ struct AttachIfUncontrolledTests {
 
             // The fallback: an observer attach works.
             let watching = FrameReader(otherClient.stream(created.id, role: .observer))
+            #expect(try await watching.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await watching.next() == .replay(Data("still batty".utf8)))
 
             // The flag on an observer is refused by policy.
@@ -192,6 +194,7 @@ struct AttachIfUncontrolledTests {
 
             // role=controller without the flag still takes control.
             let taker = FrameReader(otherClient.stream(created.id, role: .controller))
+            #expect(try await taker.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await taker.next() == .replay(Data("still batty".utf8)))
             #expect(await localFrames.next() == .role(.observer))
         }

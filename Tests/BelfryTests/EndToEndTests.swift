@@ -164,9 +164,11 @@ final class FrameReader {
             let created = try await bookClient.create(CreateTerminalRequest(command: "echo"))
             let bookStream = bookClient.stream(created.id, role: .controller)
             let bookFrames = FrameReader(bookStream)
+            #expect(try await bookFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await bookFrames.next() == .replayEnd)
             _ = try await bookFrames.next()
             let airFrames = FrameReader(airClient.stream(created.id, role: .observer))
+            #expect(try await airFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await airFrames.next() == .replayEnd)
             _ = try await airFrames.next()
             #expect(server.server.liveStreams.count == 2)
@@ -193,9 +195,10 @@ final class FrameReader {
         #expect(created.state == .running)
         #expect(try await client.terminals().map(\.id) == [created.id])
 
-        // Controller: no replay yet, then the grid, then live echo.
+        // Controller: the grid, no replay yet, the grid again, then live echo.
         let controller = client.stream(created.id, role: .controller)
         let controllerFrames = FrameReader(controller)
+        #expect(try await controllerFrames.next() == .geometry(TerminalGrid(columns: 100, rows: 30, pixelWidth: 1000, pixelHeight: 600)))
         #expect(try await controllerFrames.next() == .replayEnd)
         #expect(try await controllerFrames.next() == .geometry(TerminalGrid(columns: 100, rows: 30, pixelWidth: 1000, pixelHeight: 600)))
         try await controller.send(.input(Data("hi".utf8)))
@@ -204,6 +207,7 @@ final class FrameReader {
         // Observer: the earlier output arrives as replay, marked as such.
         let observer = client.stream(created.id, role: .observer)
         let observerFrames = FrameReader(observer)
+        #expect(try await observerFrames.next() == .geometry(TerminalGrid(columns: 100, rows: 30, pixelWidth: 1000, pixelHeight: 600)))
         #expect(try await observerFrames.next() == .replay(Data("hi".utf8)))
         #expect(try await observerFrames.next() == .replayEnd)
         #expect(try await observerFrames.next() == .geometry(TerminalGrid(columns: 100, rows: 30, pixelWidth: 1000, pixelHeight: 600)))
@@ -228,6 +232,7 @@ final class FrameReader {
         // A second controller demotes the first, whose input is then refused.
         let second = client.stream(created.id, role: .controller)
         let secondFrames = FrameReader(second)
+        #expect(try await secondFrames.next() == .geometry(TerminalGrid(columns: 120, rows: 40, pixelWidth: 1200, pixelHeight: 800)))
         #expect(try await secondFrames.next() == .replay(Data("hi!".utf8)))
         #expect(try await secondFrames.next() == .replayEnd)
         #expect(try await secondFrames.next() == .geometry(TerminalGrid(columns: 120, rows: 40, pixelWidth: 1200, pixelHeight: 800)))
@@ -245,6 +250,7 @@ final class FrameReader {
         #expect(try await client.terminals().first?.state == .running)
         let again = client.stream(created.id, role: .observer)
         let againFrames = FrameReader(again)
+        #expect(try await againFrames.next() == .geometry(TerminalGrid(columns: 120, rows: 40, pixelWidth: 1200, pixelHeight: 800)))
         #expect(try await againFrames.next() == .replay(Data("hi!".utf8)))
         #expect(try await againFrames.next() == .replayEnd)
         _ = try await againFrames.next()
@@ -285,6 +291,7 @@ final class FrameReader {
             let created = try await client.create(CreateTerminalRequest(command: "echo", columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480))
             let controller = client.stream(created.id, role: .controller)
             let frames = FrameReader(controller)
+            #expect(try await frames.next() == .geometry(TerminalGrid(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480)))
             #expect(try await frames.next() == .replayEnd)
             _ = try await frames.next()
             let payload = Data((0..<200_000).map { UInt8($0 % 251) })

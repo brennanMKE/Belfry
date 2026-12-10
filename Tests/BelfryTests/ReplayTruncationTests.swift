@@ -113,13 +113,14 @@ struct ReplayTruncationTests {
         #expect(cursor.offset == 12)
     }
 
-    /// Without `since` the opening frames are what they were before this issue, byte for byte.
-    @Test func withoutItTheFramesAreUnchanged() async throws {
+    /// Without `since` there is no position frame: geometry, replay, replayEnd, geometry, byte for byte.
+    @Test func withoutSinceThereIsNoPosition() async throws {
         let provider = EchoProvider()
         let created = try await provider.create(CreateTerminalRequest(columns: 80, rows: 24), for: book)
         await provider.print(bytes("hello"), to: created.id)
         let attachment = try await provider.attach(created.id, role: .observer, for: book)
-        let expected = [Data([8]) + bytes("hello"), Data([9]), Data([4, 0, 80, 0, 24, 0, 0, 0, 0])]
+        let geometry = Data([4, 0, 80, 0, 24, 0, 0, 0, 0])
+        let expected = [geometry, Data([8]) + bytes("hello"), Data([9]), geometry]
         #expect(BelfryServer.openingFrames(for: attachment).map { $0.encoded() } == expected)
         #expect(LocalTier.openingFrames(for: attachment).map { $0.encoded() } == expected)
     }
@@ -145,22 +146,24 @@ struct ReplayTruncationTests {
         let created = try await provider.create(CreateTerminalRequest(), for: batty)
         await provider.print(bytes("helloabc"), to: created.id)
         let first = try await tier.attach(created.id, role: .controller, replay: StreamReplayRequest(since: 0), for: batty, secret: nil)
-        #expect(LocalTier.openingFrames(for: first, replay: StreamReplayRequest(since: 0)).prefix(3)
-            == [.replayPosition(ReplayPosition(start: 0, end: 8, truncated: false, droppedBytes: 0)), .replay(bytes("helloabc")), .replayEnd])
+        #expect(LocalTier.openingFrames(for: first, replay: StreamReplayRequest(since: 0)).prefix(4)
+            == [.replayPosition(ReplayPosition(start: 0, end: 8, truncated: false, droppedBytes: 0)), .geometry(first.grid),
+                .replay(bytes("helloabc")), .replayEnd])
         await first.detach()
 
         await provider.print(bytes("defgh"), to: created.id)
         let resumed = StreamReplayRequest(since: 8, resume: true)
         let second = try await tier.attach(created.id, role: .controller, replay: resumed, for: batty, secret: nil)
-        #expect(LocalTier.openingFrames(for: second, replay: resumed).prefix(3)
-            == [.replayPosition(ReplayPosition(start: 8, end: 13, truncated: false, droppedBytes: 0)), .replay(bytes("defgh")), .replayEnd])
+        #expect(LocalTier.openingFrames(for: second, replay: resumed).prefix(4)
+            == [.replayPosition(ReplayPosition(start: 8, end: 13, truncated: false, droppedBytes: 0)), .geometry(second.grid),
+                .replay(bytes("defgh")), .replayEnd])
         await second.detach()
 
         let stale = StreamReplayRequest(since: 2, resume: true)
         let third = try await tier.attach(created.id, role: .controller, replay: stale, for: batty, secret: nil)
-        #expect(LocalTier.openingFrames(for: third, replay: stale).prefix(3)
-            == [.replayPosition(ReplayPosition(start: 5, end: 13, truncated: true, droppedBytes: 3)), .replay(bytes("abcdefgh")),
-                .replayEnd])
+        #expect(LocalTier.openingFrames(for: third, replay: stale).prefix(4)
+            == [.replayPosition(ReplayPosition(start: 5, end: 13, truncated: true, droppedBytes: 3)), .geometry(third.grid),
+                .replay(bytes("abcdefgh")), .replayEnd])
 
         // A since past the output is refused before attaching: the controller keeps control.
         await #expect(throws: PTYProviderError.refused(StreamRefusal(reason: "sincePastEnd", message: "since 14 is past the terminal's output (13)"))) {
@@ -186,6 +189,7 @@ struct ReplayTruncationTests {
             let first = client.stream(created.id, role: .controller, replay: StreamReplayRequest(since: 0))
             let firstFrames = FrameReader(first)
             #expect(try await firstFrames.next() == .replayPosition(ReplayPosition(start: 0, end: 5, truncated: false, droppedBytes: 0)))
+            #expect(try await firstFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await firstFrames.next() == .replay(bytes("hello")))
             #expect(try await firstFrames.next() == .replayEnd)
             _ = try await firstFrames.next()
@@ -201,6 +205,7 @@ struct ReplayTruncationTests {
             let resumed = client.stream(created.id, role: .controller, replay: StreamReplayRequest(since: lastSeen, resume: true))
             let resumedFrames = FrameReader(resumed)
             #expect(try await resumedFrames.next() == .replayPosition(ReplayPosition(start: 8, end: 11, truncated: false, droppedBytes: 0)))
+            #expect(try await resumedFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await resumedFrames.next() == .replay(bytes("def")))
             #expect(try await resumedFrames.next() == .replayEnd)
             #expect(resumed.outputOffset == 11)
@@ -208,12 +213,14 @@ struct ReplayTruncationTests {
             // Without resume, the whole buffer, still not truncated.
             let full = FrameReader(client.stream(created.id, role: .observer, replay: StreamReplayRequest(since: lastSeen)))
             #expect(try await full.next() == .replayPosition(ReplayPosition(start: 3, end: 11, truncated: false, droppedBytes: 0)))
+            #expect(try await full.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await full.next() == .replay(bytes("loabcdef")))
 
             // More than the buffer while away from offset 11: 2 bytes dropped.
             await server.provider.print(bytes("0123456789"), to: created.id)
             let late = FrameReader(client.stream(created.id, role: .observer, replay: StreamReplayRequest(since: 11, resume: true)))
             #expect(try await late.next() == .replayPosition(ReplayPosition(start: 13, end: 21, truncated: true, droppedBytes: 2)))
+            #expect(try await late.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await late.next() == .replay(bytes("23456789")))
             #expect(try await late.next() == .replayEnd)
 
@@ -230,6 +237,7 @@ struct ReplayTruncationTests {
             // Without since: no position frame and no offset.
             let plain = client.stream(created.id, role: .observer)
             let plainFrames = FrameReader(plain)
+            #expect(try await plainFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await plainFrames.next() == .replay(bytes("23456789")))
             #expect(try await plainFrames.next() == .replayEnd)
             #expect(plain.replayPosition == nil && plain.outputOffset == nil)
@@ -246,6 +254,7 @@ struct ReplayTruncationTests {
         let stream = try await client.attach(created.id, role: .observer, replay: StreamReplayRequest(since: 1, resume: true), secret: nil)
         var frames = stream.frames.makeAsyncIterator()
         #expect(try await frames.next() == .replayPosition(ReplayPosition(start: 1, end: 2, truncated: false, droppedBytes: 0)))
+        #expect(try await frames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
         #expect(try await frames.next() == .replay(bytes("i")))
         #expect(try await frames.next() == .replayEnd)
         await stream.close()
@@ -292,8 +301,9 @@ struct ReplayTruncationTests {
         #expect(await provider.outputOffset(of: info.id) == lastSeen)
         let resumed = StreamReplayRequest(since: lastSeen, resume: true)
         let quick = try await provider.attach(info.id, role: .observer, for: book)
-        #expect(BelfryServer.openingFrames(for: quick, replay: resumed).prefix(2)
-            == [.replayPosition(ReplayPosition(start: lastSeen, end: lastSeen, truncated: false, droppedBytes: 0)), .replayEnd])
+        #expect(BelfryServer.openingFrames(for: quick, replay: resumed).prefix(3)
+            == [.replayPosition(ReplayPosition(start: lastSeen, end: lastSeen, truncated: false, droppedBytes: 0)), .geometry(quick.grid),
+                .replayEnd])
         await quick.detach()
 
         // 404 bytes (the echo and cat's copy) against a 64-byte buffer.
@@ -305,7 +315,8 @@ struct ReplayTruncationTests {
         let frames = BelfryServer.openingFrames(for: late, replay: resumed)
         #expect(frames.first == .replayPosition(ReplayPosition(start: end - 64, end: end, truncated: true,
                                                                droppedBytes: end - 64 - lastSeen)))
-        #expect(frames.dropFirst().first == .replay(Data(repeating: UInt8(ascii: "a"), count: 62) + bytes("\r\n")))
+        #expect(frames.dropFirst().first == .geometry(late.grid))
+        #expect(frames.dropFirst(2).first == .replay(Data(repeating: UInt8(ascii: "a"), count: 62) + bytes("\r\n")))
         await late.detach()
         try await provider.terminate(info.id, by: book)
     }

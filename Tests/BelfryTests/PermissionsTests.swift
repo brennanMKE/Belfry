@@ -144,6 +144,7 @@ extension Caller.Action {
             }
             try await expectRefused(airClient.stream(created.id, role: .controller), notTheirs)
             let observer = FrameReader(airClient.stream(created.id, role: .observer))
+            #expect(try await observer.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await observer.next() == .replayEnd)
             _ = try await observer.next()
 
@@ -155,6 +156,7 @@ extension Caller.Action {
             try server.server.setPermissions(.standard.union(.observeLocal), for: air.pin)
             #expect(try await airClient.terminals().map(\.id).sorted() == [created.id, local.id].sorted())
             let localObserver = FrameReader(airClient.stream(local.id, role: .observer))
+            #expect(try await localObserver.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await localObserver.next() == .replayEnd)
             try await expectRefused(airClient.stream(local.id, role: .controller),
                                     "not permitted: terminals opened on this Mac can only be observed")
@@ -167,6 +169,7 @@ extension Caller.Action {
 
             // The owner still controls and ends its own.
             let controller = FrameReader(bookClient.stream(created.id, role: .controller))
+            #expect(try await controller.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await controller.next() == .replayEnd)
             _ = try await controller.next()
             try await bookClient.terminate(created.id)
@@ -201,11 +204,13 @@ extension Caller.Action {
             let bookClient = server.client(book)
             let created = try await bookClient.create(CreateTerminalRequest())
             let mine = FrameReader(bookClient.stream(created.id, role: .controller))
+            #expect(try await mine.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await mine.next() == .replayEnd)
             _ = try await mine.next()
 
             let airClient = server.client(air)
             let watching = FrameReader(airClient.stream(created.id, role: .observer))
+            #expect(try await watching.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await watching.next() == .replayEnd)
             _ = try await watching.next()
             #expect(server.server.liveStreams.count == 2)
@@ -232,6 +237,7 @@ extension Caller.Action {
             let client = server.client(book)
             let created = try await client.create(CreateTerminalRequest())
             let stream = FrameReader(client.stream(created.id, role: .controller))
+            #expect(try await stream.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
             #expect(try await stream.next() == .replayEnd)
             _ = try await stream.next()
             #expect(try server.server.unpair(book.pin) == 1)
