@@ -8,6 +8,10 @@ import Foundation
 /// The macOS `ProcessReader`: `proc_listallpids`, then per pid `proc_pidinfo(PROC_PIDTBSDINFO)`
 /// for the owner, name and start time, and for the user's own processes `proc_pidpath` and
 /// `proc_pid_rusage(RUSAGE_INFO_V4)` for CPU time and `phys_footprint`. About 3 µs a process.
+/// One process (`inspect`) adds `PROC_PIDTASKINFO` for threads, `PROC_PIDLISTFDS` for the
+/// descriptor count and `KERN_PROCARGS2` for the arguments, stopping before the environment that
+/// follows them; `openFiles` adds `proc_pidfdinfo(PROC_PIDFDVNODEPATHINFO)` per file. Nothing past
+/// `PROC_PIDTBSDINFO` is read for another user's process.
 public struct DarwinProcessReader: ProcessReader {
     /// The effective user whose processes are listed.
     public let uid: uid_t
@@ -17,6 +21,13 @@ public struct DarwinProcessReader: ProcessReader {
     }
 
     public var groups: [String] { [ProcessesService.Group.path, ProcessesService.Group.cpu, ProcessesService.Group.memory] }
+
+    public var detailGroups: [String] {
+        groups + [ProcessesService.Group.commandLine, ProcessesService.Group.resident, ProcessesService.Group.threads,
+                  ProcessesService.Group.openFiles]
+    }
+
+    public var memoryMetric: ProcessMemoryMetric { .physFootprint }
 
     public func read(limit: Int) throws -> ProcessTableReading {
         let pids = try Self.allPids().sorted()
@@ -36,12 +47,134 @@ public struct DarwinProcessReader: ProcessReader {
             if name.isEmpty, let path { name = (path as NSString).lastPathComponent }
             let usage = Self.usage(pid)
             processes.append(ProcessReading(
-                pid: pid, name: name, path: path,
-                startedAt: Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000),
+                pid: pid, name: name, path: path, startedAt: Self.startedAt(info),
                 cpuNanoseconds: usage.map { timebase.nanoseconds($0.ri_user_time &+ $0.ri_system_time) },
                 memoryBytes: usage?.ri_phys_footprint))
         }
         return ProcessTableReading(uptimeNanoseconds: uptime, processes: processes, totalCount: total)
+    }
+
+    public func identities() throws -> [ProcessIdentity] {
+        var identities: [ProcessIdentity] = []
+        for pid in try Self.allPids().sorted() where pid > 0 {
+            guard case .found(let info) = Self.bsdInfo(pid, uid: uid) else { continue }
+            identities.append(ProcessIdentity(pid: pid, parentPid: Int32(bitPattern: info.pbi_ppid), name: Self.name(pid, info),
+                                              startedAt: Self.startedAt(info)))
+        }
+        return identities
+    }
+
+    public func inspect(_ pid: Int32) -> ProcessLookup<ProcessDetailReading> {
+        let info: proc_bsdinfo
+        switch Self.bsdInfo(pid, uid: uid) {
+        case .found(let found): info = found
+        case .permissionDenied: return .permissionDenied
+        case .notFound: return .notFound
+        }
+        let uptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let usage = Self.usage(pid)
+        var task = proc_taskinfo()
+        let taskSize = Int32(MemoryLayout<proc_taskinfo>.size)
+        let threads = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, taskSize) == taskSize ? Int(task.pti_threadnum) : nil
+        let arguments = Self.arguments(pid).map { ProcessDetailReading.commandLine($0) }
+        return .found(ProcessDetailReading(
+            pid: pid, name: Self.name(pid, info), path: Self.path(pid), startedAt: Self.startedAt(info), uptimeNanoseconds: uptime,
+            cpuNanoseconds: usage.map { Self.timebase().nanoseconds($0.ri_user_time &+ $0.ri_system_time) },
+            memoryBytes: usage?.ri_phys_footprint, commandLine: arguments?.commandLine,
+            commandLineTruncated: arguments?.truncated ?? false, residentBytes: usage?.ri_resident_size,
+            threadCount: threads, openFileCount: Self.descriptors(pid)?.count))
+    }
+
+    public func openFiles(of pid: Int32, limit: Int) -> ProcessLookup<ProcessOpenFiles> {
+        switch Self.bsdInfo(pid, uid: uid) {
+        case .found: break
+        case .permissionDenied: return .permissionDenied
+        case .notFound: return .notFound
+        }
+        guard let descriptors = Self.descriptors(pid) else { return .notFound }
+        let sorted = descriptors.sorted { $0.proc_fd < $1.proc_fd }
+        let files = sorted.prefix(max(0, limit)).map { descriptor in
+            switch Int32(bitPattern: descriptor.proc_fdtype) {
+            case PROX_FDTYPE_VNODE:
+                ProcessOpenFile(fd: descriptor.proc_fd, kind: .file, path: Self.vnodePath(pid, descriptor.proc_fd))
+            case PROX_FDTYPE_SOCKET: ProcessOpenFile(fd: descriptor.proc_fd, kind: .socket)
+            case PROX_FDTYPE_PIPE: ProcessOpenFile(fd: descriptor.proc_fd, kind: .pipe)
+            default: ProcessOpenFile(fd: descriptor.proc_fd, kind: .other)
+            }
+        }
+        return .found(ProcessOpenFiles(files: Array(files), totalCount: sorted.count))
+    }
+
+    /// The process's BSD info when it is the user's, running or stopped (not a zombie).
+    static func bsdInfo(_ pid: pid_t, uid: uid_t) -> BSDLookup {
+        guard pid > 0 else { return .notFound }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else {
+            return errno == ESRCH || errno == 0 ? .notFound : .permissionDenied
+        }
+        guard info.pbi_status != UInt32(SZOMB) else { return .notFound }
+        return info.pbi_uid == uid ? .found(info) : .permissionDenied
+    }
+
+    enum BSDLookup {
+        case found(proc_bsdinfo)
+        case permissionDenied
+        case notFound
+    }
+
+    static func name(_ pid: pid_t, _ info: proc_bsdinfo) -> String {
+        var name = string(info.pbi_name)
+        if name.isEmpty { name = string(info.pbi_comm) }
+        if name.isEmpty, let path = path(pid) { name = (path as NSString).lastPathComponent }
+        return name
+    }
+
+    static func startedAt(_ info: proc_bsdinfo) -> Date {
+        Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
+    }
+
+    static func descriptors(_ pid: pid_t) -> [proc_fdinfo]? {
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        let estimate = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard estimate > 0 else { return nil }
+        var descriptors = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(estimate) / stride + 16)
+        let bytes = descriptors.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+        guard bytes > 0 else { return nil }
+        return Array(descriptors.prefix(min(Int(bytes) / stride, descriptors.count)))
+    }
+
+    static func vnodePath(_ pid: pid_t, _ fd: Int32) -> String? {
+        var info = vnode_fdinfowithpath()
+        let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        guard proc_pidfdinfo(pid, fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return nil }
+        let path = string(info.pvip.vip_path)
+        return path.isEmpty ? nil : path
+    }
+
+    /// The arguments from `KERN_PROCARGS2`: argc, the executable path, padding, then argc
+    /// strings. The environment after them is never read into a string.
+    static func arguments(_ pid: pid_t) -> [String]? {
+        var argmax: Int32 = 0
+        var argmaxSize = MemoryLayout<Int32>.size
+        var argmaxName: [Int32] = [CTL_KERN, KERN_ARGMAX]
+        guard sysctl(&argmaxName, 2, &argmax, &argmaxSize, nil, 0) == 0, argmax > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(argmax))
+        var size = buffer.count
+        var name: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        let argc = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
+        var index = MemoryLayout<Int32>.size
+        while index < size, buffer[index] != 0 { index += 1 }
+        while index < size, buffer[index] == 0 { index += 1 }
+        var arguments: [String] = []
+        while arguments.count < Int(argc), index < size {
+            let start = index
+            while index < size, buffer[index] != 0 { index += 1 }
+            arguments.append(String(decoding: buffer[start..<index], as: UTF8.self))
+            index += 1
+        }
+        return arguments
     }
 
     static func allPids() throws -> [pid_t] {

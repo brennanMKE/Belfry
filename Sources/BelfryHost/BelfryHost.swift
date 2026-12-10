@@ -137,10 +137,10 @@ public final class BelfryHost: Sendable {
     }
 
     /// The data services belfry-host serves on `/v1/connect`, which `ServerInfo.capabilities`
-    /// and `hello` advertise.
-    public static func dataServices() -> [any DataService] {
+    /// and `hello` advertise. `terminals` lets `processes/1` follow a terminal's foreground process.
+    public static func dataServices(terminals: (any PTYProvider)? = nil) -> [any DataService] {
         #if canImport(Darwin)
-        [HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader())]
+        [HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader(), terminals: terminals)]
         #else
         []
         #endif
@@ -195,7 +195,7 @@ public final class BelfryHost: Sendable {
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
                                                         limits: configuration.limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
-                               dataHub: DataHub(services: Self.dataServices()))
+                               dataHub: DataHub(services: Self.dataServices(terminals: provider)))
             self.identity = identity
             self.keyProtection = key.protection
             self.devices = devices

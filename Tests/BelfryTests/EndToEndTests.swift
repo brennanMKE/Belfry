@@ -24,13 +24,13 @@ struct LoopbackServer {
                       permissions: DevicePermissions = .standard,
                       account: AccountBinding? = nil, limits: TerminalLimits = TerminalLimits(),
                       limiter: TerminalLimiter? = nil, host: String = "127.0.0.1",
-                      dataHub: DataHub? = nil) async throws -> LoopbackServer {
+                      dataHub: DataHub? = nil, provider: EchoProvider? = nil) async throws -> LoopbackServer {
         let serverIdentity = try serverIdentity ?? DeviceIdentity.ephemeral(name: "server")
         let devices = InMemoryPairedDeviceStore(pairedClients.enumerated().map { index, client in
             PairedDevice(pin: client.pin, name: index == 0 ? "client" : "client \(index + 1)", pairedAt: Date(),
                          permissions: permissions)
         })
-        let provider = EchoProvider()
+        let provider = provider ?? EchoProvider()
         let server = BelfryServer(
             configuration: try .init(host: host, port: 0,
                                  identity: serverIdentity,
@@ -59,10 +59,11 @@ struct LoopbackServer {
     static func with(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
                      permissions: DevicePermissions = .standard, account: AccountBinding? = nil,
                      limits: TerminalLimits = TerminalLimits(), limiter: TerminalLimiter? = nil,
-                     host: String = "127.0.0.1", dataHub: DataHub? = nil,
+                     host: String = "127.0.0.1", dataHub: DataHub? = nil, provider: EchoProvider? = nil,
                      _ body: (LoopbackServer) async throws -> Void) async throws {
         let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity, permissions: permissions,
-                                     account: account, limits: limits, limiter: limiter, host: host, dataHub: dataHub)
+                                     account: account, limits: limits, limiter: limiter, host: host, dataHub: dataHub,
+                                     provider: provider)
         do {
             try await body(server)
             try await server.shutdown()

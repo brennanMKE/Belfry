@@ -662,11 +662,18 @@ public actor ShellProvider: LocalPTYProvider {
         }
     }
 
+    /// Reads the foreground process group now, updating the terminal and its clients as a
+    /// regular sample does.
+    public func foregroundPid(of id: String) async -> Int32? {
+        await sample(id)?.foregroundPid
+    }
+
     /// Reads the foreground process and folder, and sends what changed in a `metadata` frame.
-    private func sample(_ id: String) async {
-        guard !handingOff, let process = sessions[id]?.process, sessions[id]?.info.state == .running else { return }
-        guard let sample = await process.sample(with: configuration.processSampling.sampler) else { return }
-        guard !handingOff, var session = sessions[id], session.info.state == .running else { return }
+    @discardableResult
+    private func sample(_ id: String) async -> TerminalProcessSample? {
+        guard !handingOff, let process = sessions[id]?.process, sessions[id]?.info.state == .running else { return nil }
+        guard let sample = await process.sample(with: configuration.processSampling.sampler) else { return nil }
+        guard !handingOff, var session = sessions[id], session.info.state == .running else { return nil }
         var change = TerminalMetadata()
         if let pid = sample.foregroundPid, pid != session.info.foregroundPid {
             session.info.foregroundPid = pid
@@ -676,10 +683,11 @@ public actor ShellProvider: LocalPTYProvider {
             session.info.workingDirectory = directory
             change.workingDirectory = directory
         }
-        guard change != TerminalMetadata() else { return }
+        guard change != TerminalMetadata() else { return sample }
         send(.metadata(change), to: Array(session.attachments.keys), in: &session)
         sessions[id] = session
         changed()
+        return sample
     }
 
     /// Forgets the oldest ended terminals past `endedRetention`.

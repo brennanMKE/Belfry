@@ -92,9 +92,17 @@ public protocol PTYProvider: Sendable {
     /// forgotten or evicted. Must not attach, count as an observer, or change any role. Throws
     /// `notFound` for an unknown id. The default throws `conflict` (409).
     func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail
+    /// The pid of the terminal's foreground process group leader now, or nil when it has none
+    /// (or the terminal is unknown or has ended). `processes/1` calls it every tick to follow a
+    /// terminal. The default is `TerminalInfo.foregroundPid`, as last sampled.
+    func foregroundPid(of id: String) async -> Int32?
 }
 
 extension PTYProvider {
+    public func foregroundPid(of id: String) async -> Int32? {
+        await terminals().first { $0.id == id && $0.state == .running }?.foregroundPid
+    }
+
     public func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail {
         throw PTYProviderError.conflict("this server can't read output without attaching")
     }

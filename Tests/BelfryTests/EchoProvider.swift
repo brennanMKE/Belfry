@@ -53,6 +53,11 @@ actor EchoProvider: LocalPTYProvider {
         terminals[id]?.info.pid = pid
     }
 
+    /// Sets what `foregroundPid(of:)` reports, as a real provider's sampler would.
+    func setForegroundPid(_ id: String, _ pid: Int32?) {
+        terminals[id]?.info.foregroundPid = pid
+    }
+
     func terminals() async -> [TerminalInfo] {
         terminals.values.map(\.info).sorted { $0.id < $1.id }
     }

@@ -12,8 +12,46 @@ import Testing
 
 /// A `ProcessReader` that returns scripted readings in order and then repeats the last.
 final class FakeProcessReader: ProcessReader {
+    /// What `identities`, `inspect` and `openFiles` answer; tests change it between samples.
+    struct World: Sendable {
+        var identities: [ProcessIdentity] = []
+        var details: [Int32: ProcessLookup<ProcessDetailReading>] = [:]
+        var files: [Int32: ProcessLookup<ProcessOpenFiles>] = [:]
+        var identityReads = 0
+    }
+
     private let state: Mutex<(readings: [ProcessTableReading], reads: Int, limits: [Int])>
+    let world = Mutex(World())
     let groups: [String]
+    var detailGroups: [String] { groups + [ProcessesService.Group.commandLine, ProcessesService.Group.threads] }
+    var memoryMetric: ProcessMemoryMetric { .physFootprint }
+
+    func identities() throws -> [ProcessIdentity] {
+        world.withLock { world in
+            world.identityReads += 1
+            return world.identities
+        }
+    }
+
+    func inspect(_ pid: Int32) -> ProcessLookup<ProcessDetailReading> {
+        world.withLock { $0.details[pid] ?? .notFound }
+    }
+
+    func openFiles(of pid: Int32, limit: Int) -> ProcessLookup<ProcessOpenFiles> {
+        world.withLock { $0.files[pid] ?? .notFound }
+    }
+
+    func update(_ change: (inout World) -> Void) {
+        world.withLock { change(&$0) }
+    }
+
+    /// A process of the user at `seconds` of uptime that has used `cpu` seconds.
+    static func detail(_ pid: Int32, at seconds: Double, cpu: Double, name: String? = nil,
+                       started: Date = FakeProcessReader.started) -> ProcessLookup<ProcessDetailReading> {
+        .found(ProcessDetailReading(pid: pid, name: name ?? "p\(pid)", path: "/bin/p\(pid)", startedAt: started,
+                                    uptimeNanoseconds: UInt64(seconds * 1e9), cpuNanoseconds: UInt64(cpu * 1e9),
+                                    memoryBytes: UInt64(pid) << 20, commandLine: "p\(pid) --flag", threadCount: 3))
+    }
 
     init(_ readings: [ProcessTableReading], groups: [String] = [ProcessesService.Group.cpu, ProcessesService.Group.memory]) {
         state = Mutex((readings, 0, []))
@@ -162,7 +200,7 @@ final class FakeProcessReader: ProcessReader {
                 #expect(error.code == .badParams)
             }
         }
-        for topic in ["process", "metrics", ""] {
+        for topic in ["metrics", "processes", ""] {
             do {
                 _ = try await service.subscribe(open(nil, topic: topic), for: owner)
                 Issue.record("topic \(topic) should be refused")
