@@ -140,7 +140,7 @@ public final class BelfryHost: Sendable {
     /// and `hello` advertise.
     public static func dataServices() -> [any DataService] {
         #if canImport(Darwin)
-        [HostDataService(reader: DarwinHostReader())]
+        [HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader())]
         #else
         []
         #endif
