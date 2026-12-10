@@ -641,6 +641,35 @@ folder of its own; its clients send `Belfry-Client: batty`; restore calls
 `BELFRY_SOCKET` and needs its Seatbelt profile to allow the socket path. Bump Belfry (it brings
 the PhotonHTTP 0.0.3 pin). The TLS `BelfryServer` and its wire are unchanged.
 
+## Processes: pinning a pid to its start time (issue 0083)
+
+`processes/1` `process` (`ProcessesService`, `ProcessParams`) follows a terminal's foreground
+process, a pid or a name. A `pid` target may carry the start time of the process the client means:
+
+```json
+{"target": {"pid": 4242}, "startedAt": "2026-12-10T09:15:02Z", "interval": 1}
+```
+
+- `startedAt` is optional and only for a `pid` target; with a `terminal` or `name` target the open
+  (and any request on it) is refused `badParams`. Without it nothing changes: the pid's current
+  process is followed, and a pid with no process is refused `notFound`.
+- With it, the subscription always opens. If the pid has a process of the server's user whose
+  start time matches, it runs as usual (and later reuse of the pid is `exited`, as before). If the
+  pid has no process, another user's process, or one with another start time, the first snapshot
+  is already `exited`, `pid` set and no `process`, and it stays `exited`. There is no separate
+  refusal: "the process I pinned is gone" is the same answer whether it went before or after the
+  open, so a client handles one state.
+- **Precision:** start times match when equal to the whole second (`ProcessesService.startTimesMatch`:
+  seconds since 1970, rounded down). BelfryJSON sends dates as ISO 8601 without fractional seconds,
+  which drops the microseconds the macOS reader has, so a `startedAt` the server sent matches its
+  process after the round trip. Send back exactly the value you received.
+- **Client flow (Batty #0880):** when a Process Status Pane is pinned to a pid, store `pid` and
+  `startedAt` from the `list` row (`ProcessListRow.startedAt`) or the `process` snapshot
+  (`ProcessDetail.startedAt`). After a relaunch, subscribe with both and treat `exited` as "that
+  process is gone"; no more comparing names. A server older than this ignores `startedAt` and
+  follows whatever has the pid, so also treat a `running` snapshot whose `process.startedAt`
+  fails `startTimesMatch` with the stored value as gone.
+
 ## Limits
 
 Built and tested (issue 0020; agreed with Batty, its `docs/design/belfry-terminals-ux.md` Revision 3).
@@ -1084,6 +1113,14 @@ revision of https://github.com/brennanMKE/Belfry.
   `attachIfUncontrolled` must apply the same rule: treat the terminal as free when
   `client.isController(of: info)`, demoting the earlier attachment, in the same atomic step.
   The `TerminalInfo` init's new `controlledBy:` parameter is defaulted, so existing calls compile.
+- 2026-12-10 (#0083): `ProcessParams.startedAt: Date?` and `ProcessesService.startTimesMatch(_:_:)`
+  (BelfryProtocol); see "Processes: pinning a pid to its start time". Wire: an optional
+  `startedAt` (ISO 8601) in `process` params, omitted when nil, so older clients and params are
+  unaffected; `badParams` with a non-pid target. An older server ignores the key, so it follows
+  whatever process has the pid (check `process.startedAt` against it). **Batty changes:** store `pid` + `startedAt` for a pinned Process
+  Status Pane and subscribe with both after a relaunch; `exited` from the first snapshot means the
+  pid now belongs to another process (or none). The `ProcessParams` init's new `startedAt:`
+  parameter is defaulted, so existing calls compile.
 
 ## Later: multiplexed connection
 

@@ -9,7 +9,8 @@ import Foundation
 ///   pid order, at most `maxListCount`. There are no command lines, no sort and no limit: every
 ///   subscriber of a server shares one producer, and clients sort.
 /// - `process`: open with `ProcessParams`; every snapshot is a `ProcessSnapshot` of the one
-///   process the target resolves to, re-resolved each tick. Requests `openFiles`
+///   process the target resolves to, re-resolved each tick. A `pid` target may be pinned to a
+///   start time (`ProcessParams.startedAt`) so a reused pid reads as `exited`. Requests `openFiles`
 ///   (`ProcessOpenFiles`) and `children` (`ProcessChildren`) on the subscription answer for the
 ///   process it holds.
 ///
@@ -58,6 +59,15 @@ public enum ProcessesService {
     public static let maxChildren = 1_000
     /// The longest `ProcessTarget.name`, in UTF-8 bytes.
     public static let maxNameBytes = 256
+
+    /// Whether two start times name the same process: equal to the whole second (UTC, rounded
+    /// down). Dates travel as ISO 8601 without fractional seconds, which drops the sub-second part
+    /// a server reads (microseconds on macOS), so a `startedAt` a server sent still matches the
+    /// process after a JSON round trip. Two processes taking the same pid within one second is not
+    /// a case this has to tell apart.
+    public static func startTimesMatch(_ a: Date, _ b: Date) -> Bool {
+        a.timeIntervalSince1970.rounded(.down) == b.timeIntervalSince1970.rounded(.down)
+    }
 }
 
 /// The params of a `processes/1` `list` subscription.
@@ -159,10 +169,18 @@ public struct ProcessParams: Codable, Sendable, Equatable {
     public var target: ProcessTarget
     /// Seconds between snapshots, 1 to 60; `ProcessesService.defaultIntervalSeconds` when absent.
     public var interval: Double?
+    /// `pid` targets only (`badParams` with another target): the start time of the process the
+    /// client means, as a list row or snapshot sent it, compared with
+    /// `ProcessesService.startTimesMatch`. When the pid has no process, another user's, or one
+    /// that started at another time, the subscription opens and its first snapshot is already
+    /// `exited`, with no `process`. Absent: the pid's current process is followed, and a pid with
+    /// no process is refused `notFound`.
+    public var startedAt: Date?
 
-    public init(target: ProcessTarget, interval: Double? = nil) {
+    public init(target: ProcessTarget, interval: Double? = nil, startedAt: Date? = nil) {
         self.target = target
         self.interval = interval
+        self.startedAt = startedAt
     }
 }
 
@@ -176,7 +194,8 @@ public struct ProcessRunState: RawRepresentable, Codable, Sendable, Hashable, Cu
 
     /// The target resolved to a process of the server's user and it was read.
     public static let running = ProcessRunState(rawValue: "running")
-    /// A `pid` target's process is gone, or its pid now belongs to another process.
+    /// A `pid` target's process is gone, or its pid now belongs to another process (including,
+    /// from the first snapshot, a process other than the one `ProcessParams.startedAt` names).
     public static let exited = ProcessRunState(rawValue: "exited")
     /// A `terminal` target has no foreground process group, or its leader has gone.
     public static let noForeground = ProcessRunState(rawValue: "noForeground")

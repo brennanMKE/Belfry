@@ -279,6 +279,108 @@ import Testing
         #expect(!service.isPermitted(caller([.observeOthers, .observeLocal]), topic: ProcessesService.processTopic))
     }
 
+    func pinned(_ pid: Int32, startedAt: Date) throws -> DataOpen {
+        DataOpen(service: DataServiceName.processes, version: ProcessesService.version, topic: ProcessesService.processTopic,
+                 params: try JSONValue(encoding: ProcessParams(target: .pid(pid), startedAt: startedAt)))
+    }
+
+    @Test func aStartTimeOnTheWireIsOptionalAndOnlyForAPid() async throws {
+        let pinned = ProcessParams(target: .pid(42), interval: 2, startedAt: Self.now)
+        #expect(String(decoding: try BelfryJSON.encoder().encode(pinned), as: UTF8.self)
+            == #"{"interval":2,"startedAt":"1970-01-12T14:46:40Z","target":{"pid":42}}"#)
+        #expect(try BelfryJSON.decoder().decode(ProcessParams.self, from: BelfryJSON.encoder().encode(pinned)) == pinned)
+        #expect(String(decoding: try BelfryJSON.encoder().encode(ProcessParams(target: .pid(42))), as: UTF8.self)
+            == #"{"target":{"pid":42}}"#)
+        let old = try BelfryJSON.decoder().decode(ProcessParams.self, from: Data(#"{"target":{"pid":42},"interval":1}"#.utf8))
+        #expect(old == ProcessParams(target: .pid(42), interval: 1) && old.startedAt == nil)
+
+        let service = ProcessesDataService(reader: FakeProcessReader([]), now: { Self.now })
+        for target: ProcessTarget in [.name("zsh"), .terminal(id: "t1")] {
+            let open = DataOpen(service: "processes", version: 1, topic: "process",
+                                params: try JSONValue(encoding: ProcessParams(target: target, startedAt: Self.now)))
+            #expect(await code { _ = try await service.subscribe(open, for: caller()) } == .badParams)
+            #expect(await code { _ = try await service.request(DataRequest(name: "children"), on: open, for: caller()) }
+                == .badParams)
+        }
+        #expect(await code {
+            _ = try await service.subscribe(DataOpen(service: "processes", version: 1, topic: "process",
+                                                     params: .object(["target": .object(["pid": .int(42)]),
+                                                                      "startedAt": .string("yesterday")])), for: caller())
+        } == .badParams)
+    }
+
+    @Test func startTimesMatchToTheWholeSecondASentDateKeeps() throws {
+        let read = Date(timeIntervalSince1970: 1_765_000_000.999_999)
+        struct Row: Codable { var startedAt: Date }
+        let sent = try BelfryJSON.decoder().decode(Row.self, from: BelfryJSON.encoder().encode(Row(startedAt: read))).startedAt
+        #expect(sent != read && sent == Date(timeIntervalSince1970: 1_765_000_000))
+        #expect(ProcessesService.startTimesMatch(sent, read) && ProcessesService.startTimesMatch(read, sent))
+        #expect(ProcessesService.startTimesMatch(read, Date(timeIntervalSince1970: 1_765_000_000.000_001)))
+        #expect(!ProcessesService.startTimesMatch(sent, Date(timeIntervalSince1970: 1_765_000_001)))
+        #expect(!ProcessesService.startTimesMatch(sent, Date(timeIntervalSince1970: 1_764_999_999.999_999)))
+        let early = Date(timeIntervalSince1970: -0.25)
+        #expect(ProcessesService.startTimesMatch(early, Date(timeIntervalSince1970: -1)))
+        #expect(!ProcessesService.startTimesMatch(early, Date(timeIntervalSince1970: 0)))
+    }
+
+    @Test func aPidPinnedToItsStartTimeRunsAndAnyOtherProcessIsExited() async throws {
+        let reader = FakeProcessReader([])
+        let precise = FakeProcessReader.started.addingTimeInterval(0.75)
+        reader.update {
+            $0.details[42] = FakeProcessReader.detail(42, at: 1, cpu: 1, started: precise)
+            $0.details[1] = .permissionDenied
+        }
+        let service = ProcessesDataService(reader: reader, now: { Self.now })
+
+        // The whole second the list sent matches the reader's sub-second start. Snapshots cross JSON too.
+        let same = try await service.subscribe(try pinned(42, startedAt: FakeProcessReader.started), for: caller())
+        #expect(same.source == "process pid 42 started 1000000.0")
+        let running = try await snapshot(same)
+        #expect(running.runState == .running && running.process?.startedAt == FakeProcessReader.started)
+        let files = ProcessOpenFiles(files: [], totalCount: 0)
+        reader.update { $0.files[42] = .found(files) }
+        #expect(try await service.request(DataRequest(name: "openFiles"), on: try pinned(42, startedAt: FakeProcessReader.started),
+                                          for: caller()).decode(ProcessOpenFiles.self) == files)
+
+        // Another start time: exited from the first snapshot, with nothing read, and it stays so.
+        let reused = try await service.subscribe(try pinned(42, startedAt: Self.now), for: caller())
+        #expect(reused.source == "process pid 42 started 1003600.0")
+        #expect(try await snapshot(reused) == ProcessSnapshot(runState: .exited, pid: 42, sampledAt: Self.now))
+        reader.update { $0.details[42] = FakeProcessReader.detail(42, at: 2, cpu: 1, started: Self.now) }
+        #expect(try await snapshot(reused).runState == .exited)
+        #expect(await code { _ = try await service.request(DataRequest(name: "openFiles"), on: try pinned(42, startedAt: Self.now),
+                                                           for: caller()) } == .notFound)
+        // The pinned subscription that matched sees the reuse as an exit too.
+        let after = try await snapshot(same)
+        #expect(after.runState == .exited && after.process?.startedAt == FakeProcessReader.started)
+
+        // No process, or another user's: opened, and exited rather than refused or denied.
+        let gone = try await service.subscribe(try pinned(77, startedAt: Self.now), for: caller())
+        #expect(try await snapshot(gone) == ProcessSnapshot(runState: .exited, pid: 77, sampledAt: Self.now))
+        let root = try await service.subscribe(try pinned(1, startedAt: Self.now), for: caller())
+        #expect(try await snapshot(root) == ProcessSnapshot(runState: .exited, pid: 1, sampledAt: Self.now))
+        // Unpinned, both behave as before.
+        #expect(await code { _ = try await service.subscribe(try open(.pid(77)), for: caller()) } == .notFound)
+        #expect(try await snapshot(try await service.subscribe(try open(.pid(1)), for: caller())).runState == .permissionDenied)
+    }
+
+    @Test func thisProcessPinnedToTheStartTimeItsListRowSentIsRunning() async throws {
+        let service = ProcessesDataService(reader: DarwinProcessReader())
+        let list = try await service.subscribe(DataOpen(service: "processes", version: 1, topic: "list"), for: caller())
+        let rows = try BelfryJSON.decoder().decode(ProcessListSnapshot.self, from: try await list.sample())
+        let me = try #require(rows.processes.first { $0.pid == getpid() })
+        #expect(me.startedAt.timeIntervalSince1970 == me.startedAt.timeIntervalSince1970.rounded(.down))
+
+        let plan = try await service.subscribe(try pinned(getpid(), startedAt: me.startedAt), for: caller())
+        let running = try await snapshot(plan)
+        #expect(running.runState == .running && running.pid == getpid())
+        let read = try #require(running.process?.startedAt)
+        #expect(ProcessesService.startTimesMatch(read, me.startedAt))
+
+        let other = try await service.subscribe(try pinned(getpid(), startedAt: me.startedAt.addingTimeInterval(-1)), for: caller())
+        #expect(try await snapshot(other).runState == .exited)
+    }
+
     @Test func theDarwinReaderInspectsOneProcessInProcess() throws {
         let reader = DarwinProcessReader()
         #expect(reader.detailGroups == ["path", "cpu", "memory", "commandLine", "resident", "threads", "openFiles"])

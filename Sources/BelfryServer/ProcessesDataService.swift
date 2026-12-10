@@ -51,7 +51,7 @@ public final class ProcessesDataService: DataService {
         }
         let params = try Self.processParams(open)
         if case .terminal(let id) = params.target { _ = try await visibleTerminal(id, for: caller) }
-        let follower = follower(for: params.target)
+        let follower = follower(for: params)
         guard let held = await follower.current(at: now()) else {
             throw DataError(code: .notFound, message: "the process isn't running")
         }
@@ -110,14 +110,16 @@ public final class ProcessesDataService: DataService {
         let interval = try Self.interval(params.interval)
         switch params.target {
         case .pid(let pid):
-            if case .notFound = reader.inspect(pid) { throw DataError(code: .notFound, message: "no process \(pid)") }
+            if params.startedAt == nil, case .notFound = reader.inspect(pid) {
+                throw DataError(code: .notFound, message: "no process \(pid)")
+            }
         case .name: break
         case .terminal(let id): _ = try await visibleTerminal(id, for: caller)
         }
-        let follower = follower(for: params.target)
+        let follower = follower(for: params)
         let now = self.now
         return DataSubscriptionPlan(opened: DataOpened(service: name, version: version, groups: reader.detailGroups),
-                                    source: Self.source(params.target), interval: interval) {
+                                    source: Self.source(params), interval: interval) {
             do {
                 return try BelfryJSON.encoder().encode(try await follower.sample(at: now()))
             } catch let ended as DataEnded {
@@ -138,22 +140,29 @@ public final class ProcessesDataService: DataService {
         return terminal
     }
 
-    private func follower(for target: ProcessTarget) -> ProcessFollower {
-        let key = Self.source(target)
+    private func follower(for params: ProcessParams) -> ProcessFollower {
+        let key = Self.source(params)
         return followers.withLock { followers in
             followers = followers.filter { $0.value.follower != nil }
             if let follower = followers[key]?.follower { return follower }
-            let follower = ProcessFollower(target: target, reader: reader, terminals: terminals)
+            let follower = ProcessFollower(target: params.target, startedAt: params.startedAt, reader: reader,
+                                           terminals: terminals)
             followers[key] = WeakFollower(follower: follower)
             return follower
         }
     }
 
-    /// Never logged: it holds a terminal id, pid or process name.
-    static func source(_ target: ProcessTarget) -> String {
-        switch target {
+    /// Never logged: it holds a terminal id, pid or process name. A pinned pid is its own source,
+    /// keyed by the whole second `ProcessesService.startTimesMatch` compares.
+    static func source(_ params: ProcessParams) -> String {
+        switch params.target {
         case .terminal(let id): "process terminal \(id)"
-        case .pid(let pid): "process pid \(pid)"
+        case .pid(let pid):
+            if let startedAt = params.startedAt {
+                "process pid \(pid) started \(startedAt.timeIntervalSince1970.rounded(.down))"
+            } else {
+                "process pid \(pid)"
+            }
         case .name(let name): "process name \(name)"
         }
     }
@@ -163,7 +172,13 @@ public final class ProcessesDataService: DataService {
         do {
             params = try (open.params ?? .object([:])).decode(ProcessParams.self)
         } catch {
-            throw DataError(code: .badParams, message: "params are {target: {terminal: {id}} | {pid} | {name}, interval}")
+            throw DataError(code: .badParams,
+                            message: "params are {target: {terminal: {id}} | {pid} | {name}, interval, startedAt}")
+        }
+        if params.startedAt != nil {
+            guard case .pid = params.target else {
+                throw DataError(code: .badParams, message: "startedAt applies only to a pid target")
+            }
         }
         switch params.target {
         case .pid(let pid):
@@ -212,6 +227,8 @@ actor ProcessFollower {
     }
 
     let target: ProcessTarget
+    /// A `pid` target's pinned start time: the first process read must match it.
+    private let startedAt: Date?
     private let reader: any ProcessReader
     private let terminals: (any PTYProvider)?
     private var held: Held?
@@ -222,8 +239,9 @@ actor ProcessFollower {
     private var last: ProcessDetail?
     private var lastSeenAt: Date?
 
-    init(target: ProcessTarget, reader: any ProcessReader, terminals: (any PTYProvider)?) {
+    init(target: ProcessTarget, startedAt: Date? = nil, reader: any ProcessReader, terminals: (any PTYProvider)?) {
         self.target = target
+        self.startedAt = startedAt
         self.reader = reader
         self.terminals = terminals
     }
@@ -242,9 +260,9 @@ actor ProcessFollower {
         case .pid(let pid):
             if !exited {
                 switch reader.inspect(pid) {
-                case .found(let reading) where held == nil || held?.startedAt == reading.startedAt:
+                case .found(let reading) where held.map { $0.startedAt == reading.startedAt } ?? pinned(reading.startedAt):
                     return running(reading, at: date)
-                case .permissionDenied where held == nil || held?.denied == true:
+                case .permissionDenied where held.map(\.denied) ?? (startedAt == nil):
                     return denied(pid, at: date)
                 default:
                     exited = true
@@ -278,6 +296,11 @@ actor ProcessFollower {
             held = nil
             return ProcessSnapshot(runState: .noForeground, sampledAt: date)
         }
+    }
+
+    /// Whether a pid's first reading is the process the subscription was pinned to.
+    private func pinned(_ readingStartedAt: Date) -> Bool {
+        startedAt.map { ProcessesService.startTimesMatch($0, readingStartedAt) } ?? true
     }
 
     private func denied(_ pid: Int32, at date: Date) -> ProcessSnapshot {
