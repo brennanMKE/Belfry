@@ -204,6 +204,98 @@ final class TemporaryHome {
         #expect(guarded("/Users/cam/Desktop/x") && lookup.paths.count == before)
     }
 
+    @Test func guardedNamesIgnoreCaseAndNormalizationAsAPFSDoes() {
+        let homes = ["/Users/cam"]
+        func guarded(_ path: String) -> Bool { ProtectedLocations.mayPromptBeforeLookup(path, homes: homes) }
+        for path in ["/Users/cam/documents", "/Users/cam/DOCUMENTS/x", "/users/cam/Documents", "/USERS/CAM/dOcUmEnTs/a/b",
+                     "/Users/cam/desktop", "/Users/cam/DownLoads/x", "/Users/cam/Library/mobile documents",
+                     "/Users/cam/library/MOBILE DOCUMENTS/com~apple~CloudDocs", "/Users/cam/LIBRARY/cloudstorage/Box",
+                     "/volumes/Backup", "/VOLUMES/x/y", "/system/volumes/data/users/cam/documents",
+                     "/System/VOLUMES/Data/Users/CAM/Desktop/x", "/users/cam/proj/../DESKTOP/../proj",
+                     "/Users/cam//documents", "/Users/cam/De\u{17F}ktop", "/Users/cam/DOWNLOAD\u{17F}/x"] {
+            #expect(guarded(path), "\(path)")
+        }
+        // Look-alikes stay unprotected: names are compared whole, component by component.
+        for path in ["/Users/cam/Documentsx", "/Users/cam/documents-old/x", "/Users/cam/xDocuments", "/Users/cam/Library/Mobile",
+                     "/Users/cam/Library/CloudStorageOld", "/Users/cam/proj/Documents", "/Users/camx/Documents", "/Users/ca/Documents",
+                     "/Users/cam", "/USERS/CAM", "/volumes", "/Volumesx/a", "/System/Volumes/Datax/Users/cam/Documents",
+                     "/System/Volumes/Data/Users/cam", "/Users/cam/Docu\u{301}ments", "/Users/cam/Docum\u{E9}nts",
+                     "/Users/cam/Docume\u{301}nts", "/Users/cam/\u{FF24}ocuments", "/Users/cam/\u{FF24}\u{FF4F}\u{FF43}\u{FF55}\u{FF4D}\u{FF45}\u{FF4E}\u{FF54}\u{FF53}"] {
+            #expect(!guarded(path), "\(path)")
+        }
+
+        // A non-ASCII home, given and asked in either normalization form and either case.
+        let nfc = "/Users/Jos\u{E9}"
+        let nfd = "/Users/Jose\u{301}"
+        #expect(Array(nfc.unicodeScalars) != Array(nfd.unicodeScalars))
+        for (home, path) in [(nfc, nfd + "/Documents"), (nfd, nfc + "/documents/x"), (nfc, "/users/JOS\u{C9}/Desktop"),
+                             (nfd, "/USERS/JOSE\u{301}/DOWNLOADS"), (nfc, "/System/Volumes/Data/users/jose\u{301}/Desktop")] {
+            #expect(ProtectedLocations.mayPromptBeforeLookup(path, homes: [home]), "\(path)")
+        }
+        #expect(!ProtectedLocations.mayPromptBeforeLookup("/Users/Jose/Documents", homes: [nfc]))
+        #expect(!ProtectedLocations.mayPromptBeforeLookup(nfd + "/Developer", homes: [nfc]))
+        // A full case fold, not ASCII lowercase: ß, ẞ and SS are one name.
+        #expect(ProtectedLocations.mayPromptBeforeLookup("/Users/STRASSE/Documents", homes: ["/Users/stra\u{DF}e"]))
+        #expect(ProtectedLocations.mayPromptBeforeLookup("/Users/stra\u{1E9E}e/desktop", homes: ["/Users/strasse"]))
+        #expect(ProtectedLocations.mayPrompt("/users/\u{3A3}\u{3AF}\u{3C3}\u{3C5}\u{3C6}\u{3BF}\u{3C2}/DESKTOP",
+                                             homes: ["/Users/\u{3A3}\u{399}\u{301}\u{3A3}\u{3A5}\u{3A6}\u{39F}\u{3A3}"]))
+        #expect(ProtectedLocations.folded("Documents") == ProtectedLocations.folded("dOCUMENTS"))
+        #expect(ProtectedLocations.isProtected(expanded: "/users/cam/documents/x", resolved: "/elsewhere", homes: homes) == true)
+    }
+
+    @Test func theWalkJudgesEachComponentIgnoringCase() {
+        let homes = ["/Users/cam"]
+        let lookup = RecordingLookup.fake(["/Users/cam/proj/up": .symlink(target: "/users/CAM/documents/x"),
+                                           "/Users/cam/proj/rel": .symlink(target: "../DESKTOP"),
+                                           "/Users/cam/proj/vol": .symlink(target: "/volumes/Backup"),
+                                           "/Users/cam/proj/data": .symlink(target: "/system/volumes/data/USERS/cam/Downloads/y"),
+                                           "/Users/cam/proj/icloud": .symlink(target: "../library/MOBILE documents"),
+                                           "/Users/cam/proj/near": .symlink(target: "../Documentsx")])
+        func guarded(_ path: String) -> Bool { ProtectedLocations.mayPromptOnLookup(path, homes: homes, fileSystem: lookup.fileSystem) }
+        #expect(guarded("/Users/cam/proj/up"))
+        #expect(guarded("/Users/cam/proj/rel/a"))
+        #expect(guarded("/Users/cam/proj/vol"))
+        #expect(guarded("/Users/cam/proj/data"))
+        #expect(guarded("/Users/cam/proj/icloud"))
+        #expect(!guarded("/Users/cam/proj/near/repo"))
+        #expect(lookup.paths.contains("/Users/cam/Documentsx/repo"))
+        #expect(!lookup.paths.isEmpty && lookup.paths.allSatisfy { !ProtectedLocations.mayPrompt($0, homes: homes) })
+        #expect(!lookup.paths.contains { path in
+            let folded = ProtectedLocations.folded(path)
+            return folded.hasPrefix("/volumes/") || ["/documents/", "/desktop/", "/downloads/"].contains { folded.contains($0) }
+                || ["/documents", "/desktop", "/downloads"].contains { folded.hasSuffix($0) }
+        })
+    }
+
+    @Test func aRealMixedCaseLinkIsJudgedWithoutLookingInside() throws {
+        let home = try TemporaryHome()
+        try home.folder("Documents/x")
+        try home.folder("Desktop")
+        try home.folder("Documentsx/y")
+        try home.folder("proj")
+        try home.link("proj/lower", to: "../documents/x")
+        try home.link("proj/upper", to: home.real.uppercased() + "/DESKTOP")
+        try home.link("proj/near", to: "../documentsx")
+        let reader = LocalFileReader(home: home.root)
+        let lookup = RecordingLookup(.system)
+        func guarded(_ path: String) -> Bool {
+            ProtectedLocations.mayPromptOnLookup(home.root + "/" + path, homes: reader.homes, fileSystem: lookup.fileSystem)
+        }
+        #expect(guarded("documents/x"))
+        #expect(guarded("proj/lower"))
+        // Through the home's own spelling in another case, which only resolves on a case-insensitive volume.
+        if FileManager.default.fileExists(atPath: home.real.uppercased() + "/DOCUMENTSX") {
+            #expect(guarded("proj/upper/a"))
+        }
+        #expect(!guarded("proj/near/y"))
+        #expect(!lookup.paths.isEmpty && lookup.paths.allSatisfy { !ProtectedLocations.mayPrompt($0, homes: reader.homes) })
+        #expect(!lookup.paths.contains { ProtectedLocations.folded($0).contains("/documents/") || ProtectedLocations.folded($0).hasSuffix("/documents")
+            || ProtectedLocations.folded($0).contains("/desktop") })
+        #expect(reader.stat(home.root + "/documents").protected == true)
+        #expect(reader.stat(home.root + "/DOCUMENTS/x").protected == true)
+        #expect(reader.stat(home.root + "/Documentsx").protected == false)
+    }
+
     @Test func permissionDeniedPathsAreReportedAndNotListed() throws {
         guard getuid() != 0 else { return }
         let home = try TemporaryHome()
@@ -321,8 +413,12 @@ struct OldFileStat: Decodable {
 /// A `FileReader` that touches nothing and records every path it is asked about, so a test can
 /// fail when a protected path reaches it.
 final class RecordingFileReader: FileReader, Sendable {
-    let home = "/Users/cam"
+    let home: String
     private let calls = Mutex<[String]>([])
+
+    init(home: String = "/Users/cam") {
+        self.home = home
+    }
 
     var paths: [String] { calls.withLock { $0 } }
     var protectedPaths: [String] { paths.filter { ProtectedLocations.mayPromptBeforeLookup($0, homes: [home]) } }
@@ -575,6 +671,74 @@ final class BlockingFileReader: FileReader, Sendable {
             #expect(await list("~/proj/link", touch: true) == nil)
             #expect(lookup.paths.count == walked)
             #expect(reader.paths.suffix(2) == ["/Users/cam/proj/link", "/Users/cam/proj/link"])
+            await paths.close()
+            connection.close()
+        }
+    }
+
+    @Test func anyCaseOrNormalizationOfAProtectedPathIsAnsweredWithoutReachingTheReader() async throws {
+        let home = "/Users/Jos\u{E9}"
+        let reader = RecordingFileReader(home: home)
+        let lookup = RecordingLookup.fake(["/Users/Jos\u{E9}/proj/link": .symlink(target: "/USERS/JOSE\u{301}/documents/x")])
+        var limits = DataLimits.standard
+        limits.operationsBurst = 64
+        let hub = DataHub(services: [FilesDataService(reader: reader, lookup: lookup.fileSystem, clock: clock, readFinished: nil)],
+                          limits: limits, clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            func stat(_ path: String, touch: Bool? = nil) async throws -> FileStat {
+                try await paths.request(FilesService.Request.stat, params: FileStatParams(path: path, touch: touch), as: FileStat.self)
+            }
+            func list(_ path: String, touch: Bool? = nil) async -> DataErrorCode? {
+                await failure { _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: path, touch: touch), as: FileListing.self) }
+            }
+
+            for path in ["~/documents", "~/DOCUMENTS/x", "~/desktop/", "~/Library/mobile documents", "~/library/CLOUDSTORAGE/Box",
+                         "/users/jos\u{E9}/Documents", "/Users/JOSE\u{301}/Downloads/a", "/Users/Jose\u{301}/Desktop",
+                         "/volumes/Backup", "/system/volumes/data/Users/JOS\u{C9}/Documents", "~/De\u{17F}ktop", "~/proj/link",
+                         "~/proj/link/inner"] {
+                let answer = try await stat(path)
+                #expect(answer.protected == true && answer.accessUnknown == true && !answer.exists, "\(path)")
+                #expect(await list(path) == .needsPermissionOnServer, "\(path)")
+            }
+            #expect(reader.paths.isEmpty)
+            #expect(lookup.paths.allSatisfy { !ProtectedLocations.mayPrompt($0, homes: [home]) })
+
+            // Look-alikes reach the reader as before.
+            for path in ["~/Documentsx", "~/Docum\u{E9}nts", "~/\u{FF24}ocuments"] {
+                #expect(try await stat(path).accessUnknown == nil, "\(path)")
+                #expect(await list(path) == nil, "\(path)")
+            }
+            #expect(reader.paths.count == 6)
+
+            // touch still has the server look.
+            #expect(try await stat("~/documents", touch: true).accessUnknown == nil)
+            #expect(await list("~/DESKTOP", touch: true) == nil)
+            #expect(reader.paths.suffix(2) == [home + "/documents", home + "/DESKTOP"])
+            await paths.close()
+            connection.close()
+        }
+    }
+
+    @Test func aRealProtectedFolderInAnotherCaseIsOnlyLookedUpWhenAsked() async throws {
+        let home = try TemporaryHome()
+        try home.folder("Documents/repo/.git")
+        let hub = DataHub(services: [FilesDataService(reader: LocalFileReader(home: home.root), clock: clock)], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            let untouched = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/documents/REPO"), as: FileStat.self)
+            #expect(untouched == FileStat(resolved: home.real + "/documents/REPO", exists: false, readable: false, home: home.real,
+                                          homeRelative: "~/documents/REPO", protected: true, accessUnknown: true))
+            #expect(await failure {
+                _ = try await paths.request(FilesService.Request.list, params: FileListParams(path: "~/DOCUMENTS/repo"), as: FileListing.self)
+            } == .needsPermissionOnServer)
+            let touched = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/documents/repo", touch: true),
+                                                  as: FileStat.self)
+            #expect(touched.exists && touched.protected == true && touched.accessUnknown == nil)
             await paths.close()
             connection.close()
         }

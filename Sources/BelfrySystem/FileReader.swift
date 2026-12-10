@@ -303,25 +303,44 @@ public enum ProtectedLocations {
 
     /// Whether looking `path` up could prompt, judged from the string alone: a guarded home
     /// folder (also spelled through the data volume, `/System/Volumes/Data/Users/...`) or
-    /// anything under `/Volumes`.
+    /// anything under `/Volumes`. Names are compared component by component as case-insensitive
+    /// APFS compares them (`folded`), so `/users/CAM/documents` is guarded and `~/Documentsx` isn't.
     public static func mayPrompt(_ path: String, homes: [String]) -> Bool {
         #if os(macOS)
-        inHomeFolder(path, homes: homes) || path.hasPrefix("/Volumes/")
-            || (path.hasPrefix(dataVolume + "/") && inHomeFolder(String(path.dropFirst(dataVolume.count)), homes: homes))
+        let parts = foldedComponents(path)
+        let homes = homes.map(foldedComponents)
+        return inHomeFolder(parts, homes: homes) || (parts.count > 1 && parts[0] == volumes)
+            || (parts.starts(with: dataVolume) && inHomeFolder(Array(parts.dropFirst(dataVolume.count)), homes: homes))
         #else
         false
         #endif
     }
 
-    static let dataVolume = "/System/Volumes/Data"
+    static let volumes = folded("Volumes")
+    static let dataVolume = foldedComponents("/System/Volumes/Data")
+    static let foldedHomeFolders = homeFolders.map(foldedComponents)
 
     static func inHomeFolder(_ path: String, homes: [String]) -> Bool {
+        inHomeFolder(foldedComponents(path), homes: homes.map(foldedComponents))
+    }
+
+    static func inHomeFolder(_ parts: [String], homes: [[String]]) -> Bool {
         homes.contains { home in
-            homeFolders.contains { folder in
-                let root = (home == "/" ? "" : home) + "/" + folder
-                return path == root || path.hasPrefix(root + "/")
-            }
+            foldedHomeFolders.contains { folder in parts.starts(with: home + folder) }
         }
+    }
+
+    /// A name as case-insensitive APFS compares it: a full case fold (`ſ` is `s`, `ß` is `ss`),
+    /// and `==` on the results, which treats NFC and NFD as the same string. Only case is
+    /// folded; accents and width stay distinct. This matches Batty's client-side check. On a
+    /// case-sensitive volume it is conservative: `~/documents` is another folder there, but it
+    /// is still guarded and needs `touch`.
+    static func folded(_ name: some StringProtocol) -> String {
+        String(name).folding(options: [.caseInsensitive], locale: nil)
+    }
+
+    static func foldedComponents(_ path: String) -> [String] {
+        path.split(separator: "/").map(folded)
     }
 
     #if os(macOS)
