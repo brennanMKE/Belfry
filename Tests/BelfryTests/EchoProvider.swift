@@ -141,6 +141,8 @@ actor EchoProvider: LocalPTYProvider {
         try attach(id, role: .controller, ifUncontrolled: true, for: client)
     }
 
+    nonisolated var attachesIfUncontrolled: Bool { true }
+
     private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, for client: ClientIdentity) throws
         -> any TerminalAttachment {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }

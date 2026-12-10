@@ -35,6 +35,19 @@ public enum BelfryPaths {
     public static func output(_ id: String) -> String { "\(terminals)/\(id)/output" }
 }
 
+/// Feature entries in `ServerInfo.capabilities`. A server that predates one ignores the request
+/// it describes, so a client checks for it first.
+public enum ServerCapability {
+    /// `/v1/stream` accepts `ifUncontrolled=1` (`BelfryPaths.ifUncontrolled`) and refuses with
+    /// close 4002 when another client controls the terminal.
+    public static let streamIfUncontrolled = "stream.ifUncontrolled"
+}
+
+extension ServerInfo {
+    /// Whether `capabilities` lists `capability`.
+    public func offers(_ capability: String) -> Bool { capabilities?.contains(capability) ?? false }
+}
+
 public struct ServerInfo: Codable, Sendable, Equatable {
     public var name: String
     public var serverVersion: String
@@ -48,8 +61,9 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     /// What the server runs on; nil from older servers.
     public var platform: ServerPlatform?
     /// The data services the server offers, each `name/major` with an optional `+dialect`
-    /// (`host/1`, `logs/1+macos`; parsed by `dataCapabilities`). Nil from older servers. Clients
-    /// ignore names they don't know.
+    /// (`host/1`, `logs/1+macos`; parsed by `dataCapabilities`), and the features in
+    /// `ServerCapability`, which have no `/`. The same for every device. Nil from older servers.
+    /// Clients ignore names they don't know.
     public var capabilities: [String]?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,

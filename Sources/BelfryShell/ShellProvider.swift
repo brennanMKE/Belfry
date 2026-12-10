@@ -332,6 +332,8 @@ public actor ShellProvider: LocalPTYProvider {
         try attach(id, role: .controller, ifUncontrolled: true, for: client)
     }
 
+    public nonisolated var attachesIfUncontrolled: Bool { true }
+
     private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, for client: ClientIdentity) throws
         -> any TerminalAttachment {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }

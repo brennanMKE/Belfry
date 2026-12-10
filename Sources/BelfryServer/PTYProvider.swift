@@ -96,6 +96,9 @@ public protocol PTYProvider: Sendable {
     /// throws `conflict`, since a check made apart from the attach could demote a controller
     /// that arrived in between.
     func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment
+    /// True when `attachIfUncontrolled` is implemented, so the server advertises
+    /// `ServerCapability.streamIfUncontrolled`. The default is false.
+    var attachesIfUncontrolled: Bool { get }
     /// Applies an annotation the server has checked. Throws `notFound` for an unknown id.
     func annotate(_ id: String, _ annotation: TerminalAnnotation) async throws
     /// The secrets made at create, for the server to check a caller's secret against.
@@ -123,6 +126,8 @@ extension PTYProvider {
     public func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment {
         throw PTYProviderError.conflict("this server can't attach only when uncontrolled")
     }
+
+    public var attachesIfUncontrolled: Bool { false }
 }
 
 /// A suffix of a terminal's replay buffer, from `PTYProvider.outputTail`.

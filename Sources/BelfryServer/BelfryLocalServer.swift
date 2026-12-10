@@ -142,7 +142,12 @@ public struct BelfryLocalServer: Sendable {
 
     func makeRouter() throws -> Router {
         let tier = self.tier
-        let info = configuration.info
+        let info = {
+            var info = configuration.info
+            let features = BelfryServer.features(of: tier.provider)
+            if !features.isEmpty { info.capabilities = features + (info.capabilities ?? []) }
+            return info
+        }()
         let status = configuration.status
         let handoff = configuration.handoff
         let webSetupCode = configuration.webSetupCode

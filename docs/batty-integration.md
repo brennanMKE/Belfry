@@ -364,6 +364,16 @@ other value, or `1` with `role=observer`, is refused with an `error` frame and 1
 item, `role=controller` still always takes control. The local tier's `/v1/stream` takes the same
 item (`LocalTier.attach(_:role:ifUncontrolled:for:secret:)`).
 
+**Check for support first (issue 0081).** A server older than 0078 ignores the item and takes
+control. A server that supports it lists `ServerCapability.streamIfUncontrolled`
+(`"stream.ifUncontrolled"`) in `ServerInfo.capabilities` (`GET /v1/info`, the same for every device
+whatever its permissions; also on the local tier's `/v1/info`); test with
+`info.offers(ServerCapability.streamIfUncontrolled)`. It is listed only when the provider's
+`attachesIfUncontrolled` is true (`ShellProvider`: true; the `PTYProvider` default: false), so a
+gateway provider that implements `attachIfUncontrolled` should also return true there. Feature
+entries have no `/`, so `dataCapabilities` skips them, and they never appear in a data
+connection's `hello`. Without the capability, keep checking `.terminals` before attaching.
+
 A provider that doesn't implement `attachIfUncontrolled` refuses it with `conflict` (1008, `this
 server can't attach only when uncontrolled`) rather than check and attach separately. A server
 from before 0078 ignores the item and takes control, so send it only to a Belfry at or past this
@@ -1029,6 +1039,12 @@ revision of https://github.com/brennanMKE/Belfry.
 - 2026-12-10 (#0079): `BelfryStatusReport.Key.keyHash: String?`, the server's full public-key
   hash (the same hex as pairing's `serverKeyHash`), in the local-tier `GET /v1/local/status`.
   Optional: older servers omit it. Lets a Mac tell whether it is the server a Project opens on.
+- 2026-12-10 (#0081): `ServerCapability.streamIfUncontrolled` (`"stream.ifUncontrolled"`) in
+  `ServerInfo.capabilities` when the provider supports #0078's flag, and `ServerInfo.offers(_:)`
+  (BelfryProtocol); `PTYProvider.attachesIfUncontrolled` (default false; BelfryServer).
+  `ServerInfo.capabilities` is no longer nil from a server without data services. **Batty
+  changes:** a gateway `PTYProvider` implementing `attachIfUncontrolled` should return true from
+  `attachesIfUncontrolled`.
 
 ## Later: multiplexed connection
 

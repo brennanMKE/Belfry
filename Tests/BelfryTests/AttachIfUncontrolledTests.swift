@@ -24,6 +24,33 @@ struct AttachIfUncontrolledTests {
         #expect(BelfryStreamEnd.controlled(reason: "controlled").shouldReconnect == false)
     }
 
+    /// Issue 0081: the server says it supports the flag, since an older one would take control.
+    @Test func theCapabilityIsPinnedAndAdvertisedOnlyWhenTheProviderHasIt() async throws {
+        #expect(ServerCapability.streamIfUncontrolled == "stream.ifUncontrolled")
+        #expect(DataCapability(ServerCapability.streamIfUncontrolled) == nil)
+        let older = ServerInfo(name: "old", serverVersion: "0", keyHash: "")
+        #expect(!older.offers(ServerCapability.streamIfUncontrolled))
+        var newer = older
+        newer.capabilities = [ServerCapability.streamIfUncontrolled, "host/1"]
+        #expect(newer.offers(ServerCapability.streamIfUncontrolled))
+        #expect(newer.dataCapabilities == [DataCapability(name: "host", major: 1)])
+
+        #expect(BelfryServer.features(of: EchoProvider()) == [ServerCapability.streamIfUncontrolled])
+        #expect(BelfryServer.features(of: ShellProviderTests().makeProvider()) == [ServerCapability.streamIfUncontrolled])
+        #expect(BelfryServer.features(of: ForgetfulProvider(base: EchoProvider())).isEmpty)
+    }
+
+    @Test func theLocalTierAdvertisesItToo() async throws {
+        for (provider, expected) in [(EchoProvider() as any PTYProvider, [ServerCapability.streamIfUncontrolled]),
+                                     (ForgetfulProvider(base: EchoProvider()), nil)] {
+            let server = try await LocalSocketServer.start(provider: provider)
+            let response = try await rawRequest(server.path, .get, BelfryPaths.info)
+            #expect(response.code == 200)
+            #expect(try BelfryJSON.decoder().decode(ServerInfo.self, from: response.body).capabilities == expected)
+            try await server.stop()
+        }
+    }
+
     @Test func theQueryFlagIsParsedStrictly() throws {
         #expect(try BelfryServer.ifUncontrolled([:], role: .controller) == false)
         #expect(try BelfryServer.ifUncontrolled(["ifUncontrolled": "0"], role: .controller) == false)

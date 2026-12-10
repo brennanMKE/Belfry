@@ -246,13 +246,19 @@ public struct BelfryServer: Sendable {
 
     // MARK: - REST
 
-    /// `info` as served: with the account requirements when the server is bound, and the data
-    /// hub's services as its capabilities when it has any.
+    /// `info` as served: with the account requirements when the server is bound, and its
+    /// features and the data hub's services as its capabilities when it has any.
     func served(_ info: ServerInfo) -> ServerInfo {
         var info = info
         if let account { info.account = account.configuration.requirements }
-        if !dataHub.services.isEmpty { info.capabilities = dataHub.capabilities }
+        let capabilities = Self.features(of: provider) + dataHub.capabilities
+        if !capabilities.isEmpty { info.capabilities = capabilities }
         return info
+    }
+
+    /// The `ServerCapability` entries `provider` supports.
+    static func features(of provider: any PTYProvider) -> [String] {
+        provider.attachesIfUncontrolled ? [ServerCapability.streamIfUncontrolled] : []
     }
 
     func makeRouter() throws -> Router {
