@@ -96,6 +96,7 @@ final class FakeDataService: DataService, @unchecked Sendable {
     let version = 1
     let forObservers: Bool
     let permissions: DevicePermissions
+    let dialect: String?
     private let lock = NSLock()
     private var counts: [String: Int] = [:]
     private var stopCount = 0
@@ -108,10 +109,12 @@ final class FakeDataService: DataService, @unchecked Sendable {
     let slowCancels: AsyncStream<JSONValue>
     private let slowCancelled: AsyncStream<JSONValue>.Continuation
 
-    init(name: String = "fake", forObservers: Bool = false, permissions: DevicePermissions = .controlOwn) {
+    init(name: String = "fake", forObservers: Bool = false, permissions: DevicePermissions = .controlOwn,
+         dialect: String? = nil) {
         self.name = name
         self.forObservers = forObservers
         self.permissions = permissions
+        self.dialect = dialect
         (slowStarts, slowStarted) = AsyncStream.makeStream()
         (slowCancels, slowCancelled) = AsyncStream.makeStream()
     }
@@ -877,6 +880,75 @@ enum DataTestError: Error {
             guard case .refused(channel: 1, let error) = try await receive(again) else { Issue.record("not refused"); return }
             #expect(error.code == .notPermitted)
             again.cancel(with: .normalClosure, reason: nil)
+        }
+    }
+
+    /// 0074: a grant that changes what the device is offered closes its data connections with
+    /// 4001, so the reconnect's `hello` lists the new service; its terminal streams stay open.
+    @Test func grantingAServiceClosesTheConnectionAndTheReconnectOffersIt() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        let open = DataOpen(service: "logs", version: 1, topic: "state", params: .object(["source": .string("a"), "interval": .int(5)]))
+        let hub = DataHub(services: [FakeDataService(), FakeDataService(name: "logs", permissions: [.controlOwn, .logs], dialect: "macos")])
+        try await LoopbackServer.with(pairedClients: [book], permissions: [.controlOwn, .observeOthers], dataHub: hub) { server in
+            let client = server.client(book)
+            let created = try await client.create(CreateTerminalRequest())
+            let terminal = FrameReader(client.stream(created.id, role: .controller))
+            #expect(try await terminal.next() == .replayEnd)
+            _ = try await terminal.next()
+            let task = connect(server, book)
+            #expect(try await receive(task) == .hello(DataHello(epoch: hub.epoch, capabilities: ["fake/1"], limits: .standard)))
+            #expect(server.server.liveStreams.count(.terminal) == 1)
+            #expect(server.server.liveStreams.count(.data) == 1)
+
+            try server.server.setPermissions([.controlOwn, .observeOthers, .logs], for: book.pin)
+            #expect(server.server.liveStreams.count(.data) == 0)
+            #expect(server.server.liveStreams.count(.terminal) == 1)
+            await #expect(throws: (any Error).self) { while true { _ = try await task.receive() } }
+            let closed = BelfryCloseCode.decode(code: task.closeCode.rawValue, reason: task.closeReason)
+            #expect(closed.code == BelfryCloseCode.permissionsChanged)
+            #expect(closed.reason == BelfryCloseReason.permissionsChanged)
+
+            let again = connect(server, book)
+            #expect(try await receive(again) == .hello(DataHello(epoch: hub.epoch, capabilities: ["fake/1", "logs/1+macos"], limits: .standard)))
+            try await again.send(.data(DataFrame.open(channel: 1, open).encoded()))
+            #expect(try await receive(again) == .opened(channel: 1, DataOpened(service: "logs", version: 1)))
+
+            // The terminal stream outlived the grant: unpairing is what ends it, by policy.
+            #expect(try server.server.unpair(book.pin) == 2)
+            await #expect(throws: BelfryStreamEnd.policy(reason: BelfryCloseReason.deviceUnpaired)) {
+                while true { _ = try await terminal.next() }
+            }
+            await #expect(throws: (any Error).self) { while true { _ = try await again.receive() } }
+            #expect(again.closeCode == .policyViolation)
+        }
+    }
+
+    /// 0074: setting the bits a device already has, or granting one no service needs, closes nothing.
+    @Test func aPermissionsChangeThatOffersNothingNewClosesNothing() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        let hub = DataHub(services: [FakeDataService(), FakeDataService(name: "logs", permissions: [.controlOwn, .logs])])
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let client = server.client(book)
+            let created = try await client.create(CreateTerminalRequest())
+            let terminal = FrameReader(client.stream(created.id, role: .controller))
+            #expect(try await terminal.next() == .replayEnd)
+            _ = try await terminal.next()
+            let task = connect(server, book)
+            #expect(try await receive(task) == .hello(DataHello(epoch: hub.epoch, capabilities: ["fake/1", "logs/1"], limits: .standard)))
+            #expect(server.server.liveStreams.count == 2)
+
+            try server.server.setPermissions(.standard, for: book.pin)
+            #expect(server.server.liveStreams.count == 2)
+            try server.server.setPermissions(.standard.union(.mcp), for: book.pin)
+            #expect(server.server.liveStreams.count == 2)
+
+            #expect(try server.server.unpair(book.pin) == 2)
+            await #expect(throws: (any Error).self) { while true { _ = try await task.receive() } }
+            #expect(task.closeCode == .policyViolation)
+            #expect(task.closeReason == Data(BelfryCloseReason.deviceUnpaired.utf8))
+            await #expect(throws: BelfryStreamEnd.policy(reason: BelfryCloseReason.deviceUnpaired)) {
+                while true { _ = try await terminal.next() }
+            }
         }
     }
 

@@ -70,7 +70,8 @@ public struct BelfryServer: Sendable {
     public let pairing: PairingCoordinator?
     /// Nil serves every paired device as before; set, requests also need the owner's token.
     public let account: AccountBinding?
-    /// Open terminal streams, so unpairing a device can drop them.
+    /// Open terminal streams and data connections, so unpairing a device or changing its
+    /// permissions can drop them.
     public let liveStreams = LiveStreams()
     /// Applies `configuration.limits` to creates, per calling device.
     public let limiter: TerminalLimiter
@@ -113,16 +114,24 @@ public struct BelfryServer: Sendable {
     /// Changes a paired device's permissions and saves them. When a permission is taken away,
     /// the device's open terminal streams and data connections are closed with
     /// `BelfryCloseCode.permissionsChanged` (4001), so its clients reconnect and are checked
-    /// against the new permissions; REST requests are checked against the store every time. Returns the updated
+    /// against the new permissions. When only permissions are granted and that changes the
+    /// capabilities `dataHub` offers the device, only its data connections are closed with 4001,
+    /// so their next `hello` lists the new services; a grant takes nothing from an open terminal
+    /// stream. REST requests are checked against the store every time. Returns the updated
     /// device, or nil when `pin` isn't paired. Throws the store's error, and changes nothing,
     /// when the store can't be written.
     @discardableResult
     public func setPermissions(_ permissions: DevicePermissions, for pin: KeyPin) throws -> PairedDevice? {
         guard var device = devices.device(for: pin) else { return nil }
+        let before = Caller(device: device)
         let removed = !device.permissions.subtracting(permissions).isEmpty
         device.permissions = permissions
         try devices.save(device)
-        if removed { liveStreams.drop(pin, .permissionsChanged) }
+        if removed {
+            liveStreams.drop(pin, .permissionsChanged)
+        } else if dataHub.capabilities(for: before) != dataHub.capabilities(for: Caller(device: device)) {
+            liveStreams.drop(pin, .permissionsChanged, kinds: [.data])
+        }
         return device
     }
 
@@ -482,7 +491,7 @@ public struct BelfryServer: Sendable {
             try await socket.close(code: .policyViolation, reason: closeReason("\(error)"))
             return
         }
-        let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:))) { drop in
+        let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:)), kind: .terminal) { drop in
             Task { try? await socket.close(code: WebSocketCloseCode(rawValue: UInt16(drop.code)), reason: closeReason(drop.reason)) }
         }
         let opened = Date()

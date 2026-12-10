@@ -134,7 +134,10 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   streams and `/v1/connect` data connections with **4001** (`BelfryCloseCode.permissionsChanged`,
   reason `BelfryCloseReason.permissionsChanged`, "device permissions changed"), not 1008: the
   device is still paired, so its clients reconnect at once and are checked against the new
-  permissions (see "Close codes"). Granting a permission closes nothing. REST requests read the
+  permissions (see "Close codes"). A grant that changes the capabilities the data hub offers
+  the device closes only its `/v1/connect` data connections with 4001, so the reconnect's
+  `hello` lists the new service; its terminal streams stay open, since a grant takes nothing from
+  them. A grant that offers nothing new (or setting the same bits) closes nothing. REST requests read the
   store every time. List devices with `devices.all()`. Writing the store directly also
   works but leaves open streams alone.
 - Client: `BelfryClient.device()` (`GET /v1/device`) returns `DeviceInfo { deviceName, keyHash,
@@ -344,7 +347,7 @@ clients receive `exited(code)` and the stream finishes.
 
 ## Close codes
 
-Built (issue 0072). `/v1/stream` and `/v1/connect` end with these WebSocket close codes. Match on
+Built (issues 0072, 0074). `/v1/stream` and `/v1/connect` end with these WebSocket close codes. Match on
 the code (public constants in BelfryProtocol), never on the reason text, which is for people and
 logs.
 
@@ -353,11 +356,16 @@ logs.
 | 1000 | `.normal` | a normal close | done |
 | 1008 | `.policy` | unpaired (`.deviceUnpaired`), account owner changed or removed (`.ownerChanged`, `.ownerRemoved`), too many data connections, not permitted, not signed in | final: don't reconnect until that changes |
 | 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), or a terminal stream's client fell behind | reconnect |
-| 4001 | `.permissionsChanged` | `setPermissions` took a permission away; the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions |
+| 4001 | `.permissionsChanged` | `setPermissions` took a permission away (streams and data connections), or granted one that changes the data capabilities offered (data connections only); the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions, and its `hello` lists what the device is offered now |
 
 - `BelfryDataConnectionEnd.permissionsChanged(reason:)`, `shouldReconnect == true`. After the
-  reconnect, `hello` lists the capabilities the device has now, and an open of a service it lost
-  is refused `notPermitted`. `.policy` (1008) stays `shouldReconnect == false`.
+  reconnect, `hello` lists the capabilities the device has now: a service it gained (for example
+  `logs/1+macos` after `+logs`) is there, and an open of a service it lost is refused
+  `notPermitted`. `.policy` (1008) stays `shouldReconnect == false`.
+- Grants (issue 0074): only a change in what `hello` would list closes a data connection, and a
+  grant never closes a terminal stream. `LiveStreams` records each registration's `Kind`
+  (`.terminal` for `/v1/stream`, `.data` for `/v1/connect`), and `setPermissions` compares
+  `DataHub.capabilities(for:)` before and after to decide.
 - `BelfryStreamEnd` (thrown by `BelfryStream.frames`): `.permissionsChanged(reason:)` (4001,
   reopen), `.policy(reason:)` (1008, don't), `.tryAgainLater(reason:)` (1013, reopen),
   `.closed(code:reason:)` (anything else); `shouldReconnect`. A normal close, or a dropped
@@ -938,6 +946,14 @@ revision of https://github.com/brennanMKE/Belfry.
   `BelfryDataConnectionEnd` needs the new case; treat it as reconnect now (no backoff), then
   re-subscribe and expect `notPermitted` for what was taken away. A terminal client may reopen on
   `BelfryStreamEnd.permissionsChanged`.
+
+- 2026-12-10: grants reach `hello` (issue 0074), see "Close codes": a permissions grant that
+  changes the data capabilities a device is offered closes its `/v1/connect` connections with
+  4001; its terminal streams stay open. A change that offers nothing new closes nothing.
+  `LiveStreams.Kind` (`.terminal`, `.data`); `register(_:kind:drop:)` takes the kind;
+  `drop(_:_:kinds:)` (default both) and `count(_:)` (BelfryServer). **Batty changes:** none
+  required if it already reconnects on `.permissionsChanged` (0072); after a grant the reconnect's
+  `hello` lists the new service (e.g. `logs/1+macos`), so offer it again from there.
 
 ## Later: multiplexed connection
 

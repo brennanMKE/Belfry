@@ -16,8 +16,9 @@ public protocol DataService: Sendable {
     var dialect: String? { get }
 
     /// The permissions a device needs for the service; defaults to `controlOwn`. `logs/1` needs
-    /// `[.controlOwn, .logs]`. Taking one away closes the device's data connections through
-    /// `LiveStreams` (`BelfryServer.setPermissions`), and every later open and request is checked.
+    /// `[.controlOwn, .logs]`. Taking one away, or granting one that changes what `hello` would
+    /// list, closes the device's data connections through `LiveStreams`
+    /// (`BelfryServer.setPermissions`), and every later open and request is checked.
     var permissions: DevicePermissions { get }
     /// Whether `caller` is told about the service in `hello`. Defaults to having `permissions`.
     func isOffered(to caller: Caller) -> Bool

@@ -91,8 +91,9 @@ public actor DataHub {
 
     /// Serves one data connection until either side closes it. The caller is the paired device
     /// with `pin`; anyone else is closed with 1008. Past `connectionsPerDevice`, 1008 too; during a
-    /// hand-off, 1013. With `liveStreams`, unpairing the device closes it (1008), and taking a
-    /// permission away closes it with `BelfryCloseCode.permissionsChanged` (4001).
+    /// hand-off, 1013. With `liveStreams`, unpairing the device closes it (1008), and a
+    /// permissions change that takes a permission away or changes the capabilities it is offered
+    /// closes it with `BelfryCloseCode.permissionsChanged` (4001).
     public nonisolated func serve<Inbound: AsyncSequence & Sendable>(
         transport: any DataTransport, inbound: Inbound, pin: KeyPin?, devices: any PairedDeviceStore,
         liveStreams: LiveStreams? = nil
@@ -112,7 +113,7 @@ public actor DataHub {
             await transport.close(code: code, reason: reason)
             return
         }
-        let registration = liveStreams?.register(caller.device.pin) { drop in
+        let registration = liveStreams?.register(caller.device.pin, kind: .data) { drop in
             Task { await session.finish(code: UInt16(drop.code), reason: BelfryServer.closeReason(drop.reason)) }
         }
         let hello = DataHello(epoch: epoch, capabilities: capabilities(for: caller), limits: limits)
