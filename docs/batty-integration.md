@@ -295,8 +295,8 @@ Server to client, always in this order:
    width and pixel height (UInt16 each; pixels 0 when unknown).
 4. `status(TerminalStatusReport)`, only when the terminal has attention or a status.
 5. Live frames: `output(Data)`, `geometry` (on every controller resize; observers render that
-   exact grid), `metadata(TerminalMetadata)` (title, working directory and/or the full new
-   `labels` changed; JSON, nil fields unchanged), `status(TerminalStatusReport)` (attention or
+   exact grid), `metadata(TerminalMetadata)` (title, working directory, foreground process
+   group `foregroundPid` and/or the full new `labels` changed; JSON, nil fields unchanged), `status(TerminalStatusReport)` (attention or
    status changed; JSON `{attention, status}`, the full current values), `inputAck(seq)` (to the
    sender only), `role(TerminalRole)` (this client's role changed),
    `exited(code, runtimeMilliseconds)`, `error(String)`.
@@ -873,6 +873,16 @@ revision of https://github.com/brennanMKE/Belfry.
   (default implementation throws) and the CLI verb `handoff`. Wire: the new local route, the
   status field, and streams that may end with reason "server restarting". **Batty changes:** none
   required; reconnect on that close reason.
+- 2026-12-09: live foreground process and folder (issue 0045, piece F-R1.6, `terminals/1`):
+  `TerminalInfo.foregroundPid` and `TerminalMetadata.foregroundPid` (optional), `ForegroundProcess`
+  (BelfryProtocol); `TerminalProcessSampler`, `SystemTerminalProcessSampler`,
+  `TerminalProcessSample`, `ProcessSampling` and `ShellProvider.Configuration.processSampling`
+  (BelfryShell). `ShellProvider` reads the PTY's foreground process group (`tcgetpgrp`) and its
+  leader's working directory (`proc_pidinfo(PROC_PIDVNODEPATHINFO)`; the shell's when the leader's
+  can't be read) 500 ms after output goes quiet and every 2 s while a client is attached, and on a
+  change updates `TerminalInfo` and sends a `metadata` frame with only the changed fields.
+  `workingDirectory` is the kernel's resolved path. **Batty changes:** none required; it already
+  merges `metadata.workingDirectory`, and may read `foregroundPid`.
 
 ## Later: multiplexed connection
 

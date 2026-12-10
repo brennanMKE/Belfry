@@ -27,6 +27,8 @@ public actor ShellProvider: LocalPTYProvider {
         public var maxTerminals: Int
         /// How much of ended terminals is kept, and how many.
         public var endedRetention: EndedTerminalRetention
+        /// When each terminal's foreground process and working directory are read.
+        public var processSampling: ProcessSampling
         /// Called with every terminal when one starts, exits, is forgotten, changes its title or is annotated.
         /// Runs on the provider's actor, so calls arrive in order; keep it quick.
         public var onChange: (@Sendable ([TerminalInfo]) -> Void)?
@@ -35,6 +37,7 @@ public actor ShellProvider: LocalPTYProvider {
                     scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
                     outputLimits: FrameOutlet.Limits = FrameOutlet.Limits(), maxTerminals: Int = 128,
                     endedRetention: EndedTerminalRetention = EndedTerminalRetention(),
+                    processSampling: ProcessSampling = ProcessSampling(),
                     onChange: (@Sendable ([TerminalInfo]) -> Void)? = nil) {
             self.shell = shell
             self.loginShell = loginShell
@@ -45,6 +48,7 @@ public actor ShellProvider: LocalPTYProvider {
             self.outputLimits = outputLimits
             self.maxTerminals = maxTerminals
             self.endedRetention = endedRetention
+            self.processSampling = processSampling
             self.onChange = onChange
         }
 
@@ -86,6 +90,20 @@ public actor ShellProvider: LocalPTYProvider {
         var ending: Task<Void, Never>?
         /// Order of exit, for evicting the oldest ended first.
         var endedOrder: Int?
+        /// The sampling clock's time of the latest output not yet followed by a sample.
+        var outputAt: Duration?
+        /// Waits for output to go quiet, then samples.
+        var quietWait: Task<Void, Never>?
+        /// Samples every interval while a client is attached.
+        var ticker: Task<Void, Never>?
+
+        mutating func stopSampling() {
+            quietWait?.cancel()
+            ticker?.cancel()
+            quietWait = nil
+            ticker = nil
+            outputAt = nil
+        }
     }
 
     private let configuration: Configuration
@@ -139,7 +157,7 @@ public actor ShellProvider: LocalPTYProvider {
                                 columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
                                 pixelHeight: Int(grid.pixelHeight), creator: client.creator, labels: request.labels,
                                 kind: request.kind, controllerPolicy: request.controllerPolicy,
-                                purpose: request.purpose ?? .interactive)
+                                purpose: request.purpose ?? .interactive, foregroundPid: process.pid)
         start(Session(info: info, process: process, secrets: secrets, grid: grid))
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)
@@ -221,7 +239,8 @@ public actor ShellProvider: LocalPTYProvider {
                                 createdAt: Date(), columns: Int(grid.columns), rows: Int(grid.rows),
                                 pixelWidth: Int(grid.pixelWidth), pixelHeight: Int(grid.pixelHeight),
                                 creator: client.creator, labels: request.labels, kind: request.kind,
-                                controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .agent)
+                                controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .agent,
+                                foregroundPid: process.pid)
         start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)
@@ -318,6 +337,7 @@ public actor ShellProvider: LocalPTYProvider {
         }
         session.attachments[attachment.id] = attachment
         Self.updateCounts(&session)
+        if session.ticker == nil { session.ticker = tick(id) }
         sessions[id] = session
         return attachment
     }
@@ -396,6 +416,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.controller = nil
             session.info.controller = nil
             Self.updateCounts(&session)
+            session.stopSampling()
             sessions[id] = session
         }
         let terminals = sessions.values.sorted { $0.info.createdAt < $1.info.createdAt }.map { session in
@@ -487,7 +508,7 @@ public actor ShellProvider: LocalPTYProvider {
                 : TerminalGrid(columns: 80, rows: 24, pixelWidth: 0, pixelHeight: 0)
             let info = TerminalInfo(id: id, title: "restored shell", pid: orphan.pid, createdAt: Date(),
                                     columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
-                                    pixelHeight: Int(grid.pixelHeight))
+                                    pixelHeight: Int(grid.pixelHeight), foregroundPid: orphan.pid)
             start(Session(info: info, process: process, secrets: ProcessSecrets.generate(), grid: grid))
             report.running.append(id)
         }
@@ -544,6 +565,10 @@ public actor ShellProvider: LocalPTYProvider {
             session.info.controller = nil
         }
         Self.updateCounts(&session)
+        if session.attachments.isEmpty {
+            session.ticker?.cancel()
+            session.ticker = nil
+        }
         sessions[id] = session
     }
 
@@ -559,6 +584,8 @@ public actor ShellProvider: LocalPTYProvider {
                 session.trimmed = true
             }
             session.info.lastOutputAt = Date()
+            session.outputAt = configuration.processSampling.clock.now
+            if session.quietWait == nil, !handingOff { session.quietWait = waitForQuiet(id) }
             send(.output(bytes), to: Array(session.attachments.keys), in: &session)
             if let title = TitleScanner.lastTitle(in: bytes), title != session.info.title {
                 session.info.title = title
@@ -568,6 +595,7 @@ public actor ShellProvider: LocalPTYProvider {
         case .exited(let code):
             session.ending?.cancel()
             session.ending = nil
+            session.stopSampling()
             session.info.state = .exited(code: code)
             let runtime = UInt64(max(0, Date().timeIntervalSince(session.info.createdAt)) * 1000)
             for attachment in session.attachments.values {
@@ -593,6 +621,65 @@ public actor ShellProvider: LocalPTYProvider {
         sessions[id] = session
         if case .exited = event { evictEnded() }
         if notify { changed() }
+    }
+
+    // MARK: - Foreground process sampling
+
+    /// Samples once `quietDelay` has passed with no output; one task per burst, not per chunk.
+    private func waitForQuiet(_ id: String) -> Task<Void, Never> {
+        let sampling = configuration.processSampling
+        return Task {
+            while let outputAt = sessions[id]?.outputAt {
+                do {
+                    try await sampling.clock.sleep(until: outputAt + sampling.quietDelay)
+                } catch {
+                    return
+                }
+                guard sessions[id]?.outputAt == outputAt else { continue }
+                sessions[id]?.outputAt = nil
+            }
+            sessions[id]?.quietWait = nil
+            await sample(id)
+        }
+    }
+
+    /// Samples every `interval` until the last client detaches or the terminal ends.
+    private func tick(_ id: String) -> Task<Void, Never> {
+        let sampling = configuration.processSampling
+        return Task {
+            while true {
+                do {
+                    try await sampling.clock.sleep(until: sampling.clock.now + sampling.interval)
+                } catch {
+                    return
+                }
+                guard let session = sessions[id], session.info.state == .running, !session.attachments.isEmpty else {
+                    if !Task.isCancelled { sessions[id]?.ticker = nil }
+                    return
+                }
+                await sample(id)
+            }
+        }
+    }
+
+    /// Reads the foreground process and folder, and sends what changed in a `metadata` frame.
+    private func sample(_ id: String) async {
+        guard !handingOff, let process = sessions[id]?.process, sessions[id]?.info.state == .running else { return }
+        guard let sample = await process.sample(with: configuration.processSampling.sampler) else { return }
+        guard !handingOff, var session = sessions[id], session.info.state == .running else { return }
+        var change = TerminalMetadata()
+        if let pid = sample.foregroundPid, pid != session.info.foregroundPid {
+            session.info.foregroundPid = pid
+            change.foregroundPid = pid
+        }
+        if let directory = sample.workingDirectory, directory != session.info.workingDirectory {
+            session.info.workingDirectory = directory
+            change.workingDirectory = directory
+        }
+        guard change != TerminalMetadata() else { return }
+        send(.metadata(change), to: Array(session.attachments.keys), in: &session)
+        sessions[id] = session
+        changed()
     }
 
     /// Forgets the oldest ended terminals past `endedRetention`.

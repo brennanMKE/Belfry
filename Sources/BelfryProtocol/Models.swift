@@ -137,13 +137,17 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var lastInputAt: Date?
     /// When `attention` last changed; nil when it never has (or from older servers).
     public var lastAttentionAt: Date?
+    /// The PTY's foreground process group (its leader's pid), kept current while it runs; nil when
+    /// unknown (or from older servers). `workingDirectory` follows that process.
+    public var foregroundPid: Int32?
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running,
                 creator: TerminalCreator? = nil, labels: [String: String] = [:], kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
-                purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil) {
+                purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
+                foregroundPid: Int32? = nil) {
         self.id = id
         self.title = title
         self.workingDirectory = workingDirectory
@@ -167,6 +171,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.purpose = purpose
         self.lastInputAt = lastInputAt
         self.lastAttentionAt = lastAttentionAt
+        self.foregroundPid = foregroundPid
     }
 
     /// The device creator as a `TerminalOwner`; nil for local or unknown creators.
@@ -187,7 +192,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
-        case lastInputAt, lastAttentionAt
+        case lastInputAt, lastAttentionAt, foregroundPid
     }
 
     public init(from decoder: any Decoder) throws {
@@ -219,6 +224,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         purpose = try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose) ?? .interactive
         lastInputAt = try c.decodeIfPresent(Date.self, forKey: .lastInputAt)
         lastAttentionAt = try c.decodeIfPresent(Date.self, forKey: .lastAttentionAt)
+        foregroundPid = try c.decodeIfPresent(Int32.self, forKey: .foregroundPid)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -248,6 +254,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encode(purpose, forKey: .purpose)
         try c.encodeIfPresent(lastInputAt, forKey: .lastInputAt)
         try c.encodeIfPresent(lastAttentionAt, forKey: .lastAttentionAt)
+        try c.encodeIfPresent(foregroundPid, forKey: .foregroundPid)
     }
 }
 

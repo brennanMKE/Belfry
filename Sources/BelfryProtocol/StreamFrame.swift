@@ -21,14 +21,19 @@ public struct TerminalGrid: Sendable, Hashable, Codable {
 /// Live changes to a terminal's descriptive fields. Nil fields are unchanged.
 public struct TerminalMetadata: Sendable, Hashable, Codable {
     public var title: String?
+    /// The foreground process's working directory (the shell's when it can't be read).
     public var workingDirectory: String?
     /// The full new label set, when labels changed.
     public var labels: [String: String]?
+    /// The PTY's foreground process group (its leader's pid).
+    public var foregroundPid: Int32?
 
-    public init(title: String? = nil, workingDirectory: String? = nil, labels: [String: String]? = nil) {
+    public init(title: String? = nil, workingDirectory: String? = nil, labels: [String: String]? = nil,
+                foregroundPid: Int32? = nil) {
         self.title = title
         self.workingDirectory = workingDirectory
         self.labels = labels
+        self.foregroundPid = foregroundPid
     }
 }
 
@@ -57,7 +62,8 @@ public enum StreamFrame: Sendable, Equatable {
     case role(TerminalRole)
     /// Server → client: a refused frame or another problem; the stream stays open.
     case error(String)
-    /// Server → client: the title or working directory changed. JSON payload.
+    /// Server → client: the title, working directory, labels or foreground process changed. JSON
+    /// payload.
     case metadata(TerminalMetadata)
     /// Client → server: input with a client-chosen sequence number, answered by `.inputAck`.
     /// Refused from observers.

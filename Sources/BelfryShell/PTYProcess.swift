@@ -166,6 +166,15 @@ final class PTYProcess: @unchecked Sendable {
         }
     }
 
+    /// Runs `sampler` on the master; nil once the process has ended (and the master may be closed).
+    func sample(with sampler: any TerminalProcessSampler) async -> TerminalProcessSample? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.finished ? nil : sampler.sample(master: self.master, shell: self.pid))
+            }
+        }
+    }
+
     // MARK: - Queue only
 
     private func start() {
