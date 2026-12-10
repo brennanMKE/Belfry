@@ -12,8 +12,9 @@ import Synchronization
 /// killed when the last leaves and at a hand-off; the hub enforces the plan's limits (2
 /// subscriptions per device, 4 processes per server) and paces each subscriber (`DataEventsPlan`).
 /// `log` refusing the predicate refuses the open `badParams` with its message. Records from
-/// belfry-host's own subsystem are left out unless the predicate names it. `history` and `show`
-/// are not served yet (`unknownRequest`). Predicates and records are never logged.
+/// belfry-host's own subsystem are left out unless the predicate names it. `show`, on a `history`
+/// or a `stream` channel, runs `log show` (see `LogsShowRequest.swift`). Predicates and records
+/// are never logged.
 public final class LogsDataService: DataService {
     public let name = DataServiceName.logs
     public let version = LogsService.version
@@ -33,26 +34,44 @@ public final class LogsDataService: DataService {
     /// The most of `log`'s refusal relayed to the client.
     static let maxRefusalBytes = 1_024
 
-    private let runner: any CommandRunner
-    private let ownSubsystem: String
+    let runner: any CommandRunner
+    let ownSubsystem: String
     private let readyTimeout: Duration
+    let showTimeout: Duration
+    let maxShowOutputBytes: Int
+    /// `show` requests running now, at most `LogsService.maxShowsPerHost`.
+    let shows = Mutex(0)
 
-    /// `ownSubsystem` is left out of streams whose predicate doesn't name it.
+    /// `ownSubsystem` is left out of streams and history whose predicate doesn't name it.
     public convenience init(runner: any CommandRunner, ownSubsystem: String = BelfryLogging.subsystem) {
         self.init(runner: runner, ownSubsystem: ownSubsystem, readyTimeout: .seconds(10))
     }
 
-    init(runner: any CommandRunner, ownSubsystem: String, readyTimeout: Duration) {
+    init(runner: any CommandRunner, ownSubsystem: String, readyTimeout: Duration,
+         showTimeout: Duration = .seconds(LogsService.showTimeoutSeconds),
+         maxShowOutputBytes: Int = LogsService.maxShowOutputBytes) {
         self.runner = runner
         self.ownSubsystem = ownSubsystem
         self.readyTimeout = readyTimeout
+        self.showTimeout = showTimeout
+        self.maxShowOutputBytes = maxShowOutputBytes
     }
 
     public func subscribe(_ open: DataOpen, for caller: Caller) async throws(DataError) -> DataSubscriptionPlan {
-        guard open.topic == LogsService.Topic.stream else {
-            throw DataError(code: .unknownRequest, message: open.topic == LogsService.Topic.history
-                ? "this server doesn't serve log history yet" : "logs/1 topics: stream")
+        switch open.topic {
+        case LogsService.Topic.stream:
+            return try stream(open)
+        case LogsService.Topic.history:
+            if let params = open.params, params != .null, params != .object([:]) {
+                throw DataError(code: .badParams, message: "history takes no params")
+            }
+            return .requestsOnly(DataOpened(service: name, version: version, dialect: LogDialect.macOS))
+        default:
+            throw DataError(code: .unknownRequest, message: "logs/1 topics: stream, history")
         }
+    }
+
+    private func stream(_ open: DataOpen) throws(DataError) -> DataSubscriptionPlan {
         let params: LogStreamParams
         do {
             params = try (open.params ?? .null).decode(LogStreamParams.self)
@@ -63,15 +82,20 @@ public final class LogsDataService: DataService {
         guard case .macOS(let query) = params.query else { throw DataError(code: .unsupportedDialect) }
         let level = params.level ?? LogsService.defaultStreamLevel
         let command = Self.command(predicate: query.predicate, level: level)
-        let excluded = query.predicate.lowercased().contains(ownSubsystem.lowercased()) ? nil : ownSubsystem
+        let excludedSubsystem = excluded(query.predicate)
         let runner = self.runner
         let events = DataEventsPlan(batchInterval: .milliseconds(LogsService.batchIntervalMilliseconds),
                                     maxBatchBytes: LogsService.maxBatchBytes, maxRecordsPerSecond: LogsService.maxRecordsPerSecond,
                                     maxQueuedRecords: Self.maxQueuedRecords, readyTimeout: readyTimeout) {
-            LogStream.events(runner: runner, command: command, excluding: excluded)
+            LogStream.events(runner: runner, command: command, excluding: excludedSubsystem)
         }
         return DataSubscriptionPlan(opened: DataOpened(service: name, version: version, dialect: LogDialect.macOS),
                                     source: "\(level)\n\(query.predicate)", events: events)
+    }
+
+    /// The subsystem to leave out for `predicate`: our own, unless the predicate names it.
+    func excluded(_ predicate: String) -> String? {
+        predicate.lowercased().contains(ownSubsystem.lowercased()) ? nil : ownSubsystem
     }
 
     /// `log stream` for `predicate` at `level`.
@@ -134,6 +158,12 @@ enum LogStream {
         }
     }
 
+    /// `log` refusing its arguments: `badParams` with its trimmed stderr.
+    static func refusal(_ result: CommandResult, status: Int32) -> DataError {
+        let message = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return DataError(code: .badParams, message: message.isEmpty ? "log exited with status \(status)" : message)
+    }
+
     static func isOwn(_ subsystem: String?, _ own: String?) -> Bool {
         guard let subsystem, let own, !own.isEmpty else { return false }
         return subsystem == own || subsystem.hasPrefix(own + ".")
@@ -152,8 +182,7 @@ enum LogStream {
         case .success(let result):
             switch result.outcome {
             case .exited(let status) where status != 0 && !started:
-                let message = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                return DataError(code: .badParams, message: message.isEmpty ? "log exited with status \(status)" : message)
+                return refusal(result, status: status)
             case .exited(let status):
                 return DataEnded(reason: .failed, message: "log exited with status \(status)")
             case .signaled(let signal):

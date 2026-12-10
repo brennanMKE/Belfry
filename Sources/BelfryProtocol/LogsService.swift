@@ -16,10 +16,16 @@ import Foundation
 ///   nothing; the records it missed are counted in the `dropped` of the first batch after
 ///   `resume`, which may have no records. Past `maxSubscriptionsPerDevice` (across the device's
 ///   connections) or `maxProcessesPerHost` distinct queries, an open is refused `limit`.
-/// - `history`: open with no params; the channel sends nothing and only carries requests.
+/// - `history`: open with no params; the channel sends nothing and only carries requests. It
+///   doesn't count toward `maxSubscriptionsPerDevice` or `maxProcessesPerHost`.
 /// - `show` with `LogShowParams`, on a `history` or a `stream` channel: answers a `LogBatch` of the
-///   newest at most `limit` records at or after `since`, oldest first; `dropped` counts the older
-///   matching records left out.
+///   newest at most `limit` records at or after `since`, oldest first, within
+///   `maxShowResponseBytes` of records; `dropped` counts the older matching records left out (and
+///   any line too long to read). The server runs at most `maxShowsPerHost` at once (past it,
+///   `limit`); one that reads more than `maxShowOutputBytes` from `log` is refused `limit`, and
+///   one that takes longer than `showTimeoutSeconds` is refused `timedOut`. Either way no records
+///   are answered, since the newest can't be known: ask again with a later `since` or a narrower
+///   query. Closing the channel cancels it and kills its `log`.
 ///
 /// The query is never parsed or evaluated by the server: a macOS predicate is one argv element to
 /// `/usr/bin/log`, which validates it in its own process; its refusal is relayed as `badParams`
@@ -62,6 +68,14 @@ public enum LogsService {
     public static let batchIntervalMilliseconds = 100
     public static let maxBatchBytes = 65_536
     public static let maxRecordsPerSecond = 200
+
+    /// `show` guards (Belfry 0056).
+    public static let maxShowsPerHost = 2
+    public static let showTimeoutSeconds = 10
+    /// The most `log` output one `show` reads.
+    public static let maxShowOutputBytes = 32 << 20
+    /// The most record JSON one `show` answers; older records past it are counted in `dropped`.
+    public static let maxShowResponseBytes = 1 << 20
 
     /// `logs/1+<dialect>`.
     public static func capability(dialect: String) -> DataCapability {

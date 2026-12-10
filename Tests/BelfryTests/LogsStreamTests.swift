@@ -149,9 +149,10 @@ struct LogsFixture {
     ])
     let hub: DataHub
 
-    init(onStart: (@Sendable (FakeLogRunner.Process) -> Void)? = nil) {
+    init(maxShowOutputBytes: Int = LogsService.maxShowOutputBytes, onStart: (@Sendable (FakeLogRunner.Process) -> Void)? = nil) {
         runner = onStart.map { FakeLogRunner(onStart: $0) } ?? FakeLogRunner()
-        service = LogsDataService(runner: runner, ownSubsystem: Self.ownSubsystem, readyTimeout: .seconds(10))
+        service = LogsDataService(runner: runner, ownSubsystem: Self.ownSubsystem, readyTimeout: .seconds(10),
+                                  maxShowOutputBytes: maxShowOutputBytes)
         hub = DataHub(services: [service], clock: clock, epoch: "epoch-1")
     }
 
@@ -323,7 +324,7 @@ extension DataPipe {
         process.emit(LogLines.lines(1...3))
         await fixture.waitForRecords(4)
         try pipe.send(.pause(channel: 1))
-        #expect(try await pipe.barrier(1) == .error(DataError(code: .unknownRequest)))
+        #expect(try await pipe.barrier(1) == .error(DataError(code: .unknownRequest, message: "logs/1 requests: show")))
         process.emit(LogLines.lines(4...5))
         await fixture.waitForRecords(6)
         fixture.clock.advance(by: .milliseconds(100))
@@ -506,7 +507,7 @@ extension DataPipe {
             try JSONValue(encoding: LogStreamParams(query: query, level: level))
         }
 
-        #expect(try await refusal(logsOpen(nil, topic: "history")) == .unknownRequest)
+        #expect(try await refusal(logsOpen(.object(["query": .null]), topic: "history")) == .badParams)
         #expect(try await refusal(logsOpen(nil, topic: "tail")) == .unknownRequest)
         #expect(try await refusal(logsOpen(nil)) == .badParams)
         #expect(try await refusal(logsOpen(.object(["query": .object([:])]))) == .badParams)
