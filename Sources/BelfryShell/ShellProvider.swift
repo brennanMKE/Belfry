@@ -339,7 +339,7 @@ public actor ShellProvider: LocalPTYProvider {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
         try checkHandingOff()
-        if ifUncontrolled, session.controller != nil {
+        if ifUncontrolled, session.controller != nil, !client.isController(of: session.info) {
             throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
         }
         let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback, grid: session.grid,
@@ -351,6 +351,7 @@ public actor ShellProvider: LocalPTYProvider {
             }
             session.controller = attachment.id
             session.info.controller = client.deviceName
+            session.info.controlledBy = client.creator
         }
         session.attachments[attachment.id] = attachment
         Self.updateCounts(&session)
@@ -433,6 +434,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.attachments = [:]
             session.controller = nil
             session.info.controller = nil
+            session.info.controlledBy = nil
             Self.updateCounts(&session)
             session.stopSampling()
             sessions[id] = session
@@ -485,6 +487,7 @@ public actor ShellProvider: LocalPTYProvider {
         for terminal in state.terminals {
             var info = terminal.info
             info.controller = nil
+            info.controlledBy = nil
             info.observerCount = 0
             guard sessions[info.id] == nil else {
                 if let fd = terminal.masterFD { close(fd) }
@@ -605,6 +608,7 @@ public actor ShellProvider: LocalPTYProvider {
         if session.controller == attachment {
             session.controller = nil
             session.info.controller = nil
+            session.info.controlledBy = nil
         }
         Self.updateCounts(&session)
         if session.attachments.isEmpty {
@@ -647,6 +651,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.attachments = [:]
             session.controller = nil
             session.info.controller = nil
+            session.info.controlledBy = nil
             Self.updateCounts(&session)
             let keep = configuration.endedRetention.scrollbackBytes
             if session.scrollback.count > keep {
@@ -756,6 +761,7 @@ public actor ShellProvider: LocalPTYProvider {
             if session.controller == id {
                 session.controller = nil
                 session.info.controller = nil
+                session.info.controlledBy = nil
             }
             Self.updateCounts(&session)
             let terminal = session.info.id

@@ -459,7 +459,7 @@ public struct BelfryServer: Sendable {
         try await socket.close(code: WebSocketCloseCode(rawValue: UInt16(code)), reason: closeReason(reason))
     }
 
-    /// Whether a `/v1/stream` query asks to take control only when nobody holds it
+    /// Whether a `/v1/stream` query asks to take control only when nobody else holds it
     /// (`ifUncontrolled=1`, with `role=controller`).
     static func ifUncontrolled(_ query: [String: String], role: TerminalRole) throws(PTYProviderError) -> Bool {
         switch query[BelfryPaths.ifUncontrolled] {

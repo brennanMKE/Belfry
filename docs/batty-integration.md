@@ -273,7 +273,7 @@ Every new field may be omitted. Remote clients never send argv or environment: t
 the spawn environment (see "Local tier").
 
 `TerminalInfo`: `id`, `title`, `workingDirectory`, `command`, `pid`, `createdAt`, `lastOutputAt`,
-`columns`, `rows`, `pixelWidth`, `pixelHeight`, `controller` (display name, nil when none), `observerCount`, `state`
+`columns`, `rows`, `pixelWidth`, `pixelHeight`, `controller` (display name, nil when none), `controlledBy`, `observerCount`, `state`
 (`running` / `exited(code)`), `creator`, `labels`, `kind`, `controllerPolicy`, `attention`,
 `status`, `purpose`, `lastInputAt` (when any client, local or remote, last sent input), `lastAttentionAt`
 (when `attention` last changed), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
@@ -290,6 +290,17 @@ deviceName, keyHash }`), and a decoder reads `owner` when `creator` is missing. 
 `TerminalInfo` init takes `creator:` instead of `owner:`. Batty should key its restore reaping on
 `creator == .local(client: "batty")` (its own processes only) instead of `owner == nil`, so it
 never reaps kolo's.
+
+`controlledBy` (`TerminalCreator?`, issue 0082) says who controls the terminal in the same JSON
+form as `creator`: `{"type":"device","deviceName":"book","keyHash":"<hex pin>"}` for a paired
+device, `{"type":"local","client":"batty"}` for a local client. The provider sets it to
+`ClientIdentity.creator` and clears it with `controller` (detach, demotion by another client,
+exit, hand-off). It is omitted when nobody controls the terminal, when the server's own user (no
+key, no client name) does, and by servers older than 0082. `controller` (the display name) is
+unchanged. To recognise its own control, a device compares the key hash with its own
+`DeviceInfo.keyHash` from `GET /v1/device` (`info.isControlled(byDevice: keyHash)`); a local
+client compares its client name (`info.isControlled(byLocalClient: "batty")`). Server side,
+`ClientIdentity.isController(of:)` applies the same rule as `isCreator(of:)`.
 
 ## Stream
 
@@ -344,10 +355,21 @@ receives `role(.observer)`; its later input is refused.
 
 ### Attach as controller only if nobody controls it (issue 0078)
 
-`GET /v1/stream?terminal=<id>&role=controller&ifUncontrolled=1` takes control only when no stream
-controls the terminal. The provider checks and takes in one step (`PTYProvider.attachIfUncontrolled`,
-no suspension between them), so two such attaches racing for a free terminal have exactly one
-winner. When another stream controls it (any stream, including another from the same device):
+`GET /v1/stream?terminal=<id>&role=controller&ifUncontrolled=1` takes control only when no other
+client controls the terminal. The provider checks and takes in one step
+(`PTYProvider.attachIfUncontrolled`, no suspension between them), so two such attaches by different
+clients racing for a free terminal have exactly one winner.
+
+**The caller's own control counts as free (issue 0082).** When the controller is the caller itself
+(`ClientIdentity.isController(of:)`: the same device key hash, or on the local tier the same client
+name), the attach takes control as a plain `role=controller` would: the earlier stream gets
+`role(.observer)` and the terminal's `controlledBy` stays the caller. This lets a relaunched client
+take back control that a stream it never closed (the network was down or the Mac slept at quit)
+still holds. The server can't tell a stale stream from a live one, so a device's own second live
+stream (another window, another `BelfryClient`) is demoted the same way. All browser tabs of the
+web UI share the local client name `browser`.
+
+When another client controls it:
 
 - the attach is refused before anything changes: an `error` frame, then close **4002**
   (`BelfryCloseCode.controlled`, reason `BelfryCloseReason.controlled` = `"controlled"`), with no
@@ -394,7 +416,7 @@ logs.
 | 1008 | `.policy` | unpaired (`.deviceUnpaired`), account owner changed or removed (`.ownerChanged`, `.ownerRemoved`), too many data connections, not permitted, not signed in | final: don't reconnect until that changes |
 | 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), or a terminal stream's client fell behind | reconnect |
 | 4001 | `.permissionsChanged` | `setPermissions` took a permission away (streams and data connections), or granted one that changes the data capabilities offered (data connections only); the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions, and its `hello` lists what the device is offered now |
-| 4002 | `.controlled` | `/v1/stream` with `ifUncontrolled=1` while another stream controls the terminal (`.controlled`, `"controlled"`) | not attached; attach as an observer, or as a controller without the flag to take control |
+| 4002 | `.controlled` | `/v1/stream` with `ifUncontrolled=1` while another client (not the caller's device or local client) controls the terminal (`.controlled`, `"controlled"`) | not attached; attach as an observer, or as a controller without the flag to take control |
 
 - `BelfryDataConnectionEnd.permissionsChanged(reason:)`, `shouldReconnect == true`. After the
   reconnect, `hello` lists the capabilities the device has now: a service it gained (for example
@@ -1045,6 +1067,23 @@ revision of https://github.com/brennanMKE/Belfry.
   `ServerInfo.capabilities` is no longer nil from a server without data services. **Batty
   changes:** a gateway `PTYProvider` implementing `attachIfUncontrolled` should return true from
   `attachesIfUncontrolled`.
+- 2026-12-10 (#0082): `TerminalInfo.controlledBy: TerminalCreator?` and
+  `TerminalInfo.isControlled(byDevice:)` / `isControlled(byLocalClient:)` (BelfryProtocol),
+  `ClientIdentity.isController(of:)` (BelfryServer); see `TerminalInfo` under "REST". Wire: an
+  optional `controlledBy` object in `TerminalInfo` (terminals lists over TCP, the local tier and the
+  web UI), the same shape as `creator`; omitted when nil, so older clients and servers are
+  unaffected. **Semantics change to #0078 (unreleased):** with `ifUncontrolled=1`, a caller that
+  already controls the terminal (same device key hash, or same local client name) takes control
+  and its earlier stream is demoted with `role(.observer)`, instead of being refused with 4002;
+  another client's control is still refused with 4002 and nothing changes. The
+  `stream.ifUncontrolled` capability is unchanged and now means these semantics (no released
+  Belfry had the old ones). **Batty changes:** to tell its own stale control from another Mac's,
+  compare `controlledBy` with its own identity (`isControlled(byDevice:)` with
+  `DeviceInfo.keyHash`) rather than `controller`. A gateway `PTYProvider` must set
+  `controlledBy = client.creator` wherever it sets `controller` (and clear it with it), and its
+  `attachIfUncontrolled` must apply the same rule: treat the terminal as free when
+  `client.isController(of: info)`, demoting the earlier attachment, in the same atomic step.
+  The `TerminalInfo` init's new `controlledBy:` parameter is defaulted, so existing calls compile.
 
 ## Later: multiplexed connection
 

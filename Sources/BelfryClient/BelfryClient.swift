@@ -140,10 +140,12 @@ public final class BelfryClient: Sendable {
     /// refused WebSocket handshake isn't retried); a refusal ends `frames` with
     /// `BelfryClientError.unauthorized`.
     ///
-    /// With `ifUncontrolled` (a controller only), the server attaches only if no client controls
-    /// the terminal, checking and taking control in one step; otherwise `frames` yields an
-    /// `error` frame and finishes with `BelfryStreamEnd.controlled`, and the controller is left
-    /// alone. A server from before issue 0078 ignores the flag and takes control.
+    /// With `ifUncontrolled` (a controller only), the server attaches only if no other client
+    /// controls the terminal, checking and taking control in one step; otherwise `frames` yields
+    /// an `error` frame and finishes with `BelfryStreamEnd.controlled`, and the controller is left
+    /// alone. This device's own control (`TerminalInfo.isControlled(byDevice:)`) counts as free:
+    /// the stream takes it and the earlier stream, stale or live, gets `.role(.observer)`. A
+    /// server from before issue 0078 ignores the flag and takes control.
     public func stream(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false) -> BelfryStream {
         var components = URLComponents(url: url(BelfryPaths.stream), resolvingAgainstBaseURL: false)!
         components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
@@ -278,7 +280,7 @@ public enum BelfryStreamEnd: Error, Sendable, Equatable {
     case policy(reason: String)
     /// The server is restarting, or this client fell behind (1013). Open it again.
     case tryAgainLater(reason: String)
-    /// Opened with `ifUncontrolled` while another client controls the terminal (4002,
+    /// Opened with `ifUncontrolled` while another device controls the terminal (4002,
     /// `BelfryCloseCode.controlled`): not attached, and the controller kept control. Open it
     /// as an observer, or as a controller without `ifUncontrolled` to take control.
     case controlled(reason: String)

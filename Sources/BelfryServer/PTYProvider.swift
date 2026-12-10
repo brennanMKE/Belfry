@@ -36,7 +36,17 @@ public struct ClientIdentity: Sendable, Hashable {
 
     /// Whether this client created `terminal`: the same device key, or the same local client name.
     public func isCreator(of terminal: TerminalInfo) -> Bool {
-        switch terminal.creator {
+        isSame(as: terminal.creator)
+    }
+
+    /// Whether this client controls `terminal` (`TerminalInfo.controlledBy`), by the same rule as
+    /// `isCreator(of:)`. True for any of its streams, a stale one included.
+    public func isController(of terminal: TerminalInfo) -> Bool {
+        isSame(as: terminal.controlledBy)
+    }
+
+    private func isSame(as other: TerminalCreator?) -> Bool {
+        switch other {
         case .device(_, let hash): hash == keyHash
         case .local(let client): keyHash == nil && client == localClient
         case nil: false
@@ -54,7 +64,7 @@ public enum PTYProviderError: Error, Sendable, Equatable {
     case spawnFailed(String)
     /// The request's contents are invalid (labels out of range, say). HTTP 400.
     case invalidRequest(String)
-    /// `attachIfUncontrolled` found another attachment controlling the terminal. A stream closes
+    /// `attachIfUncontrolled` found another client controlling the terminal. A stream closes
     /// with `BelfryCloseCode.controlled`; HTTP 409.
     case controlled(String)
 
@@ -88,10 +98,15 @@ public protocol PTYProvider: Sendable {
     func forget(_ id: String, by client: ClientIdentity) async throws
     /// Opens a stream and enforces one controller per terminal (a second controller demotes
     /// the first with `.role(.observer)`). The replay snapshot and the live subscription must be
-    /// taken atomically, so no output is lost or repeated between them.
+    /// taken atomically, so no output is lost or repeated between them. A controller sets
+    /// `TerminalInfo.controller` to `client.deviceName` and `controlledBy` to `client.creator`.
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment
-    /// Attaches as controller only when no attachment controls the terminal, else throws
-    /// `controlled` and changes nothing: the controller keeps control and gets no `.role` frame.
+    /// Attaches as controller only when nobody controls the terminal or `client` already does
+    /// (`ClientIdentity.isController(of:)`: the same device key, or the same local client name).
+    /// Taking it from its own earlier attachment, a stale one or a live one, demotes that one with
+    /// `.role(.observer)` as `attach` does. Another client's control throws `controlled` and
+    /// changes nothing: that controller keeps control and gets no `.role` frame. The provider
+    /// records `client.creator` as `TerminalInfo.controlledBy` whenever it records a controller.
     /// The check and the take must be one step, with no suspension between them. The default
     /// throws `conflict`, since a check made apart from the attach could demote a controller
     /// that arrived in between.

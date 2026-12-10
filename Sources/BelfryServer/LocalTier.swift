@@ -141,7 +141,8 @@ public struct LocalTier: Sendable {
 
     /// Attaches after the `creatorOnly` check for a controller. The caller sends
     /// `openingFrames(for:)` before the attachment's live frames. With `ifUncontrolled` (a
-    /// controller only), throws `PTYProviderError.controlled` when another client controls it.
+    /// controller only), throws `PTYProviderError.controlled` when another client controls it;
+    /// `client`'s own control is taken (`PTYProvider.attachIfUncontrolled`).
     public func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false, for client: ClientIdentity,
                        secret: String?) async throws -> any TerminalAttachment {
         if ifUncontrolled, role != .controller { throw PTYProviderError.invalidRequest("ifUncontrolled needs role=controller") }

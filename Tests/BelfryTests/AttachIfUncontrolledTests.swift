@@ -8,11 +8,12 @@ import BelfryShell
 import Foundation
 import Testing
 
-/// Issue 0078: `ifUncontrolled=1` takes control only when nobody holds it, in one step.
+/// Issue 0078: `ifUncontrolled=1` takes control only when nobody else holds it, in one step. The
+/// caller's own control counts as free (issue 0082, `ControlledByTests`).
 @Suite(.timeLimit(.minutes(1)))
 struct AttachIfUncontrolledTests {
-    let book = ClientIdentity(deviceName: "book")
-    let air = ClientIdentity(deviceName: "air")
+    let book = ClientIdentity(deviceName: "book", keyHash: "b00c")
+    let air = ClientIdentity(deviceName: "air", keyHash: "a1a1")
 
     @Test func theWireValuesArePinned() {
         #expect(BelfryCloseCode.controlled == 4002)
@@ -93,7 +94,7 @@ struct AttachIfUncontrolledTests {
     @Test func concurrentConditionalAttachesHaveExactlyOneWinner() async throws {
         let provider = EchoProvider()
         let created = try await provider.create(CreateTerminalRequest(), for: book)
-        let clients = (0..<16).map { ClientIdentity(deviceName: "client \($0)") }
+        let clients = (0..<16).map { ClientIdentity(deviceName: "client \($0)", keyHash: "c\($0)") }
         let results = await withTaskGroup(of: Bool.self) { group in
             for client in clients {
                 group.addTask {
@@ -149,7 +150,8 @@ struct AttachIfUncontrolledTests {
         #expect(await first.role == .controller)
     }
 
-    /// Two clients of one device, since a device controls only what it created.
+    /// A device and a local client, since a device controls only what it created and its own
+    /// control is no longer a refusal.
     @Test func overTheWire() async throws {
         let bookIdentity = try DeviceIdentity.ephemeral(name: "book")
         try await LoopbackServer.with(pairedClients: [bookIdentity]) { server in
@@ -163,17 +165,23 @@ struct AttachIfUncontrolledTests {
             #expect(try await mineFrames.next() == .replayEnd)
             _ = try await mineFrames.next()
 
+            // Another client takes control.
+            let local = try await server.provider.attach(created.id, role: .controller, for: .local("batty"))
+            #expect(try await mineFrames.next() == .role(.observer))
+            var localFrames = local.frames.makeAsyncIterator()
+            await local.receive(.input(Data("still batty".utf8)))
+            #expect(await localFrames.next() == .output(Data("still batty".utf8)))
+
             // Controlled: an error frame, then 4002; the controller is untouched.
             let refused = FrameReader(otherClient.stream(created.id, role: .controller, ifUncontrolled: true))
             #expect(try await refused.next() == .error("terminal \(created.id) is controlled by another client"))
             await #expect(throws: BelfryStreamEnd.controlled(reason: BelfryCloseReason.controlled)) { _ = try await refused.next() }
-            try await mine.send(.input(Data("still mine".utf8)))
-            #expect(try await mineFrames.next() == .output(Data("still mine".utf8)))
-            #expect(try await bookClient.terminals().first?.controller == "client")
+            #expect(await local.role == .controller)
+            #expect(try await bookClient.terminals().first?.controller == "batty")
 
             // The fallback: an observer attach works.
             let watching = FrameReader(otherClient.stream(created.id, role: .observer))
-            #expect(try await watching.next() == .replay(Data("still mine".utf8)))
+            #expect(try await watching.next() == .replay(Data("still batty".utf8)))
 
             // The flag on an observer is refused by policy.
             let wrong = FrameReader(otherClient.stream(created.id, role: .observer, ifUncontrolled: true))
@@ -182,27 +190,35 @@ struct AttachIfUncontrolledTests {
 
             // role=controller without the flag still takes control.
             let taker = FrameReader(otherClient.stream(created.id, role: .controller))
-            #expect(try await taker.next() == .replay(Data("still mine".utf8)))
-            #expect(try await mineFrames.next() == .role(.observer))
+            #expect(try await taker.next() == .replay(Data("still batty".utf8)))
+            #expect(await localFrames.next() == .role(.observer))
         }
     }
 
-    @Test func concurrentConditionalStreamsHaveExactlyOneWinner() async throws {
+    @Test func concurrentConditionalAttachesOverTheWireHaveExactlyOneWinner() async throws {
         let bookIdentity = try DeviceIdentity.ephemeral(name: "book")
         try await LoopbackServer.with(pairedClients: [bookIdentity]) { server in
-            let clients = [server.client(bookIdentity), server.client(bookIdentity)]
-            let created = try await clients[0].create(CreateTerminalRequest())
-            let streams = clients.map { $0.stream(created.id, role: .controller, ifUncontrolled: true) }
-            let first = try await withThrowingTaskGroup(of: StreamFrame.self) { group in
-                for stream in streams {
-                    group.addTask { try await FrameReader(stream).next() }
+            let client = server.client(bookIdentity)
+            let created = try await client.create(CreateTerminalRequest())
+            let stream = client.stream(created.id, role: .controller, ifUncontrolled: true)
+            let provider = server.provider
+            async let first = FrameReader(stream).next()
+            async let localWon = { () async -> Bool in
+                do {
+                    _ = try await provider.attachIfUncontrolled(created.id, for: .local("batty"))
+                    return true
+                } catch {
+                    return false
                 }
-                return try await group.reduce(into: [StreamFrame]()) { $0.append($1) }
+            }()
+            let (frame, local) = try await (first, localWon)
+            if local {
+                #expect(frame == .error("terminal \(created.id) is controlled by another client"))
+            } else {
+                #expect(frame == .replayEnd)
             }
-            #expect(first.filter { $0 == .replayEnd }.count == 1)
-            #expect(first.filter { $0 == .error("terminal \(created.id) is controlled by another client") }.count == 1)
-            for stream in streams { stream.close() }
-            withExtendedLifetime(clients) {}
+            stream.close()
+            withExtendedLifetime(client) {}
         }
     }
 }

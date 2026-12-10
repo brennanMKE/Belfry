@@ -124,6 +124,10 @@ actor EchoProvider: LocalPTYProvider {
             attachment.continuation.finish()
         }
         terminal.attachments = [:]
+        terminal.controller = nil
+        terminal.info.controller = nil
+        terminal.info.controlledBy = nil
+        terminal.info.observerCount = 0
         terminals[id] = terminal
     }
 
@@ -147,7 +151,7 @@ actor EchoProvider: LocalPTYProvider {
         -> any TerminalAttachment {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
         guard terminal.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
-        if ifUncontrolled, terminal.controller != nil {
+        if ifUncontrolled, terminal.controller != nil, !client.isController(of: terminal.info) {
             throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
         }
         let grid = TerminalGrid(columns: UInt16(terminal.info.columns), rows: UInt16(terminal.info.rows),
@@ -161,6 +165,7 @@ actor EchoProvider: LocalPTYProvider {
             }
             terminal.controller = attachment.id
             terminal.info.controller = client.deviceName
+            terminal.info.controlledBy = client.creator
         }
         terminal.attachments[attachment.id] = attachment
         terminal.info.observerCount = terminal.attachments.count - (terminal.controller == nil ? 0 : 1)
@@ -203,6 +208,7 @@ actor EchoProvider: LocalPTYProvider {
         if terminal.controller == attachment {
             terminal.controller = nil
             terminal.info.controller = nil
+            terminal.info.controlledBy = nil
         }
         terminal.info.observerCount = terminal.attachments.count - (terminal.controller == nil ? 0 : 1)
         terminals[id] = terminal

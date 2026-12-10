@@ -19,8 +19,8 @@ public enum BelfryCloseCode {
     /// is checked against the new permissions, and its `hello` lists the capabilities the device
     /// has now.
     public static let permissionsChanged = 4001
-    /// `/v1/stream` with `ifUncontrolled=1`: another client controls the terminal, so this one
-    /// was not attached and the controller was left alone. Attach as an observer instead, or as
+    /// `/v1/stream` with `ifUncontrolled=1`: another client (not this device or local client)
+    /// controls the terminal, so this one was not attached and the controller was left alone. Attach as an observer instead, or as
     /// a controller without the flag to take control.
     public static let controlled = 4002
 

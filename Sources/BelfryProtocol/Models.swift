@@ -20,8 +20,9 @@ public enum BelfryPaths {
     /// GET takes repeated `label=key=value` filters, ANDed.
     public static let terminals = "/v1/terminals"
     /// WebSocket; query `terminal=<id>&role=controller|observer`, and `ifUncontrolled=1` with
-    /// `role=controller` to take control only when nobody holds it (else close 4002,
-    /// `BelfryCloseCode.controlled`).
+    /// `role=controller` to take control only when nobody else holds it (else close 4002,
+    /// `BelfryCloseCode.controlled`). The caller's own control (`TerminalInfo.controlledBy`) counts
+    /// as free: the call takes it and demotes the earlier stream.
     public static let stream = "/v1/stream"
     /// The `/v1/stream` query item that makes a controller attach conditional.
     public static let ifUncontrolled = "ifUncontrolled"
@@ -39,7 +40,8 @@ public enum BelfryPaths {
 /// it describes, so a client checks for it first.
 public enum ServerCapability {
     /// `/v1/stream` accepts `ifUncontrolled=1` (`BelfryPaths.ifUncontrolled`) and refuses with
-    /// close 4002 when another client controls the terminal.
+    /// close 4002 when another client controls the terminal; the caller's own control (the same
+    /// device, or the same local client) is taken, not refused.
     public static let streamIfUncontrolled = "stream.ifUncontrolled"
 }
 
@@ -140,6 +142,11 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var pixelHeight: Int
     /// Display name of the controlling client, nil when detached.
     public var controller: String?
+    /// Who controls it, in the form `creator` takes: `.device` with the controlling device's key
+    /// hash, or `.local` with a local client's name. Set and cleared with `controller`; nil when
+    /// detached, when the server's own user controls it, or from servers older than it. A client
+    /// compares it with its own identity (`isControlled(byDevice:)`) to recognise its own control.
+    public var controlledBy: TerminalCreator?
     public var observerCount: Int
     public var state: TerminalState
     /// Who created it; nil when unknown (the server's own user).
@@ -161,7 +168,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
-                pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, observerCount: Int = 0, state: TerminalState = .running,
+                pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, controlledBy: TerminalCreator? = nil, observerCount: Int = 0, state: TerminalState = .running,
                 creator: TerminalCreator? = nil, labels: [String: String] = [:], kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
@@ -178,6 +185,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         self.controller = controller
+        self.controlledBy = controlledBy
         self.observerCount = observerCount
         self.state = state
         self.creator = creator
@@ -202,6 +210,16 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         if case .device(let name, let keyHash) = creator { TerminalOwner(deviceName: name, keyHash: keyHash) } else { nil }
     }
 
+    /// Whether the paired device with `keyHash` (its `DeviceInfo.keyHash`) controls it.
+    public func isControlled(byDevice keyHash: String) -> Bool {
+        controlledBy?.keyHash == keyHash
+    }
+
+    /// Whether the local client named `client` controls it.
+    public func isControlled(byLocalClient client: String) -> Bool {
+        controlledBy?.localClient == client
+    }
+
     /// The attention and status a `status` frame carries.
     public var statusReport: TerminalStatusReport {
         TerminalStatusReport(attention: attention, status: status)
@@ -209,7 +227,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
-        case controller, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
+        case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
         case lastInputAt, lastAttentionAt, foregroundPid
     }
 
@@ -227,6 +245,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         pixelWidth = try c.decodeIfPresent(Int.self, forKey: .pixelWidth) ?? 0
         pixelHeight = try c.decodeIfPresent(Int.self, forKey: .pixelHeight) ?? 0
         controller = try c.decodeIfPresent(String.self, forKey: .controller)
+        controlledBy = try c.decodeIfPresent(TerminalCreator.self, forKey: .controlledBy)
         observerCount = try c.decodeIfPresent(Int.self, forKey: .observerCount) ?? 0
         state = try c.decode(TerminalState.self, forKey: .state)
         if let creator = try c.decodeIfPresent(TerminalCreator.self, forKey: .creator) {
@@ -259,6 +278,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encode(pixelWidth, forKey: .pixelWidth)
         try c.encode(pixelHeight, forKey: .pixelHeight)
         try c.encodeIfPresent(controller, forKey: .controller)
+        try c.encodeIfPresent(controlledBy, forKey: .controlledBy)
         try c.encode(observerCount, forKey: .observerCount)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(creator, forKey: .creator)
