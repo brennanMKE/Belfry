@@ -203,9 +203,10 @@ extension DataPipe {
         try pipe.openHistory(2)
         #expect(try await pipe.control(2) == .opened(channel: 2, LogsFixture.opened))
 
+        // Each request runs in its own task, so two sent together can start in either order.
         try pipe.show(1, id: 1, ShowLines.params())
-        try pipe.show(2, id: 2, ShowLines.params())
         let first = try #require(await starts.next())
+        try pipe.show(2, id: 2, ShowLines.params())
         let second = try #require(await starts.next())
         try pipe.show(1, id: 3, ShowLines.params())
         #expect(try await pipe.response(1, id: 3) == .error(DataError(
@@ -215,7 +216,7 @@ extension DataPipe {
         // One finishing frees its place.
         second.emit(LogLines.line(7))
         second.end(.exited(0))
-        #expect(try await pipe.shown(2, id: 2)?.records.map(\.message) == ["m7"])
+        #expect(try #require(try await pipe.shown(2, id: 2)).records.map(\.message) == ["m7"])
         try pipe.show(2, id: 4, ShowLines.params())
         let third = try #require(await starts.next())
 
