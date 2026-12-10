@@ -56,6 +56,9 @@ public actor WebAuthenticator {
     }
 
     public static let cookieName = "__Host-belfry"
+    /// WebKit (Safari and WKWebView) refuses a `__Host-` cookie set over http://localhost but keeps
+    /// a `Secure` one (issue 0036), so a plain-http loopback origin (`--local-only`) uses this name.
+    public static let loopbackCookieName = "belfry"
     static let maxSetupAttempts = 5
     /// Ceremonies started and not finished; the oldest is dropped past this, so a caller can't
     /// grow the table by asking for options without ever answering.
@@ -149,7 +152,7 @@ public actor WebAuthenticator {
     }
 
     public func isSignedIn(cookieHeader: String?) -> Bool {
-        guard let token = Self.sessionToken(cookieHeader), let expiry = sessions[token] else { return false }
+        guard let token = sessionToken(cookieHeader), let expiry = sessions[token] else { return false }
         if expiry < clock.now {
             endSession(token)
             return false
@@ -181,7 +184,7 @@ public actor WebAuthenticator {
     /// Returns when the session in `cookieHeader` ends: signed out or expired, or at once if it
     /// isn't a live session. Live streams race this, so ending a session ends its streams.
     public func waitUntilSessionEnds(cookieHeader: String?) async {
-        guard let token = Self.sessionToken(cookieHeader), let expiry = sessions[token], expiry > clock.now else { return }
+        guard let token = sessionToken(cookieHeader), let expiry = sessions[token], expiry > clock.now else { return }
         let id = UUID()
         await withTaskGroup(of: Void.self) { group in
             group.addTask { [clock] in try? await clock.sleep(until: expiry) }
@@ -340,14 +343,27 @@ public actor WebAuthenticator {
     }
 
     public func signOut(cookieHeader: String?) {
-        if let token = Self.sessionToken(cookieHeader) { endSession(token) }
+        if let token = sessionToken(cookieHeader) { endSession(token) }
     }
 
     public func sessionCookie(_ token: String) -> String {
-        "\(Self.cookieName)=\(token); Path=/; Max-Age=\(Int(configuration.sessionLifetime.components.seconds)); HttpOnly; Secure; SameSite=Strict"
+        "\(sessionCookieName)=\(token); Path=/; Max-Age=\(Int(configuration.sessionLifetime.components.seconds)); HttpOnly; Secure; SameSite=Strict"
     }
 
-    public static let clearedCookie = "\(cookieName)=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+    public nonisolated var clearedCookie: String {
+        "\(sessionCookieName)=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+    }
+
+    /// The session cookie's name for this server's origin: `__Host-belfry` everywhere except a
+    /// plain-http loopback origin, where browsers drop `__Host-` cookies.
+    public nonisolated var sessionCookieName: String { Self.sessionCookieName(origin: configuration.relyingParty.origin) }
+
+    public static func sessionCookieName(origin: String) -> String {
+        guard let url = URL(string: origin), url.scheme?.lowercased() == "http",
+              let host = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
+              ["localhost", "127.0.0.1", "::1"].contains(host) else { return cookieName }
+        return loopbackCookieName
+    }
 
     // MARK: - Helpers
 
@@ -379,8 +395,9 @@ public actor WebAuthenticator {
         return challenge
     }
 
-    static func sessionToken(_ cookieHeader: String?) -> String? {
+    private func sessionToken(_ cookieHeader: String?) -> String? {
         guard let cookieHeader else { return nil }
+        let cookieName = sessionCookieName
         for pair in cookieHeader.split(separator: ";") {
             let parts = pair.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
             if parts.count == 2, parts[0] == cookieName { return String(parts[1]) }

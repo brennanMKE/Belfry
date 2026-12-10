@@ -131,7 +131,7 @@ public struct BelfryWebServer: Sendable {
             POST("/api/signout") { request, _ in
                 await auth.signOut(cookieHeader: Web.cookie(request))
                 var headers = HTTPFields()
-                headers.append(.setCookie, string: WebAuthenticator.clearedCookie)
+                headers.append(.setCookie, string: auth.clearedCookie)
                 return HTTPResponse(status: .noContent, headers: headers)
             }
 

@@ -166,13 +166,13 @@ struct WebServerTests {
         let task: Task<Void, any Error>
     }
 
-    func start(limits: TerminalLimits = TerminalLimits()) async throws -> Running {
+    // The origin is fixed before the port is known; the gate compares against it verbatim.
+    func start(limits: TerminalLimits = TerminalLimits(), origin: String = "https://mini.example.ts.net:8446",
+               ownerLogin: String? = "owner@test") async throws -> Running {
         let (listening, listened) = AsyncStream<[String]>.makeStream()
         let (stopSignal, stop) = AsyncStream<Void>.makeStream()
-        // The origin is fixed before the port is known; the gate compares against it verbatim.
-        let origin = "https://mini.example.ts.net:8446"
         let auth = try WebAuthenticator(configuration: .init(
-            ownerLogin: owner, relyingParty: WebAuthnRelyingParty(id: "mini.example.ts.net", origin: origin),
+            ownerLogin: ownerLogin, relyingParty: WebAuthnRelyingParty(id: URL(string: origin)!.host!, origin: origin),
             serverName: "mini", credentialsFile: nil))
         let server = try BelfryWebServer(configuration: .init(limits: limits), provider: EchoProvider(), authenticator: auth)
         let task = Task {
@@ -205,14 +205,54 @@ struct WebServerTests {
 
     /// Enrolls a software passkey with the setup code and returns the session cookie.
     func signIn(_ server: Running) async throws -> String {
-        let fake = FakeAuthenticator(rpID: "mini.example.ts.net", origin: server.origin)
+        try #require(await signInWithSetCookie(server).split(separator: ";").first.map(String.init))
+    }
+
+    /// Enrolls a software passkey with the setup code and returns the whole `Set-Cookie` value.
+    func signInWithSetCookie(_ server: Running) async throws -> String {
+        let fake = FakeAuthenticator(rpID: URL(string: server.origin)!.host!, origin: server.origin)
         let code = try #require(await server.auth.currentSetupCode)
         let (_, optionsData, _) = try await request(server, "POST", "/api/passkeys/register/options", login: owner,
                                                     origin: server.origin, body: Data(#"{"setupCode":"\#(code)"}"#.utf8))
         let options = try JSONDecoder().decode(WebAuthenticator.RegistrationOptions.self, from: optionsData)
         let (_, _, setCookie) = try await request(server, "POST", "/api/passkeys/register", login: owner, origin: server.origin,
                                                   body: try JSONEncoder().encode(fake.registration(options)))
-        return try #require(setCookie?.split(separator: ";").first.map(String.init))
+        return try #require(setCookie)
+    }
+
+    /// Issue 0036: WebKit drops a `__Host-` cookie set over http://localhost, so `--local-only`
+    /// never stayed signed in. A plain-http loopback origin gets a `Secure` cookie without the prefix.
+    @Test func aLocalOnlyServerSignsInWithACookieWebKitKeeps() async throws {
+        let server = try await start(origin: "http://localhost:7631", ownerLogin: nil)
+        defer { server.stop.finish() }
+        let setCookie = try await signInWithSetCookie(server)
+        #expect(setCookie.hasPrefix("belfry="))
+        #expect(!setCookie.contains("__Host-"))
+        for attribute in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] { #expect(setCookie.contains(attribute)) }
+        let cookie = try #require(setCookie.split(separator: ";").first.map(String.init))
+
+        let (_, session, _) = try await request(server, "GET", "/api/session", login: nil, cookie: cookie)
+        #expect(try JSONDecoder().decode(WebAuthenticator.Status.self, from: session).signedIn)
+        #expect(try await request(server, "GET", "/api/terminals", login: nil, cookie: cookie).0 == 200)
+        let token = String(cookie.dropFirst("belfry=".count))
+        #expect(try await request(server, "GET", "/api/terminals", login: nil, cookie: "__Host-belfry=\(token)").0 == 401)
+
+        let (signedOut, _, cleared) = try await request(server, "POST", "/api/signout", login: nil, cookie: cookie, origin: server.origin)
+        #expect(signedOut == 204)
+        #expect(cleared?.hasPrefix("belfry=;") == true)
+        #expect(try await request(server, "GET", "/api/terminals", login: nil, cookie: cookie).0 == 401)
+        server.stop.yield()
+        try await server.task.value
+    }
+
+    @Test func onlyPlainHTTPLoopbackOriginsDropTheHostPrefix() {
+        for origin in ["http://localhost:7631", "http://127.0.0.1:7631", "http://[::1]:7631", "HTTP://LOCALHOST"] {
+            #expect(WebAuthenticator.sessionCookieName(origin: origin) == "belfry", "\(origin)")
+        }
+        for origin in ["https://localhost:7631", "https://mini.example.ts.net:8446", "http://mini.example.ts.net",
+                       "http://localhost.evil.example", "not a url"] {
+            #expect(WebAuthenticator.sessionCookieName(origin: origin) == "__Host-belfry", "\(origin)")
+        }
     }
 
     func streamRequest(_ server: Running, terminal: String, cookie: String?) -> URLRequest {
@@ -299,6 +339,8 @@ struct WebServerTests {
             body: try JSONEncoder().encode(fake.registration(options)))
         #expect(registered == 204)
         let cookie = try #require(setCookie?.split(separator: ";").first.map(String.init))
+        #expect(setCookie?.hasPrefix("__Host-belfry=") == true)
+        #expect(setCookie?.contains("Secure") == true)
         #expect(setCookie?.contains("HttpOnly") == true)
         #expect(setCookie?.contains("SameSite=Strict") == true)
 
