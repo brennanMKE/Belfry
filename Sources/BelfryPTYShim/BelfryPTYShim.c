@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <string.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
@@ -158,5 +159,81 @@ int belfry_pty_watch_exit(pid_t pid, int *out_exit_queue) {
         return error;
     }
     *out_exit_queue = exit_queue;
+    return 0;
+}
+
+int belfry_command_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd,
+                         pid_t *out_pid, int *out_stdout, int *out_stderr, int *out_exit_queue) {
+    if (path == NULL || argv == NULL || envp == NULL || cwd == NULL || out_pid == NULL ||
+        out_stdout == NULL || out_stderr == NULL || out_exit_queue == NULL) {
+        return EINVAL;
+    }
+    int out[2];
+    int err[2];
+    if (pipe(out) != 0) return errno;
+    if (pipe(err) != 0) {
+        int error = errno;
+        close(out[0]);
+        close(out[1]);
+        return error;
+    }
+    int fds[4] = {out[0], out[1], err[0], err[1]};
+    for (int i = 0; i < 4; i++) fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    int error = posix_spawn_file_actions_init(&actions);
+    if (error != 0) {
+        for (int i = 0; i < 4; i++) close(fds[i]);
+        return error;
+    }
+    error = posix_spawnattr_init(&attributes);
+    if (error != 0) {
+        posix_spawn_file_actions_destroy(&actions);
+        for (int i = 0; i < 4; i++) close(fds[i]);
+        return error;
+    }
+    sigset_t defaults;
+    sigfillset(&defaults);
+    sigdelset(&defaults, SIGKILL);
+    sigdelset(&defaults, SIGSTOP);
+    sigset_t unmasked;
+    sigemptyset(&unmasked);
+    // CLOEXEC_DEFAULT: the child gets fds 0-2 and nothing else, whatever the host has open.
+    // SETSID: its own session and process group, with no controlling terminal to prompt on.
+    short flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF |
+                  POSIX_SPAWN_SETSIGMASK;
+    if (error == 0) error = posix_spawnattr_setflags(&attributes, flags);
+    if (error == 0) error = posix_spawnattr_setsigdefault(&attributes, &defaults);
+    if (error == 0) error = posix_spawnattr_setsigmask(&attributes, &unmasked);
+    if (error == 0) error = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    if (error == 0) error = posix_spawn_file_actions_adddup2(&actions, out[1], 1);
+    if (error == 0) error = posix_spawn_file_actions_adddup2(&actions, err[1], 2);
+    if (error == 0) error = posix_spawn_file_actions_addchdir_np(&actions, cwd);
+    pid_t pid = 0;
+    if (error == 0) error = posix_spawn(&pid, path, &actions, &attributes, argv, envp);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    close(out[1]);
+    close(err[1]);
+    if (error != 0) {
+        close(out[0]);
+        close(err[0]);
+        return error;
+    }
+    int exit_queue = -1;
+    int watch = belfry_pty_watch_exit(pid, &exit_queue);
+    if (watch != 0 && watch != ESRCH) {
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        reap(pid);
+        close(out[0]);
+        close(err[0]);
+        return watch;
+    }
+    *out_pid = pid;
+    *out_stdout = out[0];
+    *out_stderr = err[0];
+    *out_exit_queue = watch == 0 ? exit_queue : -1;
     return 0;
 }

@@ -23,4 +23,14 @@ int belfry_pty_set_size(int master, unsigned short cols, unsigned short rows,
 /// errno (ESRCH when the pid has already exited); on failure nothing is left open.
 int belfry_pty_watch_exit(pid_t pid, int *out_exit_queue);
 
+/// Spawns `path` (absolute; no PATH search, no shell) with `argv` and `envp` in `cwd` without a
+/// PTY: a new session and process group (pgid = pid), no controlling terminal, stdin on
+/// /dev/null, stdout and stderr on two new pipes, default signal handlers and an empty mask, and
+/// no other fd inherited. Returns 0 and sets the pid, the pipes' read ends (close-on-exec) and a
+/// kqueue with a one-shot `EVFILT_PROC`/`NOTE_EXIT` for the pid, or -1 there when the child was
+/// already exiting (the caller then reaps it with a blocking wait); or an errno, including the
+/// exec's (a missing executable or `cwd`). The caller reaps the pid and closes the fds.
+int belfry_command_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd,
+                         pid_t *out_pid, int *out_stdout, int *out_stderr, int *out_exit_queue);
+
 #endif

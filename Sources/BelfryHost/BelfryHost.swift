@@ -116,6 +116,9 @@ public final class BelfryHost: Sendable {
     public let startedAt = Date()
     /// What a hand-off execs when the request names no binary.
     public let executablePath: String
+    /// The non-PTY runner the data services spawn through; stopped (every child killed and
+    /// reaped) before a hand-off's exec, after the services' own `stop()`.
+    public let commandRunner = ProcessCommandRunner()
 
     private let logger: Logger
     private let reporter: StatusReporter
@@ -250,6 +253,7 @@ public final class BelfryHost: Sendable {
     private func prepareHandoff() async {
         // Data connections end 1013 and every data-service child is reaped before the exec.
         await api?.dataHub.handOff()
+        await commandRunner.stop()
         let shell = await provider.prepareHandoff()
         let sessions = await authenticator.exportSessions()
         let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
