@@ -258,7 +258,8 @@ public struct BelfryServer: Sendable {
 
     /// The `ServerCapability` entries `provider` supports.
     static func features(of provider: any PTYProvider) -> [String] {
-        provider.attachesIfUncontrolled ? [ServerCapability.streamIfUncontrolled] : []
+        (provider.attachesIfUncontrolled ? [ServerCapability.streamIfUncontrolled] : [])
+            + (provider.tracksOutputOffsets ? [ServerCapability.streamReplayTruncation] : [])
     }
 
     func makeRouter() throws -> Router {
@@ -470,6 +471,34 @@ public struct BelfryServer: Sendable {
         }
     }
 
+    /// A `/v1/stream` query's `since` and `resume` (`StreamReplayRequest.parse`).
+    static func replayRequest(_ query: [String: String]) throws(PTYProviderError) -> StreamReplayRequest? {
+        do {
+            return try StreamReplayRequest.parse(query)
+        } catch {
+            throw .invalidRequest(error.message)
+        }
+    }
+
+    /// Before attaching: the provider must track offsets, and `since` must not be past the
+    /// terminal's output. Offsets never decrease, so a `since` that passes here still holds at
+    /// the attach. An unknown id passes, for `attach` to report.
+    public static func checkReplay(_ request: StreamReplayRequest?, _ id: String,
+                                   provider: any PTYProvider) async throws(PTYProviderError) {
+        guard let request else { return }
+        guard provider.tracksOutputOffsets else { throw .conflict("this server can't report output offsets") }
+        if let current = await provider.outputOffset(of: id), request.since > current {
+            throw .invalidRequest("since \(request.since) is past the terminal's output (\(current))")
+        }
+    }
+
+    /// After attaching: the attachment must carry its offset. The caller detaches when this throws.
+    static func verifyReplay(_ request: StreamReplayRequest?, _ attachment: any TerminalAttachment) throws(PTYProviderError) {
+        guard let request else { return }
+        guard let end = attachment.replayEndOffset else { throw .conflict("this server can't report output offsets") }
+        guard request.since <= end else { throw .invalidRequest("since \(request.since) is past the terminal's output (\(end))") }
+    }
+
     /// Refuses another observer on a terminal that already has `max`. An unknown id passes, for
     /// `attach` to report.
     public static func checkObservers(_ id: String, provider: any PTYProvider, max: Int) async throws(PTYProviderError) {
@@ -490,6 +519,9 @@ public struct BelfryServer: Sendable {
     /// to a `creatorOnly` process is checked with `ProcessAccess.checkControl` and `secret`. An
     /// observer past `maxObservers` is refused. With `ifUncontrolled=1`, a terminal another
     /// client controls is refused with 4002 (`BelfryCloseCode.controlled`) and nothing changes.
+    /// With `since` (`StreamReplayRequest`), the stream opens with a `.replayPosition`; a bad
+    /// value, a `since` past the terminal's output, or a provider without offsets is refused with
+    /// an `error` frame and 1008 before anything is attached.
     public static func serveStream(socket: WebSocket, query: String, provider: any PTYProvider,
                                    client: ClientIdentity, liveStreams: LiveStreams? = nil,
                                    secret: String? = nil, maxObservers: Int = TerminalLimits().maxObservers) async throws {
@@ -509,8 +541,11 @@ public struct BelfryServer: Sendable {
             return
         }
         let conditional: Bool
+        let replay: StreamReplayRequest?
         do throws(PTYProviderError) {
             conditional = try ifUncontrolled(query, role: role)
+            replay = try replayRequest(query)
+            try await checkReplay(replay, id, provider: provider)
         } catch {
             try await refuse(socket, error)
             return
@@ -526,6 +561,13 @@ public struct BelfryServer: Sendable {
             try await socket.close(code: .policyViolation, reason: closeReason("\(error)"))
             return
         }
+        do throws(PTYProviderError) {
+            try verifyReplay(replay, attachment)
+        } catch {
+            await attachment.detach()
+            try await refuse(socket, error)
+            return
+        }
         let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:)), kind: .terminal) { drop in
             Task { try? await socket.close(code: WebSocketCloseCode(rawValue: UInt16(drop.code)), reason: closeReason(drop.reason)) }
         }
@@ -537,7 +579,7 @@ public struct BelfryServer: Sendable {
             logger.notice("\(LogText.streamClosed(id, role: role, client: client.creator, seconds: seconds), privacy: .public)")
         }
         do {
-            try await relay(socket: socket, attachment: attachment)
+            try await relay(socket: socket, attachment: attachment, replay: replay)
         } catch {
             await attachment.detach()
             throw error
@@ -545,10 +587,10 @@ public struct BelfryServer: Sendable {
         await attachment.detach()
     }
 
-    static func relay(socket: WebSocket, attachment: any TerminalAttachment) async throws {
+    static func relay(socket: WebSocket, attachment: any TerminalAttachment, replay: StreamReplayRequest? = nil) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-                for frame in openingFrames(for: attachment) {
+                for frame in openingFrames(for: attachment, replay: replay) {
                     try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
                 }
                 var last: StreamFrame?
@@ -597,9 +639,17 @@ public struct BelfryServer: Sendable {
     static let replayChunkSize = 64 * 1024
 
     /// Replay in chunks, `.replayEnd`, then the grid: what every client gets before live frames.
-    static func openingFrames(for attachment: any TerminalAttachment) -> [StreamFrame] {
-        let replay = attachment.replay
-        var frames: [StreamFrame] = stride(from: 0, to: replay.count, by: replayChunkSize).map { offset in
+    /// With a `StreamReplayRequest` (checked by `verifyReplay`), a `.replayPosition` comes first,
+    /// and with `resume` the replay is cut to what follows `since` when that is all buffered.
+    static func openingFrames(for attachment: any TerminalAttachment, replay request: StreamReplayRequest? = nil) -> [StreamFrame] {
+        var replay = attachment.replay
+        var frames: [StreamFrame] = []
+        if let request, let end = attachment.replayEndOffset {
+            let position = request.position(buffered: replay.count, end: end)
+            frames.append(.replayPosition(position))
+            replay = replay.suffix(Int(end - position.start))
+        }
+        frames += stride(from: 0, to: replay.count, by: replayChunkSize).map { offset in
             let start = replay.startIndex + offset
             return .replay(Data(replay[start..<min(start + replayChunkSize, replay.endIndex)]))
         }

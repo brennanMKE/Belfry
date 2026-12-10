@@ -6,12 +6,14 @@ import Foundation
 
 /// An in-process PTYProvider for tests: each terminal echoes controller input back as output to
 /// every attached client and keeps it as scrollback. No processes. As a `LocalPTYProvider` it
-/// records local spawns and signals; TERM, INT, HUP and KILL end the terminal.
+/// records local spawns and signals; TERM, INT, HUP and KILL end the terminal. Scrollback past
+/// `scrollbackLimit` bytes is dropped from the front; `outputOffset` counts every byte.
 actor EchoProvider: LocalPTYProvider {
     private struct Terminal {
         var info: TerminalInfo
         var secrets: ProcessSecrets
         var scrollback = Data()
+        var outputOffset: UInt64 = 0
         var attachments: [UUID: EchoAttachment] = [:]
         var controller: UUID?
     }
@@ -21,6 +23,19 @@ actor EchoProvider: LocalPTYProvider {
     private(set) var localRequests: [LocalCreateRequest] = []
     private(set) var signals: [(id: String, signal: Int32)] = []
     private var metadata: [String: String] = [:]
+    private let scrollbackLimit: Int
+
+    init(scrollbackLimit: Int = .max) {
+        self.scrollbackLimit = scrollbackLimit
+    }
+
+    private func append(_ bytes: Data, to terminal: inout Terminal) {
+        terminal.scrollback.append(bytes)
+        terminal.outputOffset += UInt64(bytes.count)
+        if terminal.scrollback.count > scrollbackLimit {
+            terminal.scrollback = Data(terminal.scrollback.suffix(scrollbackLimit))
+        }
+    }
 
     func createLocal(_ request: LocalCreateRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
         localRequests.append(request)
@@ -109,7 +124,7 @@ actor EchoProvider: LocalPTYProvider {
     /// Appends `bytes` to the scrollback as if the process printed them.
     func print(_ bytes: Data, to id: String) {
         guard var terminal = terminals[id] else { return }
-        terminal.scrollback.append(bytes)
+        append(bytes, to: &terminal)
         terminal.info.lastOutputAt = Date()
         for attachment in terminal.attachments.values { attachment.continuation.yield(.output(bytes)) }
         terminals[id] = terminal
@@ -147,6 +162,10 @@ actor EchoProvider: LocalPTYProvider {
 
     nonisolated var attachesIfUncontrolled: Bool { true }
 
+    nonisolated var tracksOutputOffsets: Bool { true }
+
+    func outputOffset(of id: String) async -> UInt64? { terminals[id]?.outputOffset }
+
     private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, for client: ClientIdentity) throws
         -> any TerminalAttachment {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
@@ -156,8 +175,8 @@ actor EchoProvider: LocalPTYProvider {
         }
         let grid = TerminalGrid(columns: UInt16(terminal.info.columns), rows: UInt16(terminal.info.rows),
                                 pixelWidth: UInt16(terminal.info.pixelWidth), pixelHeight: UInt16(terminal.info.pixelHeight))
-        let attachment = EchoAttachment(provider: self, terminal: id, role: role, replay: terminal.scrollback, grid: grid,
-                                        statusReport: terminal.info.statusReportIfSet)
+        let attachment = EchoAttachment(provider: self, terminal: id, role: role, replay: terminal.scrollback,
+                                        replayEndOffset: terminal.outputOffset, grid: grid, statusReport: terminal.info.statusReportIfSet)
         if role == .controller {
             if let previous = terminal.controller, let demoted = terminal.attachments[previous] {
                 demoted.setRole(.observer)
@@ -183,11 +202,11 @@ actor EchoProvider: LocalPTYProvider {
             terminal.info.title = title
             for other in terminal.attachments.values { other.continuation.yield(.metadata(TerminalMetadata(title: title))) }
         case .input(let bytes):
-            terminal.scrollback.append(bytes)
+            append(bytes, to: &terminal)
             terminal.info.lastOutputAt = Date()
             for other in terminal.attachments.values { other.continuation.yield(.output(bytes)) }
         case .sequencedInput(let seq, let bytes):
-            terminal.scrollback.append(bytes)
+            append(bytes, to: &terminal)
             for other in terminal.attachments.values { other.continuation.yield(.output(bytes)) }
             terminal.attachments[attachment]?.continuation.yield(.inputAck(seq: seq))
         case .resize(let grid):
@@ -222,6 +241,7 @@ final class EchoAttachment: TerminalAttachment, @unchecked Sendable {
     let provider: EchoProvider
     let terminal: String
     let replay: Data
+    let replayEndOffset: UInt64?
     let grid: TerminalGrid
     let statusReport: TerminalStatusReport?
     let frames: AsyncStream<StreamFrame>
@@ -229,12 +249,13 @@ final class EchoAttachment: TerminalAttachment, @unchecked Sendable {
     private let lock = NSLock()
     private var currentRole: TerminalRole
 
-    init(provider: EchoProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid,
-         statusReport: TerminalStatusReport?) {
+    init(provider: EchoProvider, terminal: String, role: TerminalRole, replay: Data, replayEndOffset: UInt64?,
+         grid: TerminalGrid, statusReport: TerminalStatusReport?) {
         self.provider = provider
         self.terminal = terminal
         self.currentRole = role
         self.replay = replay
+        self.replayEndOffset = replayEndOffset
         self.grid = grid
         self.statusReport = statusReport
         (frames, continuation) = AsyncStream.makeStream()

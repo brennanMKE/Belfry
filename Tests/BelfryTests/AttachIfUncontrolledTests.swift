@@ -36,13 +36,15 @@ struct AttachIfUncontrolledTests {
         #expect(newer.offers(ServerCapability.streamIfUncontrolled))
         #expect(newer.dataCapabilities == [DataCapability(name: "host", major: 1)])
 
-        #expect(BelfryServer.features(of: EchoProvider()) == [ServerCapability.streamIfUncontrolled])
-        #expect(BelfryServer.features(of: ShellProviderTests().makeProvider()) == [ServerCapability.streamIfUncontrolled])
+        let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation]
+        #expect(BelfryServer.features(of: EchoProvider()) == both)
+        #expect(BelfryServer.features(of: ShellProviderTests().makeProvider()) == both)
         #expect(BelfryServer.features(of: ForgetfulProvider(base: EchoProvider())).isEmpty)
     }
 
     @Test func theLocalTierAdvertisesItToo() async throws {
-        for (provider, expected) in [(EchoProvider() as any PTYProvider, [ServerCapability.streamIfUncontrolled]),
+        let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation]
+        for (provider, expected) in [(EchoProvider() as any PTYProvider, both),
                                      (ForgetfulProvider(base: EchoProvider()), nil)] {
             let server = try await LocalSocketServer.start(provider: provider)
             let response = try await rawRequest(server.path, .get, BelfryPaths.info)

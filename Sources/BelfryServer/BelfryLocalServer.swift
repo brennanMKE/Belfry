@@ -371,6 +371,7 @@ public struct BelfryLocalServer: Sendable {
             }
             let query = BelfryServer.queryItems(request.query)
             let attachment: any TerminalAttachment
+            let replay: StreamReplayRequest?
             do {
                 guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
                     throw PTYProviderError.invalidRequest("terminal and role required")
@@ -378,13 +379,15 @@ public struct BelfryLocalServer: Sendable {
                 let client = try Self.client(name: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) })
                 let secret = request.headers.firstValue(named: "Belfry-Secret").map { request.headers.string(of: $0) }
                 let conditional = try BelfryServer.ifUncontrolled(query, role: role)
-                attachment = try await tier.attach(id, role: role, ifUncontrolled: conditional, for: client, secret: secret)
+                replay = try BelfryServer.replayRequest(query)
+                attachment = try await tier.attach(id, role: role, ifUncontrolled: conditional, replay: replay, for: client,
+                                                   secret: secret)
             } catch let error as PTYProviderError {
                 try await BelfryServer.refuse(socket, error)
                 return
             }
             do {
-                try await BelfryServer.relay(socket: socket, attachment: attachment)
+                try await BelfryServer.relay(socket: socket, attachment: attachment, replay: replay)
             } catch {
                 await attachment.detach()
                 throw error

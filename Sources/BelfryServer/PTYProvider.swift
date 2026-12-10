@@ -114,6 +114,14 @@ public protocol PTYProvider: Sendable {
     /// True when `attachIfUncontrolled` is implemented, so the server advertises
     /// `ServerCapability.streamIfUncontrolled`. The default is false.
     var attachesIfUncontrolled: Bool { get }
+    /// True when attachments report `replayEndOffset` and `outputOffset(of:)` answers, so the
+    /// server takes `since` (`StreamReplayRequest`) and advertises
+    /// `ServerCapability.streamReplayTruncation`. The default is false.
+    var tracksOutputOffsets: Bool { get }
+    /// How many bytes of output the terminal has produced since it started (the offset of its
+    /// next byte); it never decreases. Nil for an unknown id, or when the provider doesn't track
+    /// it (the default).
+    func outputOffset(of id: String) async -> UInt64?
     /// Applies an annotation the server has checked. Throws `notFound` for an unknown id.
     func annotate(_ id: String, _ annotation: TerminalAnnotation) async throws
     /// The secrets made at create, for the server to check a caller's secret against.
@@ -143,6 +151,10 @@ extension PTYProvider {
     }
 
     public var attachesIfUncontrolled: Bool { false }
+
+    public var tracksOutputOffsets: Bool { false }
+
+    public func outputOffset(of id: String) async -> UInt64? { nil }
 }
 
 /// A suffix of a terminal's replay buffer, from `PTYProvider.outputTail`.
@@ -169,6 +181,10 @@ public protocol TerminalAttachment: Sendable {
     /// Scrollback captured at attach. The server sends it as `.replay` frames, then
     /// `.replayEnd`, then `.geometry`, then `frames`.
     var replay: Data { get }
+    /// The terminal's output offset just past `replay`'s last byte (`PTYProvider.outputOffset(of:)`),
+    /// taken in the same step as `replay`; the first live `.output` starts here. Nil when the
+    /// provider doesn't track offsets (the default).
+    var replayEndOffset: UInt64? { get }
     /// The PTY's grid at attach.
     var grid: TerminalGrid { get }
     /// Attention and status at attach, sent after `.geometry` when non-nil. Nil when neither is set.
@@ -186,6 +202,8 @@ public protocol TerminalAttachment: Sendable {
 
 extension TerminalAttachment {
     public var statusReport: TerminalStatusReport? { nil }
+
+    public var replayEndOffset: UInt64? { nil }
 }
 
 extension TerminalInfo {
@@ -202,7 +220,7 @@ public enum StreamGate {
     public static func isLiveServerFrame(_ frame: StreamFrame) -> Bool {
         switch frame {
         case .output, .geometry, .metadata, .exited, .role, .error, .inputAck, .status: true
-        case .replay, .replayEnd, .input, .resize, .sequencedInput, .closeInput: false
+        case .replay, .replayEnd, .replayPosition, .input, .resize, .sequencedInput, .closeInput: false
         }
     }
 

@@ -142,21 +142,32 @@ public struct LocalTier: Sendable {
     /// Attaches after the `creatorOnly` check for a controller. The caller sends
     /// `openingFrames(for:)` before the attachment's live frames. With `ifUncontrolled` (a
     /// controller only), throws `PTYProviderError.controlled` when another client controls it;
-    /// `client`'s own control is taken (`PTYProvider.attachIfUncontrolled`).
-    public func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false, for client: ClientIdentity,
-                       secret: String?) async throws -> any TerminalAttachment {
+    /// `client`'s own control is taken (`PTYProvider.attachIfUncontrolled`). With `replay`, throws
+    /// before attaching when the provider doesn't track offsets (`conflict`) or `since` is past the
+    /// terminal's output (`invalidRequest`); pass the same `replay` to `openingFrames`.
+    public func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false, replay: StreamReplayRequest? = nil,
+                       for client: ClientIdentity, secret: String?) async throws -> any TerminalAttachment {
         if ifUncontrolled, role != .controller { throw PTYProviderError.invalidRequest("ifUncontrolled needs role=controller") }
         if role == .controller {
             try await access.checkControl(id, by: client, secret: secret)
         } else {
             try await BelfryServer.checkObservers(id, provider: provider, max: limiter.limits.maxObservers)
         }
-        if ifUncontrolled { return try await provider.attachIfUncontrolled(id, for: client) }
-        return try await provider.attach(id, role: role, for: client)
+        try await BelfryServer.checkReplay(replay, id, provider: provider)
+        let attachment = ifUncontrolled ? try await provider.attachIfUncontrolled(id, for: client)
+            : try await provider.attach(id, role: role, for: client)
+        do {
+            try BelfryServer.verifyReplay(replay, attachment)
+        } catch {
+            await attachment.detach()
+            throw error
+        }
+        return attachment
     }
 
-    /// Replay in chunks, `.replayEnd`, the grid, then the status when set.
-    public static func openingFrames(for attachment: any TerminalAttachment) -> [StreamFrame] {
-        BelfryServer.openingFrames(for: attachment)
+    /// Replay in chunks, `.replayEnd`, the grid, then the status when set; with `replay`, a
+    /// `.replayPosition` first and the replay cut as `resume` asks.
+    public static func openingFrames(for attachment: any TerminalAttachment, replay: StreamReplayRequest? = nil) -> [StreamFrame] {
+        BelfryServer.openingFrames(for: attachment, replay: replay)
     }
 }

@@ -836,7 +836,7 @@ enum DataTestError: Error {
         let book = try DeviceIdentity.ephemeral(name: "book")
         let hub = DataHub(services: [FakeDataService()])
         try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
-            #expect(try await server.client(book).info().capabilities == [ServerCapability.streamIfUncontrolled, "fake/1"])
+            #expect(try await server.client(book).info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, "fake/1"])
             let task = connect(server, book)
             #expect(try await receive(task) == .hello(DataHello(epoch: hub.epoch, capabilities: ["fake/1"], limits: .standard)))
             let open = DataOpen(service: "fake", version: 1, topic: "state", params: .object(["source": .string("a"), "interval": .int(5)]))
@@ -976,7 +976,7 @@ enum DataTestError: Error {
     @Test func aServerWithoutServicesAdvertisesOnlyItsFeatures() async throws {
         let book = try DeviceIdentity.ephemeral(name: "book")
         try await LoopbackServer.with(pairedClients: [book]) { server in
-            #expect(try await server.client(book).info().capabilities == [ServerCapability.streamIfUncontrolled])
+            #expect(try await server.client(book).info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation])
             let task = connect(server, book)
             guard case .hello(let hello) = try await receive(task) else { Issue.record("no hello"); return }
             #expect(hello.capabilities.isEmpty)

@@ -26,6 +26,12 @@ public enum BelfryPaths {
     public static let stream = "/v1/stream"
     /// The `/v1/stream` query item that makes a controller attach conditional.
     public static let ifUncontrolled = "ifUncontrolled"
+    /// The `/v1/stream` query item with the client's last-seen output offset (decimal bytes,
+    /// `StreamReplayRequest`): the stream opens with a `.replayPosition` frame saying whether the
+    /// replay covers everything since then. Past the terminal's output: an `error` frame and 1008.
+    public static let since = "since"
+    /// With `since`, `resume=1` replays only the output after `since` when it is all still buffered.
+    public static let resume = "resume"
     /// GET: the calling device as the server sees it, with its permissions (`DeviceInfo`).
     public static let device = "/v1/device"
 
@@ -43,6 +49,9 @@ public enum ServerCapability {
     /// close 4002 when another client controls the terminal; the caller's own control (the same
     /// device, or the same local client) is taken, not refused.
     public static let streamIfUncontrolled = "stream.ifUncontrolled"
+    /// `/v1/stream` accepts `since` and `resume` (`StreamReplayRequest`) and answers with a
+    /// `.replayPosition` frame. A server without it ignores both and sends no such frame.
+    public static let streamReplayTruncation = "stream.replayTruncation"
     /// `logs/1` `show` honours `LogShowParams.until`. Listed only alongside a `logs/1` entry.
     public static let logsShowUntil = "logs.showUntil"
 }

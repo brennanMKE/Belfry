@@ -137,8 +137,15 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
     }
 
     public func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
+        try await attach(id, role: role, replay: nil, secret: secret)
+    }
+
+    /// With `replay`, the stream's first frame is a `.replayPosition` (`StreamReplayRequest`).
+    public func attach(_ id: String, role: TerminalRole, replay: StreamReplayRequest?, secret: String?) async throws
+        -> any LocalTierStream {
         try checkFolder()
-        let path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(role.rawValue)"
+        var path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(role.rawValue)"
+        for item in replay?.queryItems ?? [] { path += "&\(item.name)=\(item.value)" }
         return try await SocketStream.open(socketPath: socketPath, path: path, headers: headers(secret: secret),
                                            serverUID: serverUID, id: id)
     }

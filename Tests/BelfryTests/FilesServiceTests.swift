@@ -512,7 +512,7 @@ final class BlockingFileReader: FileReader, Sendable {
         let book = try DeviceIdentity.ephemeral(name: "book")
         try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
             let client = server.client(book)
-            #expect(try await client.info().capabilities == [ServerCapability.streamIfUncontrolled, "files/1"])
+            #expect(try await client.info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, "files/1"])
             let connection = try await client.dataConnection()
             #expect(connection.hello.capabilities == ["files/1"])
             let paths = try await open(connection)

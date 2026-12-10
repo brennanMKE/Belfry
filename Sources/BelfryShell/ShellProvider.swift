@@ -84,6 +84,8 @@ public actor ShellProvider: LocalPTYProvider {
         var scrollback = Data()
         /// Output was dropped from the front of `scrollback`.
         var trimmed = false
+        /// Every byte of output ever appended to `scrollback`; `scrollback` ends at this offset.
+        var outputOffset: UInt64 = 0
         var attachments: [UUID: ShellAttachment] = [:]
         var controller: UUID?
         var grid: TerminalGrid
@@ -334,6 +336,12 @@ public actor ShellProvider: LocalPTYProvider {
 
     public nonisolated var attachesIfUncontrolled: Bool { true }
 
+    public nonisolated var tracksOutputOffsets: Bool { true }
+
+    public func outputOffset(of id: String) async -> UInt64? {
+        sessions[id]?.outputOffset
+    }
+
     private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, for client: ClientIdentity) throws
         -> any TerminalAttachment {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
@@ -342,7 +350,8 @@ public actor ShellProvider: LocalPTYProvider {
         if ifUncontrolled, session.controller != nil, !client.isController(of: session.info) {
             throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
         }
-        let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback, grid: session.grid,
+        let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback,
+                                         replayEndOffset: session.outputOffset, grid: session.grid,
                                          statusReport: session.info.statusReportIfSet, limits: configuration.outputLimits)
         if role == .controller {
             if let previous = session.controller, let demoted = session.attachments[previous] {
@@ -376,6 +385,9 @@ public actor ShellProvider: LocalPTYProvider {
             public var clientMetadata: String?
             public var scrollback: Data
             public var trimmed: Bool
+            /// `Session.outputOffset`; nil from an image that predates it (issue 0086), which
+            /// then counts from the scrollback it handed off.
+            public var outputOffset: UInt64?
             public var grid: TerminalGrid
             public var endedOrder: Int?
             /// It was being ended (SIGHUP sent, SIGTERM and SIGKILL to follow).
@@ -443,7 +455,8 @@ public actor ShellProvider: LocalPTYProvider {
             let running = session.info.state == .running
             return HandoffState.Terminal(info: session.info, masterFD: running ? session.process?.masterDescriptor : nil,
                                          secrets: session.secrets, clientMetadata: session.clientMetadata,
-                                         scrollback: session.scrollback, trimmed: session.trimmed, grid: session.grid,
+                                         scrollback: session.scrollback, trimmed: session.trimmed,
+                                         outputOffset: session.outputOffset, grid: session.grid,
                                          endedOrder: session.endedOrder, terminating: running && session.ending != nil)
         }
         return HandoffState(exits: exits, terminals: terminals)
@@ -517,6 +530,7 @@ public actor ShellProvider: LocalPTYProvider {
                                   clientMetadata: terminal.clientMetadata, grid: terminal.grid)
             session.scrollback = terminal.scrollback
             session.trimmed = terminal.trimmed
+            session.outputOffset = terminal.outputOffset ?? UInt64(terminal.scrollback.count)
             session.endedOrder = endedOrder
             start(session)
             if let process {
@@ -625,6 +639,7 @@ public actor ShellProvider: LocalPTYProvider {
         switch event {
         case .output(let bytes):
             session.scrollback.append(bytes)
+            session.outputOffset += UInt64(bytes.count)
             if session.scrollback.count > configuration.scrollbackLimit {
                 session.scrollback.removeFirst(session.scrollback.count - configuration.scrollbackLimit)
                 session.trimmed = true
@@ -831,18 +846,20 @@ final class ShellAttachment: TerminalAttachment, @unchecked Sendable {
     let provider: ShellProvider
     let terminal: String
     let replay: Data
+    let replayEndOffset: UInt64?
     let grid: TerminalGrid
     let statusReport: TerminalStatusReport?
     let outlet: FrameOutlet
     private let lock = NSLock()
     private var currentRole: TerminalRole
 
-    init(provider: ShellProvider, terminal: String, role: TerminalRole, replay: Data, grid: TerminalGrid,
-         statusReport: TerminalStatusReport?, limits: FrameOutlet.Limits) {
+    init(provider: ShellProvider, terminal: String, role: TerminalRole, replay: Data, replayEndOffset: UInt64,
+         grid: TerminalGrid, statusReport: TerminalStatusReport?, limits: FrameOutlet.Limits) {
         self.provider = provider
         self.terminal = terminal
         self.currentRole = role
         self.replay = replay
+        self.replayEndOffset = replayEndOffset
         self.grid = grid
         self.statusReport = statusReport
         self.outlet = FrameOutlet(limits: limits)

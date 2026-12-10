@@ -309,6 +309,8 @@ client compares its client name (`info.isControlled(byLocalClient: "batty")`). S
 
 Server to client, always in this order:
 
+0. `replayPosition(ReplayPosition)`, only when the client sent `since` (see "Reattaching without
+   losing output", issue 0086).
 1. `replay(Data)`: scrollback captured at attach, in chunks of at most 64 KiB. Zero or more.
 2. `replayEnd`: exactly one, even when there was no replay. **Batty must feed `replay` bytes
    through its replay path, which suppresses terminal query replies (DA, DSR), and switch to the
@@ -325,7 +327,7 @@ Server to client, always in this order:
 
 Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 5, `role` 6,
 `error` 7, `replay` 8, `replayEnd` 9, `metadata` 10, `sequencedInput` 11, `inputAck` 12,
-`closeInput` 13, `status` 14. Kinds are only ever added, never renumbered; **a client skips a kind
+`closeInput` 13, `status` 14, `replayPosition` 15 (sent only to a client that asked). Kinds are only ever added, never renumbered; **a client skips a kind
 it doesn't know** (`BelfryStream` does; the web UI does). Integers are big-endian.
 
 The server builds 1 to 4 itself from the attachment's `replay`, `grid` and `statusReport`, and drops
@@ -400,6 +402,73 @@ A provider that doesn't implement `attachIfUncontrolled` refuses it with `confli
 server can't attach only when uncontrolled`) rather than check and attach separately. A server
 from before 0078 ignores the item and takes control, so send it only to a Belfry at or past this
 change.
+
+### Reattaching without losing output (issue 0086)
+
+Every byte a terminal outputs has an **output offset**: the count of bytes it output before that
+one, from the start of the process. Offsets never go back, and survive a `belfry-host` restart
+(the hand-off carries the counter with the scrollback). The replay buffer holds the newest output
+(1 MiB in `belfry-host`), so the oldest bytes fall out of it as the terminal prints.
+
+`GET /v1/stream?terminal=<id>&role=...&since=<offset>[&resume=1]` (`BelfryPaths.since`,
+`BelfryPaths.resume`, `StreamReplayRequest`):
+
+- `since`: the client's last-seen output offset, decimal digits only (`0` on a first attach).
+- `resume`: `1` or `0` (default), and only with `since`.
+
+The stream then opens with one extra frame, before any `replay`:
+
+```
+replayPosition (kind 15), JSON: {"start": 13, "end": 21, "truncated": true, "droppedBytes": 2}
+```
+
+- `end`: the offset just past the last replayed byte; the first live `output` starts here.
+- `start`: the offset of the first replayed byte; the replay frames carry exactly `end - start`
+  bytes.
+- `truncated`: output after `since` fell out of the buffer before this attach and is not in the
+  replay. `droppedBytes` = `start - since` when truncated, else 0.
+
+The replay is the whole buffer, as without `since`, unless `resume=1` asks for less: then, when
+everything after `since` is still buffered, only those bytes are replayed (`start == since`; none
+when nothing was printed). When truncated, `resume=1` still replays the whole buffer, since the
+gap can't be filled. Taken in the same atomic step as the replay snapshot and live subscription,
+so the offsets are exact.
+
+**Which to use.** Batty recreates (or resets) its terminal view on reconnect: use `since` without
+`resume`, render the full replay as now, and when `truncated` show "Some output was missed while
+disconnected" (with `droppedBytes` if wanted). Use `resume=1` only when the client kept its screen
+state intact and wants just the missing bytes; on `truncated` it must reset its screen before
+rendering the replay, since that starts at `start`, not at `since`.
+
+**Tracking the offset.** After `replayPosition`, the offset is `start`, plus the byte count of
+every `replay` and `output` frame (`StreamOutputCursor.track(_:)` does this). Reattach with that
+as `since`. `BelfryStream.outputOffset` follows it (and `replayPosition` keeps the frame); it
+counts frames as `frames` yields them, so once `frames` has finished it is exactly the `since` to
+reattach with.
+
+**Refusals**, each an `error` frame and close 1008 before anything is attached (a controller keeps
+control): `since must be a byte offset` (empty, signs, spaces, hex, or past `UInt64`), `resume
+must be 1 or 0`, `resume needs since`, `since <n> is past the terminal's output (<end>)` (a
+`since` from a different terminal, or from before a server restart that lost the terminal), and
+`this server can't report output offsets` (a provider that doesn't track them).
+
+**Support check.** A server that takes `since` lists `ServerCapability.streamReplayTruncation`
+(`"stream.replayTruncation"`) in `ServerInfo.capabilities` (`GET /v1/info`, and the local tier's
+`/v1/info`), after `stream.ifUncontrolled`. It is listed only when the provider's
+`tracksOutputOffsets` is true (`ShellProvider`: true; the `PTYProvider` default: false). An older
+server ignores `since` and `resume`, sends no `replayPosition` and replays the whole buffer, so
+check the capability first.
+
+Clients: `BelfryClient.stream(_:role:ifUncontrolled:replay:)` with
+`StreamReplayRequest(since:resume:)`; the local tier's `/v1/stream` takes the same items
+(`LocalTier.attach(_:role:ifUncontrolled:replay:for:secret:)` with
+`LocalTier.openingFrames(for:replay:)` in process; `UnixSocketLocalTierClient.attach(_:role:replay:secret:)`).
+Without `since`, every frame is byte-identical to before.
+
+Providers: `PTYProvider.tracksOutputOffsets`, `outputOffset(of:)` (the current total, read
+before attaching to refuse a `since` past it), and `TerminalAttachment.replayEndOffset` (the total
+at the moment of the replay snapshot). A gateway provider counts every byte it appends to its
+replay buffer, including bytes the buffer later drops.
 
 Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
 clients receive `exited(code)` and the stream finishes.
@@ -1171,6 +1240,27 @@ revision of https://github.com/brennanMKE/Belfry.
   page back with `[since, until)` windows (15 minutes, each ending at the previous `since`). A
   client comparing `ServerInfo.capabilities` as a whole list will now see the extra entry. The
   `LogShowParams` init's new `until:` parameter is defaulted, so existing calls compile.
+- 2026-12-10 (#0086): reattaching without losing output, see "Reattaching without losing output".
+  BelfryProtocol: `StreamFrame.replayPosition(ReplayPosition)` (kind 15, JSON
+  `{start, end, truncated, droppedBytes}`), `StreamReplayRequest`, `StreamOutputCursor`,
+  `BelfryPaths.since` / `.resume`, `ServerCapability.streamReplayTruncation`
+  (`"stream.replayTruncation"`). BelfryServer: `PTYProvider.tracksOutputOffsets` and
+  `outputOffset(of:)` (defaults false / nil), `TerminalAttachment.replayEndOffset` (default nil),
+  `LocalTier.attach(..., replay:, ...)`, `LocalTier.openingFrames(for:replay:)`,
+  `BelfryServer.checkReplay`. BelfryClient: `stream(_:role:ifUncontrolled:replay:)`,
+  `BelfryStream.outputOffset` and `.replayPosition`. BelfryShell: `ShellProvider` counts output
+  and hands the count off (`HandoffState.Terminal.outputOffset`, optional, so a state from an older
+  image still decodes; it then counts from its scrollback). Wire: opt-in only; without `since`
+  nothing changes, and `replayEnd` keeps its empty payload. `GET /v1/info` lists
+  `stream.replayTruncation` after `stream.ifUncontrolled` with `ShellProvider`. **Batty changes
+  (#0846):** check `info.offers(ServerCapability.streamReplayTruncation)`; open streams with
+  `replay: StreamReplayRequest(since: 0)` on first attach and keep `BelfryStream.outputOffset` per
+  Tab; on reconnect pass the last one as `since` (no `resume`, since the view is rebuilt from the
+  full replay) and show "Some output was missed while disconnected" when the `replayPosition` says
+  `truncated`. Treat a 1008 `since ... is past the terminal's output` as "not the same output
+  stream": reattach without `since` (or with 0). A client comparing `ServerInfo.capabilities` as a
+  whole list will now see the extra entry. A gateway `PTYProvider` that wants the capability
+  implements the three members above.
 
 ## Later: multiplexed connection
 

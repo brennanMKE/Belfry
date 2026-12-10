@@ -3,6 +3,7 @@
 import BelfryIdentity
 import BelfryProtocol
 import Foundation
+import os
 import Security
 import Synchronization
 
@@ -146,11 +147,19 @@ public final class BelfryClient: Sendable {
     /// alone. This device's own control (`TerminalInfo.isControlled(byDevice:)`) counts as free:
     /// the stream takes it and the earlier stream, stale or live, gets `.role(.observer)`. A
     /// server from before issue 0078 ignores the flag and takes control.
-    public func stream(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false) -> BelfryStream {
+    ///
+    /// With `replay` (when `ServerInfo.offers(ServerCapability.streamReplayTruncation)`), the
+    /// stream opens with a `.replayPosition` saying whether the replay covers everything after
+    /// `replay.since` or output was dropped, and `BelfryStream.outputOffset` follows the output
+    /// from there. A `since` past the terminal's output is refused (`error` frame, then
+    /// `BelfryStreamEnd.policy`). A server without the capability ignores it.
+    public func stream(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false,
+                       replay: StreamReplayRequest? = nil) -> BelfryStream {
         var components = URLComponents(url: url(BelfryPaths.stream), resolvingAgainstBaseURL: false)!
         components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
         components.queryItems = [URLQueryItem(name: "terminal", value: id), URLQueryItem(name: "role", value: role.rawValue)]
         if ifUncontrolled { components.queryItems?.append(URLQueryItem(name: BelfryPaths.ifUncontrolled, value: "1")) }
+        for item in replay?.queryItems ?? [] { components.queryItems?.append(URLQueryItem(name: item.name, value: item.value)) }
         let url = components.url!
         let session = self.session, token = self.token
         return BelfryStream {
@@ -316,7 +325,17 @@ public enum BelfryStreamEnd: Error, Sendable, Equatable {
 /// (reopen) from a policy close (don't).
 public final class BelfryStream: Sendable {
     private let ready: Task<URLSessionWebSocketTask, any Error>
+    private let cursor: OSAllocatedUnfairLock<StreamOutputCursor>
     public let frames: AsyncThrowingStream<StreamFrame, any Error>
+
+    /// The `.replayPosition` this stream opened with; nil until it arrives, and always without
+    /// `replay` in `BelfryClient.stream`.
+    public var replayPosition: ReplayPosition? { cursor.withLock { $0.replayPosition } }
+
+    /// The output offset just past the last `.replay` or `.output` byte yielded by `frames`
+    /// (`StreamOutputCursor`), or nil before a `.replayPosition`. Once `frames` has finished, it
+    /// is the `since` to reattach with.
+    public var outputOffset: UInt64? { cursor.withLock { $0.offset } }
 
     /// `open` makes the task (after fetching a token, say); it is resumed here.
     init(open: @escaping @Sendable () async throws -> URLSessionWebSocketTask) {
@@ -326,6 +345,8 @@ public final class BelfryStream: Sendable {
             return task
         }
         self.ready = ready
+        let cursor = OSAllocatedUnfairLock(initialState: StreamOutputCursor())
+        self.cursor = cursor
         self.frames = AsyncThrowingStream { continuation in
             let receiver = Task {
                 var task: URLSessionWebSocketTask?
@@ -335,7 +356,9 @@ public final class BelfryStream: Sendable {
                         switch try await task.receive() {
                         case .data(let data):
                             do {
-                                continuation.yield(try StreamFrame(decoding: data))
+                                let frame = try StreamFrame(decoding: data)
+                                cursor.withLock { $0.track(frame) }
+                                continuation.yield(frame)
                             } catch StreamFrame.DecodeError.unknownType {
                                 // A kind added after this build; skipping it is the protocol's rule.
                                 continue

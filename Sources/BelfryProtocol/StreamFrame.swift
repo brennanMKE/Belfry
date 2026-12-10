@@ -37,6 +37,105 @@ public struct TerminalMetadata: Sendable, Hashable, Codable {
     }
 }
 
+/// Where a stream's replay sits in the terminal's output. Offsets count every byte the terminal
+/// has output since it started (replayed or not), so the same offset means the same byte on every
+/// attach, across a server hand-off too.
+public struct ReplayPosition: Sendable, Hashable, Codable {
+    /// The offset of the first replayed byte.
+    public var start: UInt64
+    /// The offset just past the last replayed byte: where the first live `.output` begins.
+    public var end: UInt64
+    /// Output after the client's `since` fell out of the replay buffer before this attach, so it
+    /// is not in the replay.
+    public var truncated: Bool
+    /// How many bytes were lost: `start - since` when `truncated`, else 0.
+    public var droppedBytes: UInt64
+
+    public init(start: UInt64, end: UInt64, truncated: Bool, droppedBytes: UInt64) {
+        self.start = start
+        self.end = end
+        self.truncated = truncated
+        self.droppedBytes = droppedBytes
+    }
+}
+
+/// A `/v1/stream` attach's `since` and `resume` query items (`ServerCapability.streamReplayTruncation`).
+public struct StreamReplayRequest: Sendable, Hashable {
+    /// The client's last-seen output offset (`StreamOutputCursor.offset`), or 0 on a first attach.
+    public var since: UInt64
+    /// Replay only the output after `since` when all of it is still buffered, for a client that
+    /// kept its screen. Otherwise (and when truncated) the whole buffer is replayed.
+    public var resume: Bool
+
+    public init(since: UInt64, resume: Bool = false) {
+        self.since = since
+        self.resume = resume
+    }
+
+    public struct Invalid: Error, Sendable, Equatable {
+        public var message: String
+
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public var queryItems: [(name: String, value: String)] {
+        [(BelfryPaths.since, String(since))] + (resume ? [(BelfryPaths.resume, "1")] : [])
+    }
+
+    /// The request in a `/v1/stream` query, or nil when it has neither item. `since` must be
+    /// decimal digits that fit a `UInt64`; `resume` is 1 or 0 and needs `since`.
+    public static func parse(_ query: [String: String]) throws(Invalid) -> StreamReplayRequest? {
+        let resume: Bool
+        switch query[BelfryPaths.resume] {
+        case nil, "0": resume = false
+        case "1": resume = true
+        default: throw Invalid(message: "resume must be 1 or 0")
+        }
+        guard let text = query[BelfryPaths.since] else {
+            if resume { throw Invalid(message: "resume needs since") }
+            return nil
+        }
+        guard !text.isEmpty, text.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let since = UInt64(text) else {
+            throw Invalid(message: "since must be a byte offset")
+        }
+        return StreamReplayRequest(since: since, resume: resume)
+    }
+
+    /// The position of a replay of `buffered` bytes ending at output offset `end`. `since` past
+    /// `end` is treated as `end`.
+    public func position(buffered: Int, end: UInt64) -> ReplayPosition {
+        let bufferStart = end - min(end, UInt64(max(0, buffered)))
+        let since = min(self.since, end)
+        let truncated = since < bufferStart
+        return ReplayPosition(start: resume && !truncated ? since : bufferStart, end: end, truncated: truncated,
+                              droppedBytes: truncated ? bufferStart - since : 0)
+    }
+}
+
+/// Follows a stream's output offset: feed it every frame, in order. Once a `.replayPosition` has
+/// arrived, `offset` is the offset just past the last output byte seen (replay and live), which
+/// is the `since` to reattach with.
+public struct StreamOutputCursor: Sendable, Equatable {
+    public private(set) var replayPosition: ReplayPosition?
+    public private(set) var offset: UInt64?
+
+    public init() {}
+
+    public mutating func track(_ frame: StreamFrame) {
+        switch frame {
+        case .replayPosition(let position):
+            replayPosition = position
+            offset = position.start
+        case .replay(let bytes), .output(let bytes):
+            offset? += UInt64(bytes.count)
+        default:
+            break
+        }
+    }
+}
+
 /// One binary WebSocket message on a terminal stream: a 1-byte type, then the payload.
 /// WebSocket already delimits messages, so there is no length prefix. Integers are big-endian.
 /// Kinds are only ever added; a client skips a kind it doesn't know (`DecodeError.unknownType`).
@@ -75,10 +174,13 @@ public enum StreamFrame: Sendable, Equatable {
     case closeInput
     /// Server → client: attention or status changed (and on attach, when either is set). JSON.
     case status(TerminalStatusReport)
+    /// Server → client: where the replay sits in the terminal's output, sent first (before any
+    /// `.replay`) and only to a client that asked with `BelfryPaths.since`. JSON.
+    case replayPosition(ReplayPosition)
 
     enum Kind: UInt8 {
         case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd, metadata
-        case sequencedInput, inputAck, closeInput, status
+        case sequencedInput, inputAck, closeInput, status, replayPosition
     }
 
     public enum DecodeError: Error, Equatable {
@@ -132,6 +234,9 @@ public enum StreamFrame: Sendable, Equatable {
         case .status(let report):
             data.append(Kind.status.rawValue)
             data.append((try? BelfryJSON.encoder().encode(report)) ?? Data("{}".utf8))
+        case .replayPosition(let position):
+            data.append(Kind.replayPosition.rawValue)
+            data.append((try? BelfryJSON.encoder().encode(position)) ?? Data("{}".utf8))
         }
         return data
     }
@@ -185,6 +290,11 @@ public enum StreamFrame: Sendable, Equatable {
                 throw .malformed(first)
             }
             self = .status(report)
+        case .replayPosition:
+            guard let position = try? BelfryJSON.decoder().decode(ReplayPosition.self, from: payload) else {
+                throw .malformed(first)
+            }
+            self = .replayPosition(position)
         }
     }
 
