@@ -2,6 +2,11 @@
 
 Status: plan for the owner's review (2026-12-10). Planning only; nothing here is built.
 
+**Owner decision, 2026-12-10:** "Make Linux a lower priority for now. Just keep in mind we want to
+support it and we should not box ourselves into Mac only." Remote views on macOS servers (cameron)
+come first. The Linux track (section 4, track L) is kept as written but is unscheduled, and nothing
+touches yoyo yet. The portability guardrails in section 5 stay binding during the macOS work.
+
 This is the Belfry side of Batty's plan,
 [`../Batty/docs/design/remote-views-belfry.md`](../../../Batty/docs/design/remote-views-belfry.md)
 (path from the repo root; revised 2026-12-10, Batty commit `2f093e76`). Where the two agree, this
@@ -23,9 +28,12 @@ cameron (the Mac mini), and also run Belfry on Linux, with yoyo as the test host
   request and response messages on the same socket.
 - **`ServerInfo` gains `platform` and `feeds`,** early, because Batty's Linux support needs only
   that.
-- **Linux comes first.** PhotonHTTP needs mutual TLS on its OpenSSL listener. Belfry's identity
-  moves off `SecKey` to swift-crypto. The PTY shim, `/proc` and systemd replace their Mac
-  counterparts. Deploy builds are cross-compiled from the Mac.
+- **Remote views on macOS come first; Linux is later and unscheduled.** When it comes, PhotonHTTP
+  needs mutual TLS on its OpenSSL listener. Belfry's identity moves off `SecKey` to swift-crypto.
+  The PTY shim, `/proc` and systemd replace their Mac counterparts. Deploy builds are
+  cross-compiled from the Mac.
+- **Portability guardrails (binding now):** no new work boxes Belfry into macOS. See "Portability
+  guardrails" in section 5.
 
 ## What is there today
 
@@ -517,29 +525,35 @@ tailnet candidate and shows the same code. Nothing new is needed beyond the CLI 
 
 ## 5. Phases
 
-The Linux track goes first, as Batty proposes, with `ServerInfo.platform` early: Batty's Linux
-support (B3, T1's terminal half) needs nothing else. The views track starts once V1 is out, and
-its first pieces can overlap L3 to L5. **[Batty]** marks a piece that ships with a Batty change.
+Remote views on macOS servers go first (owner decision, 2026-12-10). The Linux track moves after
+them and is unscheduled. `ServerInfo.platform` (V1) still ships early, because it is cheap and
+keeps Batty from assuming macOS. **[Batty]** marks a piece that ships with a Batty change.
 
-### Track L: Linux (first)
+### Portability guardrails (binding during the macOS work)
 
-| # | Piece | Batty |
-|---|---|---|
-| V1 | `ServerInfo.platform` and `feeds` (empty until V3) | **[Batty]** B3 |
-| L1 | PhotonHTTP: mTLS and `peerCertificateChain` on `TLSSocketListener`; tested on yoyo; release 0.0.4; bump the pin | — |
-| L2 | Musl compile check, logging shim, `canImport` guards, `/proc` `ProcessAncestry`, `TailnetStatus` moved, Mac-only targets left out | — |
-| L3 | Identity on swift-crypto: `DeviceSigner`, neutral `DeviceIdentity`, `KeyPin`, `PairingCode`, `FileDeviceKeyStore`, PEM `TLSIdentity`; byte-identical tests on both back ends | — |
-| L4 | BelfryShell on Linux: shim (`<pty.h>`, `pidfd`), `PTYProcess`, hand-off fd listing, systemd `ServiceControl`, `tailscale` path, CLI signal numbers | — |
-| L5 | belfry-host and `belfry` on Linux: `TLSSocketListener` API, `--web-off`, XDG data folder, hostname, `scripts/linux/build.sh`, the systemd unit, a Linux section in `docs/batty-integration.md` | — |
-| L6 | Swift on yoyo; the test target builds on Linux; `swift test -j 2` passes | — |
-| L7 | **Milestone on yoyo** (above) | **[Batty]** T1, terminal half (B3's copy only) |
-| L9 | Later: web UI on Linux (BelfryWeb on swift-crypto, `tailscale serve` on yoyo), hand-off on Linux, Avahi, account binding on Linux | — |
+- **Feed types build on Linux.** `BelfryProtocol` (the V2 types) builds with the installed static
+  Linux SDK (`swift build --swift-sdk swift-6.4.3-RELEASE_static-linux-0.1.0 --target
+  BelfryProtocol`). V0 adds that compile check to the verification steps, and to CI if there is
+  one. It is a compile check only: no yoyo, no swiftly.
+- **Payloads are platform-neutral.** An optional field that is absent means "not measured", and
+  `ServerInfo.platform` says which OS answered. No field's meaning depends on the OS beyond what
+  `memoryMetric` and `platform` state.
+- **`BelfrySystem` sits behind protocols** (a process reader, a host metrics reader, a folder
+  watcher). The macOS implementations come first and the Linux ones later (V11). Feed code depends
+  only on the protocols.
+- **No new Apple-only dependency where Linux would need the same code.** New code doesn't use
+  Network.framework, Keychain or launchd outside the parts that are already Mac-only (the app,
+  `BelfryAppKit`, the launchd parts of `BelfryShell`). Anything else that needs an Apple API sits
+  behind `#if canImport` with a neutral interface.
+- **0037** (CLI signal numbers) waits for the Linux track.
 
-### Track V: remote views and remote Projects
+### Track V: remote views and remote Projects (first)
 
 | # | Piece | Needs | Batty |
 |---|---|---|---|
-| V2 | Wire types in `BelfryProtocol`: the envelope, `FeedOpened`, the three `Feeds.*` payloads and their requests, `HomePath.expand` | L2's check | **[Batty]** B5 adapters |
+| V0 | Linux compile check for `BelfryProtocol` with the static SDK, in the verification steps | — | — |
+| V1 | `ServerInfo.platform` and `feeds` (empty until V3) | — | **[Batty]** B3 |
+| V2 | Wire types in `BelfryProtocol`: the envelope, `FeedOpened`, the three `Feeds.*` payloads and their requests, `HomePath.expand` | V0 | **[Batty]** B5 adapters |
 | V3 | `FeedHub` and `/v1/connect`: hello, open, refuse, pause, resume, close, requests, newest-wins, epochs, `FeedLimits`, `LiveStreams`; fake provider and tests | V2 | — |
 | V4 | `BelfryClient` feeds API: one connection, open, pause, resume, close, requests, an `AsyncSequence` per feed | V3 | **[Batty]** B6 gateway relay |
 | V5 | `inspect` permission and the per-feed checks; `belfry devices permissions +inspect`; Belfry.app's Devices window | V3 | **[Batty]** B10 refusals |
@@ -551,14 +565,27 @@ its first pieces can overlap L3 to L5. **[Batty]** marks a piece that ships with
 | V11 | Linux back ends: `/proc` and `/sys` readers, PSS with the `rss` fallback, inotify watcher with its budget | V7 to V9, L7 | **[Batty]** T1, views half |
 | V12 | Later: terminals on `/v1/connect` (protocol v2), credits, deltas if repositories need them | real use | **[Batty]** |
 
-Order: V1 with L1 and L2, then L3 to L7. V2 to V5 can start alongside L3. Then V6, V7 (the first
+### Track L: Linux (later, unscheduled)
+
+| # | Piece | Batty |
+|---|---|---|
+| L1 | PhotonHTTP: mTLS and `peerCertificateChain` on `TLSSocketListener`; tested on yoyo; release 0.0.4; bump the pin | — |
+| L2 | Musl compile check, logging shim, `canImport` guards, `/proc` `ProcessAncestry`, `TailnetStatus` moved, Mac-only targets left out | — |
+| L3 | Identity on swift-crypto: `DeviceSigner`, neutral `DeviceIdentity`, `KeyPin`, `PairingCode`, `FileDeviceKeyStore`, PEM `TLSIdentity`; byte-identical tests on both back ends | — |
+| L4 | BelfryShell on Linux: shim (`<pty.h>`, `pidfd`), `PTYProcess`, hand-off fd listing, systemd `ServiceControl`, `tailscale` path, CLI signal numbers | — |
+| L5 | belfry-host and `belfry` on Linux: `TLSSocketListener` API, `--web-off`, XDG data folder, hostname, `scripts/linux/build.sh`, the systemd unit, a Linux section in `docs/batty-integration.md` | — |
+| L6 | Swift on yoyo; the test target builds on Linux; `swift test -j 2` passes | — |
+| L7 | **Milestone on yoyo** (above) | **[Batty]** T1, terminal half (B3's copy only) |
+| L9 | Later: web UI on Linux (BelfryWeb on swift-crypto, `tailscale serve` on yoyo), hand-off on Linux, Avahi, account binding on Linux | — |
+
+Order: V0 and V1 now. V2 to V5 once the owner settles decisions 1 to 5. Then V6, V7 (the first
 visible view), V8, V9 (Batty's order: metrics, git, process). V10 goes whenever #0855 is ready.
-V11 comes after L7.
+Track L (L1 to L7, then V11) comes later, when the owner schedules it.
 
 Mapping to the Batty doc's placeholder names: its F1 is V1, F2 is V2, F3 is V3 and V4, F4 is V3's
 fake provider, F5 is V7, F6 is V8, F7 is V9 and V6, F8 is V5, F9 is L1 to L7, and F10 is V11.
 
-The two tracks share `BelfryProtocol` (V2's types built under L2's check), the `BelfrySystem`
+The two tracks share `BelfryProtocol` (V2's types, built under V0's check), the `BelfrySystem`
 protocols (V7 to V9 on macOS, V11 on Linux), the git scanner (it spawns `git` the same way on both)
 and the logging shim.
 
@@ -616,15 +643,15 @@ first.
    decision 4, agreed.) *Recommended.*
 5. **No git deltas in v1:** whole snapshots at most once a second, capped at 2,000 entries per list
    with true counts. *Recommended.*
-6. **Linux first,** with `ServerInfo.platform` (V1) shipped early and alone; remote views follow
-   (Batty's decision 15, agreed). *Recommended.*
+6. **Decided 2026-12-10: remote views on macOS first; Linux later and unscheduled,** with the
+   portability guardrails in section 5. `ServerInfo.platform` (V1) still ships early.
 7. **Linux crypto: add apple/swift-crypto** as a Linux-only package dependency, Belfry's second.
    *Recommended.*
 8. **Linux TLS: extend PhotonHTTP** with mTLS and the peer chain on its OpenSSL listener (0.0.4),
    rather than moving Belfry to swift-nio-ssl. *Recommended.*
-9. **Linux builds:** cross-compile deploy builds on the Mac with a generated glibc SDK; use the
-   installed static musl SDK only for compile checks; install Swift with swiftly on yoyo for `swift
-   test`, which needs your go-ahead for SSH to yoyo and the install. *Recommended.*
+9. **Withdrawn for now (2026-12-10):** Linux builds and Swift on yoyo. No SSH to yoyo and no
+   swiftly install until the Linux track is scheduled. Only the static-SDK compile check (V0)
+   runs now.
 10. **Linux milestone scope:** belfry-host-beta (port 7632, matching Batty Beta) under a systemd user
     unit with linger; web UI off (`--web-off`); no Bonjour; account binding and hand-off off until
     tested on Linux. *Recommended.*
