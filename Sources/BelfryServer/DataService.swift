@@ -31,10 +31,18 @@ public protocol DataService: Sendable {
     func request(_ request: DataRequest, on open: DataOpen, for caller: Caller) async throws(DataError) -> JSONValue
     /// Ends whatever the service runs (child processes are killed and reaped) before a hand-off.
     func stop() async
+    /// At most this many live subscriptions per device to the service, across its connections;
+    /// past it an open is refused `limit`. Nil for no limit beyond the connection's.
+    var maxSubscriptionsPerDevice: Int? { get }
+    /// At most this many distinct sources (producers, such as `log` processes) at once on the
+    /// server; an open that would start another is refused `limit`. Nil for no limit.
+    var maxSources: Int? { get }
 }
 
 extension DataService {
     public var dialect: String? { nil }
+    public var maxSubscriptionsPerDevice: Int? { nil }
+    public var maxSources: Int? { nil }
     public var permissions: DevicePermissions { .controlOwn }
     public func isOffered(to caller: Caller) -> Bool { caller.permissions.isSuperset(of: permissions) }
     public func isPermitted(_ caller: Caller, topic: String) -> Bool { isOffered(to: caller) }
@@ -87,6 +95,108 @@ public struct DataSubscriptionPlan: Sendable {
         plan.requestsOnly = true
         return plan
     }
+
+    /// An events subscription (`logs/1 stream`): records from `events`, batched per subscriber.
+    public var events: DataEventsPlan?
+
+    public init(opened: DataOpened, source: String, events: DataEventsPlan) {
+        self.init(opened: opened, source: source, interval: .zero) { throw DataEnded(reason: .failed) }
+        self.events = events
+    }
+}
+
+/// What an events subscription reads, and how its records are paced. Subscriptions with the same
+/// service and `source` share one source: `events` is called once, for the first, and cancelled
+/// (its process killed) when the last leaves.
+///
+/// Each subscriber has its own queue of at most `maxQueuedRecords`; past it the oldest are
+/// dropped and counted. A batch goes out at most every `batchInterval`, holding at most
+/// `maxBatchBytes` of JSON and `maxRecordsPerSecond × batchInterval` records (at least one); the
+/// rest wait for the next. Records that arrive while the subscriber is paused are dropped and
+/// counted, as are those it had queued; the count goes out with the next batch after `resume`,
+/// in an empty batch if nothing else is waiting.
+public struct DataEventsPlan: Sendable {
+    public var batchInterval: Duration
+    public var maxBatchBytes: Int
+    public var maxRecordsPerSecond: Int
+    public var maxQueuedRecords: Int
+    /// How long the open waits for the source's first element; past it the open is refused
+    /// `timedOut`.
+    public var readyTimeout: Duration
+    /// The source. Its first element (records or not) says it started, and only then is the open
+    /// answered `opened`. Throwing before that refuses the open: a `DataError` as itself, anything
+    /// else `failed`. Ending or throwing later ends every subscriber, as `sample` throwing does.
+    public var events: @Sendable () -> AsyncThrowingStream<DataEvents, any Error>
+
+    public init(batchInterval: Duration, maxBatchBytes: Int, maxRecordsPerSecond: Int, maxQueuedRecords: Int,
+                readyTimeout: Duration, events: @escaping @Sendable () -> AsyncThrowingStream<DataEvents, any Error>) {
+        self.batchInterval = batchInterval
+        self.maxBatchBytes = maxBatchBytes
+        self.maxRecordsPerSecond = maxRecordsPerSecond
+        self.maxQueuedRecords = maxQueuedRecords
+        self.readyTimeout = readyTimeout
+        self.events = events
+    }
+
+    /// The most records in one batch: a batch interval's worth of the rate, at least one.
+    public var maxRecordsPerBatch: Int {
+        max(1, Int((Double(maxRecordsPerSecond) * (batchInterval / .seconds(1))).rounded(.down)))
+    }
+}
+
+/// Records for an `events` frame, each already JSON, oldest first, and how many were dropped
+/// before them.
+public struct DataEvents: Sendable, Equatable {
+    public var records: [Data]
+    public var dropped: UInt64
+
+    public init(records: [Data] = [], dropped: UInt64 = 0) {
+        self.records = records
+        self.dropped = dropped
+    }
+
+    /// `{"dropped":`, at most 20 digits, `,"records":[` and `]}`.
+    static let batchOverhead = 45
+
+    /// The most `batchJSON` can take for `count` records of `bytes` in all.
+    static func batchBytes(count: Int, bytes: Int) -> Int { batchOverhead + bytes + max(0, count - 1) }
+
+    /// The `DataEventBatch` JSON of these records.
+    public var batchJSON: Data {
+        var json = Data("{\"dropped\":\(dropped),\"records\":[".utf8)
+        for (index, record) in records.enumerated() {
+            if index > 0 { json.append(UInt8(ascii: ",")) }
+            json.append(record)
+        }
+        json.append(contentsOf: Array("]}".utf8))
+        return json
+    }
+
+    /// `a + b`, saturating.
+    static func sum(_ a: UInt64, _ b: UInt64) -> UInt64 {
+        let (total, overflow) = a.addingReportingOverflow(b)
+        return overflow ? .max : total
+    }
+
+    /// Appends `later` and adds its `dropped`; then removes the oldest records, counting them,
+    /// until the batch fits in `maxBytes`.
+    mutating func merge(_ later: DataEvents, maxBytes: Int) {
+        dropped = Self.sum(dropped, later.dropped)
+        records.append(contentsOf: later.records)
+        var bytes = records.reduce(0) { $0 + $1.count }
+        var excess = 0
+        while excess < records.count, Self.batchBytes(count: records.count - excess, bytes: bytes) > maxBytes {
+            bytes -= records[excess].count
+            excess += 1
+        }
+        if excess > 0 {
+            records.removeFirst(excess)
+            dropped = Self.sum(dropped, UInt64(excess))
+        }
+    }
+
+    /// Everything it stands for, sent or not: what a pause or a merge drops.
+    var count: UInt64 { Self.sum(dropped, UInt64(records.count)) }
 }
 
 extension DataEnded: Error {}

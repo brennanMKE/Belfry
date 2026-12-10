@@ -138,14 +138,42 @@ public final class BelfryHost: Sendable {
 
     /// The data services belfry-host serves on `/v1/connect`, which `ServerInfo.capabilities`
     /// and `hello` advertise. `terminals` lets `processes/1` follow a terminal's foreground process;
-    /// `home` is what `files/1` expands `~` to.
+    /// `home` is what `files/1` expands `~` to. `logs/1` is served only when `readsSystemLog`
+    /// (the user is an admin, so `log stream` works).
     public static func dataServices(terminals: (any PTYProvider)? = nil, home: String = NSHomeDirectory(),
-                                    commandRunner: any CommandRunner = ProcessCommandRunner()) -> [any DataService] {
+                                    commandRunner: any CommandRunner = ProcessCommandRunner(),
+                                    readsSystemLog: Bool = userReadsSystemLog()) -> [any DataService] {
         #if canImport(Darwin)
-        [HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader(), terminals: terminals),
-         FilesDataService(reader: LocalFileReader(home: home)), GitDataService(runner: commandRunner, home: home)]
+        var services: [any DataService] = [
+            HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader(), terminals: terminals),
+            FilesDataService(reader: LocalFileReader(home: home)), GitDataService(runner: commandRunner, home: home),
+        ]
+        if readsSystemLog { services.append(LogsDataService(runner: commandRunner)) }
+        return services
         #else
         [FilesDataService(reader: LocalFileReader(home: home))]
+        #endif
+    }
+
+    /// Whether this process's user may run `log stream`: root, or a member of `admin`.
+    public static func userReadsSystemLog() -> Bool {
+        #if canImport(Darwin)
+        let uid = getuid()
+        if uid == 0 { return true }
+        guard let account = getpwuid(uid), let name = account.pointee.pw_name, let admin = getgrnam("admin") else { return false }
+        let adminID = Int32(bitPattern: admin.pointee.gr_gid)
+        var capacity: Int32 = 64
+        while capacity <= 4_096 {
+            var groups = [Int32](repeating: 0, count: Int(capacity))
+            var count = capacity
+            if getgrouplist(name, Int32(bitPattern: account.pointee.pw_gid), &groups, &count) >= 0 {
+                return groups.prefix(Int(count)).contains(adminID)
+            }
+            capacity *= 4
+        }
+        return false
+        #else
+        return false
         #endif
     }
 

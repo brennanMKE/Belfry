@@ -10,7 +10,12 @@ import Foundation
 /// - `stream`: open `{service: "logs", version: 1, topic: "stream", params: LogStreamParams}`. The
 ///   server sends `events` frames, each a `LogBatch`, at most every `batchIntervalMilliseconds` and
 ///   `maxBatchBytes`, and at most `maxRecordsPerSecond` records a second, dropping the oldest and
-///   counting them in `dropped`. Records arrive oldest first.
+///   counting them in `dropped`. Records arrive oldest first. `opened` comes only once the
+///   server's `log` has accepted the query, so a query `log` rejects is refused `badParams` with
+///   its message. Identical queries (query and level) share one process. A paused channel gets
+///   nothing; the records it missed are counted in the `dropped` of the first batch after
+///   `resume`, which may have no records. Past `maxSubscriptionsPerDevice` (across the device's
+///   connections) or `maxProcessesPerHost` distinct queries, an open is refused `limit`.
 /// - `history`: open with no params; the channel sends nothing and only carries requests.
 /// - `show` with `LogShowParams`, on a `history` or a `stream` channel: answers a `LogBatch` of the
 ///   newest at most `limit` records at or after `since`, oldest first; `dropped` counts the older

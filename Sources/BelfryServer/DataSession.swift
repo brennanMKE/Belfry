@@ -6,8 +6,13 @@ import Foundation
 import os
 
 /// One data connection: its channels, and what waits to be sent. Control frames (`hello`,
-/// `opened`, `refused`, `ended`, `response`) go out in order, before snapshots; each channel holds
-/// at most one unsent snapshot, newest wins, and a paused channel holds none.
+/// `opened`, `refused`, `ended`, `response`) go out in order, before snapshots and events; each
+/// channel holds at most one unsent snapshot, newest wins, and a paused channel holds none.
+///
+/// An events channel holds at most one unsent batch: a batch that arrives while one waits is
+/// merged into it, and the oldest records past the batch limit are dropped and counted in its
+/// `dropped`. Pausing drops the waiting batch and counts it; resuming sends the count, in an
+/// empty batch if nothing else comes first. `seq` counts snapshots and batches alike, from 1.
 ///
 /// Requests run beside the frame loop, at most `maxRequestsInFlight` at once, so a slow one
 /// never holds up the connection's other frames. Each response goes out when it is ready;
@@ -29,6 +34,12 @@ actor DataSession {
         var seq: UInt64 = 0
         var bytes = 0
         let openedAt: Duration
+        /// Events channels: the largest batch, and whether `opened` has been queued (no batch goes
+        /// out before it).
+        var maxBatchBytes: Int?
+        var announced = true
+        /// Events dropped while paused, sent after `resume`.
+        var droppedWhilePaused: UInt64 = 0
     }
 
     private let hub: DataHub
@@ -41,6 +52,7 @@ actor DataSession {
     private var generation: UInt64 = 0
     private var control: [DataFrame] = []
     private var pending: [UInt32: Data] = [:]
+    private var pendingEvents: [UInt32: DataEvents] = [:]
     private var pendingOrder: [UInt32] = []
     private var writerWaiter: CheckedContinuation<DataFrame?, Never>?
     private var finished = false
@@ -84,6 +96,7 @@ actor DataSession {
         requests.removeAll()
         control.removeAll()
         pending.removeAll()
+        pendingEvents.removeAll()
         pendingOrder.removeAll()
         writerWaiter?.resume(returning: nil)
         writerWaiter = nil
@@ -119,7 +132,15 @@ actor DataSession {
         if !control.isEmpty { return control.removeFirst() }
         while !pendingOrder.isEmpty {
             let channel = pendingOrder.removeFirst()
-            guard let json = pending.removeValue(forKey: channel), var state = channels[channel] else { continue }
+            guard var state = channels[channel] else { continue }
+            if let events = pendingEvents.removeValue(forKey: channel) {
+                let json = events.batchJSON
+                state.seq += 1
+                state.bytes += json.count
+                channels[channel] = state
+                return .events(channel: channel, seq: state.seq, json: json)
+            }
+            guard let json = pending.removeValue(forKey: channel) else { continue }
             state.seq += 1
             state.bytes += json.count
             channels[channel] = state
@@ -143,6 +164,7 @@ actor DataSession {
     /// The channel is gone: its unsent snapshot is dropped and its requests are cancelled.
     private func dropChannel(_ channel: UInt32) {
         pending[channel] = nil
+        pendingEvents[channel] = nil
         pendingOrder.removeAll { $0 == channel }
         for (token, request) in requests where request.channel == channel {
             request.task.cancel()
@@ -159,6 +181,26 @@ actor DataSession {
             return
         }
         if pending.updateValue(json, forKey: channel) == nil { pendingOrder.append(channel) }
+        wakeWriter()
+    }
+
+    /// From the events producer: `events` joins the channel's unsent batch.
+    func offerEvents(_ channel: UInt32, generation: UInt64, _ events: DataEvents) {
+        guard var state = channels[channel], state.generation == generation, let maxBytes = state.maxBatchBytes else { return }
+        if state.paused {
+            state.droppedWhilePaused = DataEvents.sum(state.droppedWhilePaused, events.count)
+            channels[channel] = state
+            return
+        }
+        queueEvents(channel, state, events, maxBytes: maxBytes)
+    }
+
+    private func queueEvents(_ channel: UInt32, _ state: Channel, _ events: DataEvents, maxBytes: Int) {
+        var batch = pendingEvents[channel] ?? DataEvents()
+        let waiting = pendingEvents[channel] != nil
+        batch.merge(events, maxBytes: maxBytes)
+        pendingEvents[channel] = batch
+        if !waiting, state.announced { pendingOrder.append(channel) }
         wakeWriter()
     }
 
@@ -245,10 +287,24 @@ actor DataSession {
             return refuse(channel, service, error)
         }
         guard channels[channel]?.generation == generation else { return }
-        enqueue(.opened(channel: channel, plan.opened))
-        logger.notice("data: open \(service.capability, privacy: .public) channel \(channel, privacy: .public) \(self.pinText, privacy: .public)")
-        guard !plan.requestsOnly else { return }
-        let subscription = await hub.attach(service, plan,
+        if plan.requestsOnly { return announce(channel, service, plan) }
+        let slot: DataHub.Slot?
+        do throws(DataError) {
+            slot = try await hub.admit(service, plan, pin)
+        } catch {
+            guard channels[channel]?.generation == generation else { return }
+            channels[channel] = nil
+            return refuse(channel, service, error)
+        }
+        guard channels[channel]?.generation == generation else {
+            await hub.release(slot)
+            return
+        }
+        if let events = plan.events {
+            return await openEvents(channel, generation, service, plan, events, slot: slot)
+        }
+        announce(channel, service, plan)
+        let subscription = await hub.attach(service, plan, slot: slot,
                                             deliver: { [weak self] json in await self?.offer(channel, generation: generation, json: json) },
                                             end: { [weak self] ended in await self?.ended(channel, generation: generation, ended) })
         guard var state = channels[channel], state.generation == generation else {
@@ -257,6 +313,47 @@ actor DataSession {
         }
         state.subscription = subscription
         channels[channel] = state
+        if state.paused { await hub.setPaused(subscription, true) }
+    }
+
+    private func announce(_ channel: UInt32, _ service: any DataService, _ plan: DataSubscriptionPlan) {
+        enqueue(.opened(channel: channel, plan.opened))
+        logger.notice("data: open \(service.capability, privacy: .public) channel \(channel, privacy: .public) \(self.pinText, privacy: .public)")
+    }
+
+    /// `opened` waits until the source has started, so a source that fails to start (`log`
+    /// refusing the predicate) is a refusal. Batches that come first wait behind it.
+    private func openEvents(_ channel: UInt32, _ generation: UInt64, _ service: any DataService, _ plan: DataSubscriptionPlan,
+                            _ events: DataEventsPlan, slot: DataHub.Slot?) async {
+        guard var state = channels[channel] else { return }
+        state.maxBatchBytes = min(events.maxBatchBytes, limits.maxMessageBytes - 13)
+        state.announced = false
+        channels[channel] = state
+        let subscription: DataHub.Subscription
+        do throws(DataError) {
+            subscription = try await hub.attachEvents(
+                service, plan, events, slot: slot,
+                deliver: { [weak self] batch in await self?.offerEvents(channel, generation: generation, batch) },
+                end: { [weak self] ended in await self?.ended(channel, generation: generation, ended) })
+        } catch {
+            await hub.release(slot)
+            guard channels[channel]?.generation == generation else { return }
+            channels[channel] = nil
+            pendingEvents[channel] = nil
+            return refuse(channel, service, error)
+        }
+        guard var state = channels[channel], state.generation == generation else {
+            await hub.detach(subscription)
+            return
+        }
+        state.subscription = subscription
+        state.announced = true
+        channels[channel] = state
+        announce(channel, service, plan)
+        if pendingEvents[channel] != nil {
+            pendingOrder.append(channel)
+            wakeWriter()
+        }
         if state.paused { await hub.setPaused(subscription, true) }
     }
 
@@ -273,7 +370,16 @@ actor DataSession {
         channels[channel] = state
         if paused {
             pending[channel] = nil
+            if let events = pendingEvents.removeValue(forKey: channel) {
+                state.droppedWhilePaused = DataEvents.sum(state.droppedWhilePaused, events.count)
+            }
             pendingOrder.removeAll { $0 == channel }
+        }
+        let dropped = state.droppedWhilePaused
+        if !paused { state.droppedWhilePaused = 0 }
+        channels[channel] = state
+        if !paused, dropped > 0, let maxBytes = state.maxBatchBytes {
+            queueEvents(channel, state, DataEvents(dropped: dropped), maxBytes: maxBytes)
         }
         if let subscription = state.subscription { await hub.setPaused(subscription, paused) }
     }
