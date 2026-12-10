@@ -31,10 +31,14 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
         public var pinPrefix: String
         /// `secureEnclave` or `software`.
         public var protection: String
+        /// The server's full public-key hash, hex: the value pairing reports as `serverKeyHash`.
+        /// Nil from servers older than this field.
+        public var keyHash: String?
 
-        public init(pinPrefix: String, protection: String) {
+        public init(pinPrefix: String, protection: String, keyHash: String? = nil) {
             self.pinPrefix = pinPrefix
             self.protection = protection
+            self.keyHash = keyHash
         }
     }
 

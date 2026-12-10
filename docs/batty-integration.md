@@ -582,7 +582,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `GET`/`PUT /v1/local/terminals/{id}/metadata` | `LocalMetadataRequest` (≤ 64 KiB) | the creator (by client name) |
 | `GET /v1/local/usage` | → `TerminalUsage` for the caller's `Belfry-Client` name | |
 | `POST /v1/local/restore-complete` | `LocalRestoreCompleteRequest` → `LocalRestoreCompleteResponse` | ends only the caller's own unclaimed running processes |
-| `GET /v1/local/status` | → `BelfryStatusReport` (404 when the server keeps none) | version, variant, pid, uptime, ports, key-pin prefix, terminal counts, limits, paired devices, account binding; no secrets |
+| `GET /v1/local/status` | → `BelfryStatusReport` (404 when the server keeps none) | version, variant, pid, uptime, ports, key-pin prefix and full server `key.keyHash` (the pairing `serverKeyHash`, optional: older servers omit it), terminal counts, limits, paired devices, account binding; no secrets |
 | `GET /v1/stream?terminal=&role=` | WebSocket, frames as on TCP | controller attach on `creatorOnly` needs the creator and control secret |
 
   Bodies other than local create are limited to 64 KiB. A refused stream gets an `error` frame
@@ -1026,6 +1026,9 @@ revision of https://github.com/brennanMKE/Belfry.
   `.controlled` attach as an observer. A gateway `PTYProvider` that forwards to the local tier
   should implement `attachIfUncontrolled` by attaching there with `ifUncontrolled=1` and mapping
   close 4002 to `PTYProviderError.controlled`.
+- 2026-12-10 (#0079): `BelfryStatusReport.Key.keyHash: String?`, the server's full public-key
+  hash (the same hex as pairing's `serverKeyHash`), in the local-tier `GET /v1/local/status`.
+  Optional: older servers omit it. Lets a Mac tell whether it is the server a Project opens on.
 
 ## Later: multiplexed connection
 

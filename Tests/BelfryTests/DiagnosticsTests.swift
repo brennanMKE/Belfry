@@ -160,6 +160,19 @@ import Testing
         #expect(newer == Self.report())
     }
 
+    @Test func theKeyHashIsOptionalOnTheWire() throws {
+        var report = Self.report()
+        report.key?.keyHash = nil
+        let json = try BelfryJSON.encoder().encode(report)
+        #expect(!String(decoding: json, as: UTF8.self).contains("keyHash"))
+        #expect(try BelfryJSON.decoder().decode(BelfryStatusReport.self, from: json).key?.keyHash == nil)
+
+        let hash = String(repeating: "ab", count: 32)
+        report.key?.keyHash = hash
+        let decoded = try BelfryJSON.decoder().decode(BelfryStatusReport.self, from: BelfryJSON.encoder().encode(report))
+        #expect(decoded.key == .init(pinPrefix: "0123456789abcdef", protection: "secureEnclave", keyHash: hash))
+    }
+
     @Test func aHostReportsWhatItServesAndNoSecrets() async throws {
         let book = try DeviceIdentity.ephemeral(name: "book")
         try await RunningHost.with(prepare: { folder in
@@ -176,7 +189,7 @@ import Testing
             #expect(report.platform == ServerPlatform.current())
             #expect(report.ports.api == running.ready.apiPort && report.ports.socket == running.ready.socketPath)
             #expect(report.ports.web != nil && report.ports.web != 0)
-            #expect(report.key == .init(pinPrefix: String(serverPin.hex.prefix(16)), protection: "software"))
+            #expect(report.key == .init(pinPrefix: String(serverPin.hex.prefix(16)), protection: "software", keyHash: serverPin.hex))
             #expect(report.terminals.running == 1 && report.terminals.runningByPurpose == ["agent": 1])
             #expect(report.limits.server == ServerUsage(active: 1, limit: 128))
             #expect(report.devices?.map(\.name) == ["book"])
@@ -187,7 +200,10 @@ import Testing
             #expect(report.account == .init(enabled: false))
 
             let json = String(decoding: try BelfryJSON.encoder().encode(report), as: UTF8.self)
-            #expect(!json.contains(serverPin.hex) && !json.contains(book.pin.hex))
+            // The server's own key hash is public (pairing sends it) and lets a Mac recognise itself;
+            // device keys stay as prefixes.
+            #expect(json.contains("\"keyHash\":\"\(serverPin.hex)\""))
+            #expect(!json.contains(book.pin.hex))
             #expect(!json.contains(created.secrets.control.value) && !json.contains(created.secrets.status.value))
             try await local.terminate(created.terminal.id)
         }
