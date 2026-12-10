@@ -67,6 +67,16 @@ struct ProcessSamplingTests {
         throw LoopbackError.streamEnded
     }
 
+    /// Output frames until `text` has arrived in all.
+    func awaitOutput(_ attachment: any TerminalAttachment, _ text: String) async throws {
+        var received = ""
+        for await frame in attachment.frames {
+            if case .output(let bytes) = frame { received += String(decoding: bytes, as: UTF8.self) }
+            if received.contains(text) { return }
+        }
+        throw LoopbackError.streamEnded
+    }
+
     @Test func quietOutputSamplesAndSendsTheChange() async throws {
         let sampler = FakeProcessSampler()
         let clock = ManualDataClock()
@@ -78,6 +88,9 @@ struct ProcessSamplingTests {
 
         sampler.set(TerminalProcessSample(foregroundPid: 4242, workingDirectory: "/sampled/one"))
         await attachment.receive(.input(Data("x\n".utf8)))
+        // The terminal's echo and cat's line can come as two chunks. Both must be in before the
+        // clock moves, or a late one restarts the quiet wait at 500 ms and nothing ends it.
+        try await awaitOutput(attachment, "x\r\nx\r\n")
         _ = await clock.sleepers { $0.contains(.milliseconds(500)) }
         clock.advance(by: .milliseconds(500))
 
