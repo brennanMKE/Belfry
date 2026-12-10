@@ -191,6 +191,7 @@ public final class BelfryDataConnection: Sendable {
         let buffer = DataUpdateBuffer(maxMergedRecords: Self.maxMergedEventRecords)
         let sink = DataConnectionCore.Sink(
             deliver: { kind, seq, epoch, json in buffer.push(kind: kind, seq: seq, epoch: epoch, json: json) },
+            discard: { json in buffer.discard(json) },
             finish: { error in buffer.finish(throwing: error) })
         let (channel, opened) = try await core.open(open, sink: sink)
         buffer.onStop { [weak core] in
@@ -245,7 +246,8 @@ public final class BelfryDataSubscription<Value: Sendable>: AsyncSequence, Senda
     public func makeAsyncIterator() -> AsyncIterator { updates.makeAsyncIterator() }
 
     /// Asks the server to stop sending until `resume()`. Never refused for rate. Payloads that
-    /// were already on their way are dropped here.
+    /// were already on their way are dropped here; for events, their records and `dropped` are
+    /// added to the `dropped` of the next events update after `resume()`.
     public func pause() async {
         guard !closed.withLock({ $0 }) else { return }
         await connection.core.setPaused(channel, true)
@@ -300,6 +302,8 @@ final class DataConnectionCore: Sendable {
     struct Sink: Sendable {
         /// False when the payload didn't decode; the sink has already finished its stream.
         let deliver: @Sendable (BelfryDataKind, UInt64, String, Data) -> Bool
+        /// An events batch that arrived while the channel was paused.
+        var discard: @Sendable (Data) -> Void = { _ in }
         let finish: @Sendable ((any Error)?) -> Void
     }
 
@@ -465,8 +469,17 @@ final class DataConnectionCore: Sendable {
             case .snapshot(let channel, let seq, let json), .events(let channel, let seq, let json):
                 // Nothing for a channel that is closed, still opening or paused, and nothing older
                 // than what was delivered.
-                guard var open = state.channels[channel], open.opening == nil, !open.paused, seq > open.lastSeq,
+                guard var open = state.channels[channel], open.opening == nil, seq > open.lastSeq,
                       let epoch = state.hello?.epoch else { return }
+                if open.paused {
+                    // A batch already on its way when pause was sent: its records are counted in the
+                    // next events update instead. Resume sends a fresh snapshot, so those just go.
+                    guard case .events = frame else { return }
+                    open.lastSeq = seq
+                    state.channels[channel] = open
+                    actions.append { open.sink.discard(json) }
+                    return
+                }
                 open.lastSeq = seq
                 state.channels[channel] = open
                 let kind: BelfryDataKind = if case .snapshot = frame { .snapshot } else { .events }

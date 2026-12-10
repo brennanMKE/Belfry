@@ -120,6 +120,79 @@ import Testing
         connection.close()
     }
 
+    @Test func batchesInFlightAtPauseAreCountedInTheFirstUpdateAfterResume() async throws {
+        let (socket, connection) = try await connect()
+        let subscription = try await open(socket) { try await connection.subscribe(logs, as: Batch.self) }
+        let channel = subscription.channel
+        var updates = subscription.makeAsyncIterator()
+        var received: [Line] = [], dropped: UInt64 = 0, seqs: [UInt64] = []
+        func take(_ update: BelfryDataUpdate<Batch>) {
+            received += update.value.records; dropped += update.value.dropped; seqs.append(update.seq)
+        }
+
+        try push(socket, channel: channel, seq: 1, count: 1, size: 10, first: 0)
+        take(try #require(try await updates.next()))
+
+        await subscription.pause()
+        #expect(try await socket.sent() == .pause(channel: channel))
+        // Sent by the server before it read the pause: discarded here, but counted.
+        try push(socket, channel: channel, seq: 2, count: 1, size: 5, first: 10, dropped: 1)
+        try push(socket, channel: channel, seq: 3, count: 1, size: 3, first: 15)
+        try push(socket, channel: channel, seq: 3, count: 1, size: 3, first: 15)
+        try await barrier(subscription, socket)
+
+        await subscription.resume()
+        #expect(try await socket.sent() == .resume(channel: channel))
+        // The server's own count of what it dropped while paused, with no records.
+        try socket.push(.events(channel: channel, seq: 4, batch: Batch(dropped: 7, records: [])))
+        let afterResume = try #require(try await updates.next())
+        #expect(afterResume.kind == .events && afterResume.seq == 4)
+        #expect(afterResume.value == Batch(dropped: 7 + 5 + 1 + 3, records: []))
+        take(afterResume)
+
+        // The count is carried once.
+        try push(socket, channel: channel, seq: 5, count: 1, size: 2, first: 18)
+        let next = try #require(try await updates.next())
+        #expect(next.value == Batch(records: [Line(n: 18), Line(n: 19)]))
+        take(next)
+
+        let sentRecords: UInt64 = 10 + 5 + 3 + 2, serverDropped: UInt64 = 1 + 7
+        #expect(UInt64(received.count) + dropped == sentRecords + serverDropped)
+        #expect(received.map(\.n) == [Int](0..<10) + [18, 19])
+        #expect(seqs == [1, 4, 5])
+        connection.close()
+    }
+
+    @Test func aCarriedCountJoinsMergedBatchesAndSnapshotsWhilePausedAreNotCounted() async throws {
+        let (socket, connection) = try await connect()
+        let subscription = try await open(socket) { try await connection.subscribe(logs) }
+        let channel = subscription.channel
+
+        await subscription.pause()
+        #expect(try await socket.sent() == .pause(channel: channel))
+        try push(socket, channel: channel, seq: 1, count: 2, size: 4, first: 0, dropped: 2)
+        try socket.push(.snapshot(channel: channel, seq: 3, state: Line(n: 100)))
+        socket.push(try DataFrame.events(channel: channel, seq: 4, json: Data(#"{"records":[{"n":8}],"x":1}"#.utf8)).encoded())
+        try await barrier(subscription, socket)
+        await subscription.resume()
+        #expect(try await socket.sent() == .resume(channel: channel))
+
+        // Two batches the consumer hadn't taken yet merge, and the carried count goes with them.
+        try push(socket, channel: channel, seq: 5, count: 2, size: 1, first: 9)
+        try await barrier(subscription, socket)
+        var updates = subscription.makeAsyncIterator()
+        let merged = try #require(try await updates.next())
+        #expect(merged.kind == .events && merged.seq == 6)
+        let batch = try BelfryJSON.decoder().decode(Batch.self, from: merged.value)
+        #expect(batch == Batch(dropped: 2 * (4 + 2) + 1, records: [Line(n: 9), Line(n: 10)]))
+
+        // With nothing carried, a lone batch is passed through as sent again.
+        let lone = Data(#"{"records":[{"n":11,"extra":"kept"}]}"#.utf8)
+        socket.push(try DataFrame.events(channel: channel, seq: 7, json: lone).encoded())
+        #expect(try #require(try await updates.next()).value == lone)
+        connection.close()
+    }
+
     @Test func snapshotsStillKeepOnlyTheNewest() async throws {
         let (socket, connection) = try await connect()
         let subscription = try await open(socket) { try await connection.subscribe(logs, as: Line.self) }

@@ -6,7 +6,8 @@ import Synchronization
 
 /// What one subscription holds for a consumer that hasn't asked yet: the newest snapshot (newest
 /// wins), and every events batch since the last delivery merged into one, so a slow consumer
-/// never loses a batch without its records being counted in `dropped`.
+/// never loses a batch without its records being counted in `dropped`. Batches discarded while
+/// the channel was paused are counted into the next events payload's `dropped`.
 ///
 /// Batches are merged as `DataEventBatch<JSONValue>`, so the client needs no record type; a batch
 /// is decoded only when a second one arrives before the first was taken, and passed through as
@@ -42,6 +43,8 @@ final class DataUpdateBuffer: Sendable {
         /// is delivered.
         var stopped = false
         var onStop: (@Sendable () -> Void)?
+        /// Records and `dropped` of events batches discarded while paused, for the next events update.
+        var carried: UInt64 = 0
 
         /// The pending payload with the lower seq, so seq never goes backward.
         mutating func take() -> Payload? {
@@ -95,24 +98,30 @@ final class DataUpdateBuffer: Sendable {
         var failure: (any Error)?
         let waiter: (CheckedContinuation<Payload?, any Error>, Payload)? = state.withLock { state in
             guard !state.stopped, state.finished == nil else { return nil }
-            let payload = Payload(kind: kind, seq: seq, epoch: epoch, body: .raw(json))
-            if !state.waiters.isEmpty { return (state.waiters.removeFirst(), payload) }
-            switch kind {
-            case .snapshot:
-                state.snapshot = payload
-            case .events:
-                guard let earlier = state.events else {
-                    state.events = payload
-                    return nil
+            var payload = Payload(kind: kind, seq: seq, epoch: epoch, body: .raw(json))
+            do {
+                if kind == .events, state.carried > 0 {
+                    var batch = try Self.batch(payload.body)
+                    batch.dropped = Self.sum(batch.dropped, state.carried)
+                    state.carried = 0
+                    payload = Payload(kind: .events, seq: seq, epoch: epoch, body: .merged(batch))
                 }
-                do {
+                if !state.waiters.isEmpty { return (state.waiters.removeFirst(), payload) }
+                switch kind {
+                case .snapshot:
+                    state.snapshot = payload
+                case .events:
+                    guard let earlier = state.events else {
+                        state.events = payload
+                        return nil
+                    }
                     var batch = try Self.batch(earlier.body)
                     batch.merge(try Self.batch(payload.body), maxRecords: maxMergedRecords)
                     state.events = Payload(kind: .events, seq: seq, epoch: epoch, body: .merged(batch))
-                } catch {
-                    failure = BelfryDataError.undecodable(String(describing: error))
-                    state.events = nil
                 }
+            } catch {
+                failure = BelfryDataError.undecodable(String(describing: error))
+                state.events = nil
             }
             return nil
         }
@@ -122,6 +131,47 @@ final class DataUpdateBuffer: Sendable {
             return false
         }
         return true
+    }
+
+    /// Counts an events batch discarded while the channel was paused (its records plus its
+    /// `dropped`) into the `dropped` of the next events payload pushed.
+    func discard(_ json: Data) {
+        guard let count = try? BelfryJSON.decoder().decode(BatchCount.self, from: json) else { return }
+        state.withLock { state in
+            guard !state.stopped, state.finished == nil else { return }
+            state.carried = Self.sum(state.carried, Self.sum(count.dropped, count.records))
+        }
+    }
+
+    /// A batch's `dropped` and number of records, without decoding the records.
+    private struct BatchCount: Decodable {
+        var dropped: UInt64 = 0
+        var records: UInt64 = 0
+
+        private enum CodingKeys: String, CodingKey { case dropped, records }
+        private struct Skip: Decodable {
+            init(from decoder: any Decoder) throws {}
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            dropped = try container.decodeIfPresent(UInt64.self, forKey: .dropped) ?? 0
+            guard container.contains(.records), try !container.decodeNil(forKey: .records) else { return }
+            var list = try container.nestedUnkeyedContainer(forKey: .records)
+            if let count = list.count {
+                records = UInt64(count)
+                return
+            }
+            while !list.isAtEnd {
+                _ = try list.decode(Skip.self)
+                records += 1
+            }
+        }
+    }
+
+    private static func sum(_ a: UInt64, _ b: UInt64) -> UInt64 {
+        let (total, overflow) = a.addingReportingOverflow(b)
+        return overflow ? .max : total
     }
 
     private static func batch(_ body: Body) throws -> DataEventBatch<JSONValue> {
