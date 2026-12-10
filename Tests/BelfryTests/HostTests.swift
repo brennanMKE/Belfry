@@ -192,6 +192,21 @@ struct RunningHost {
         #expect(none.api == nil && none.pairing == nil && none.identity == nil)
     }
 
+    @Test func startingGrantsLogsToDevicesPairedBeforeItOnce() throws {
+        let folder = try RunningHost.makeFolder()
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let pin = KeyPin(hex: String(repeating: "c", count: 64))
+        try Data(#"[{"name": "book", "pairedAt": "2026-12-01T10:00:00Z", "permissions": 3, "pin": {"hex": "\#(pin.hex)"}}]"#.utf8)
+            .write(to: URL(fileURLWithPath: folder + "/paired-devices.json"))
+
+        let first = try BelfryHost(configuration: RunningHost.configuration(folder: folder))
+        #expect(first.devices?.device(for: pin)?.permissions == [.controlOwn, .observeOthers, .logs])
+        try first.api?.setPermissions([.controlOwn, .observeOthers], for: pin)
+
+        let second = try BelfryHost(configuration: RunningHost.configuration(folder: folder))
+        #expect(second.devices?.device(for: pin)?.permissions == [.controlOwn, .observeOthers])
+    }
+
     @Test func aSecondDevicePairsOverTLSThenUsesARealShell() async throws {
         try await RunningHost.with { running in
             let host = running.host

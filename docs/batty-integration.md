@@ -117,8 +117,13 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
 | created on this Mac (`creator` is `.local(client)` or nil) | with `observeLocal` | never (observe only) |
 
 - `POST /v1/terminals` needs `controlOwn`. `mcp` is reserved for `/mcp` (not built).
-- New devices get `.standard` (`controlOwn`, `observeOthers`). `observeLocal` is the opt-in for
-  Batty's "Allow other Macs to observe terminals open here"; give it per device.
+- New devices get `.standard` (`controlOwn`, `observeOthers`, `logs`). `observeLocal` is the
+  opt-in for Batty's "Allow other Macs to observe terminals open here"; give it per device.
+- `logs` (issue 0053) gates `logs/1` together with `controlOwn`; it is on by default wherever
+  `controlOwn` is. Devices paired before it existed are given it once, when a server with it
+  first starts, if they have `controlOwn`: each stored device records the default-on bits it has
+  been through (`defaultsApplied` in `paired-devices.json`), so the grant never repeats and an
+  owner who turns `logs` off keeps it off. Later default-on bits (`exec`) use the same record.
 - Refusals: a terminal the device may not see is `404 no terminal <id>` (so its existence doesn't
   leak) and is left out of `GET /v1/terminals`; one it may see but not act on is `409 not
   permitted: <why>`. On `/v1/stream` the server sends one `error(<same message>)` frame, then
@@ -130,7 +135,7 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   read the store every time. List devices with `devices.all()`. Writing the store directly also
   works but leaves open streams alone.
 - Client: `BelfryClient.device()` (`GET /v1/device`) returns `DeviceInfo { deviceName, keyHash,
-  permissions: [String] }`; names are `controlOwn`, `observeOthers`, `observeLocal`, `mcp`
+  permissions: [String] }`; names are `controlOwn`, `observeOthers`, `observeLocal`, `mcp`, `logs`
   (`DevicePermissions(names:)` / `.names`); ignore names you don't know. Use it to hide actions
   the device can't take. Only the server's user changes permissions; there is no remote API.
 - The caller is the device whose key is the connection's leaf client certificate

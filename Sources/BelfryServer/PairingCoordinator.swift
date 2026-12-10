@@ -287,6 +287,7 @@ public actor PairingCoordinator {
         var device = PairedDevice(pin: entry.pin, name: entry.deviceName, pairedAt: pairedAt)
         if let existing = devices.device(for: entry.pin) {
             device.permissions = existing.permissions
+            device.defaultsApplied = existing.defaultsApplied
             device.lastConnectedAt = existing.lastConnectedAt
         }
         do {

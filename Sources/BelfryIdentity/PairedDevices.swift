@@ -16,13 +16,21 @@ public struct DevicePermissions: OptionSet, Codable, Sendable, Hashable {
     public static let observeLocal = DevicePermissions(rawValue: 1 << 2)
     /// Use the server's MCP endpoint.
     public static let mcp = DevicePermissions(rawValue: 1 << 3)
+    /// Read the server's logs (`logs/1`), with controlOwn. On by default wherever controlOwn is.
+    public static let logs = DevicePermissions(rawValue: 1 << 4)
 
-    public static let standard: DevicePermissions = [.controlOwn, .observeOthers]
+    public static let standard: DevicePermissions = [.controlOwn, .observeOthers, .logs]
+
+    /// Bits on by default wherever controlOwn is. A device paired before a bit existed is given
+    /// it once by `PairedDeviceStore.applyDefaultPermissions()`; add a bit here when adding one
+    /// like it (`exec`).
+    public static let defaultOn: DevicePermissions = [.logs]
 
     /// Wire names, in bit order. Names a version doesn't know are ignored, so a newer server's
     /// permissions don't make an older client fail.
     public static let named: [(name: String, permission: DevicePermissions)] = [
         ("controlOwn", .controlOwn), ("observeOthers", .observeOthers), ("observeLocal", .observeLocal), ("mcp", .mcp),
+        ("logs", .logs),
     ]
 
     public var names: [String] {
@@ -41,14 +49,55 @@ public struct PairedDevice: Codable, Sendable, Hashable, Identifiable {
     public var pairedAt: Date
     public var lastConnectedAt: Date?
     public var permissions: DevicePermissions
+    /// The `DevicePermissions.defaultOn` bits this device has already been through, granted or
+    /// not, so `applyDefaultPermissions()` never grants one twice or undoes the owner's removal.
+    /// Absent (empty) in files written before 0053; a device paired since starts with them all.
+    public var defaultsApplied: DevicePermissions
 
     public init(pin: KeyPin, name: String, pairedAt: Date, lastConnectedAt: Date? = nil,
-                permissions: DevicePermissions = .standard) {
+                permissions: DevicePermissions = .standard, defaultsApplied: DevicePermissions = .defaultOn) {
         self.pin = pin
         self.name = name
         self.pairedAt = pairedAt
         self.lastConnectedAt = lastConnectedAt
         self.permissions = permissions
+        self.defaultsApplied = defaultsApplied
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pin, name, pairedAt, lastConnectedAt, permissions, defaultsApplied
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        pin = try container.decode(KeyPin.self, forKey: .pin)
+        name = try container.decode(String.self, forKey: .name)
+        pairedAt = try container.decode(Date.self, forKey: .pairedAt)
+        lastConnectedAt = try container.decodeIfPresent(Date.self, forKey: .lastConnectedAt)
+        permissions = try container.decode(DevicePermissions.self, forKey: .permissions)
+        defaultsApplied = try container.decodeIfPresent(DevicePermissions.self, forKey: .defaultsApplied) ?? []
+    }
+}
+
+extension PairedDeviceStore {
+    /// Gives each device the `DevicePermissions.defaultOn` bits it hasn't been through yet: on
+    /// when it has controlOwn, and recorded in `defaultsApplied` either way, so a bit is offered
+    /// once and an owner who turns it off later keeps it off. Run when the server starts.
+    /// Returns the devices that were granted a bit. Throws the store's error; devices saved
+    /// before it keep their change.
+    @discardableResult
+    public func applyDefaultPermissions() throws -> [PairedDevice] {
+        var granted: [PairedDevice] = []
+        for var device in all().sorted(by: { $0.pairedAt < $1.pairedAt }) {
+            let pending = DevicePermissions.defaultOn.subtracting(device.defaultsApplied)
+            guard !pending.isEmpty else { continue }
+            let grants = device.permissions.contains(.controlOwn)
+            if grants { device.permissions.formUnion(pending) }
+            device.defaultsApplied.formUnion(pending)
+            try save(device)
+            if grants { granted.append(device) }
+        }
+        return granted
     }
 }
 

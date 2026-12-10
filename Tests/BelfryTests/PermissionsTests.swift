@@ -70,12 +70,13 @@ import Testing
         }
         let resolved = try Caller.resolve(me, in: devices)
         #expect(resolved.identity == ClientIdentity(deviceName: "me", keyHash: me.hex))
-        #expect(resolved.info == DeviceInfo(deviceName: "me", keyHash: me.hex, permissions: ["controlOwn", "observeOthers"]))
+        #expect(resolved.info == DeviceInfo(deviceName: "me", keyHash: me.hex, permissions: ["controlOwn", "observeOthers", "logs"]))
     }
 
     @Test func permissionNamesRoundTripAndIgnoreUnknownOnes() {
-        let all: DevicePermissions = [.controlOwn, .observeOthers, .observeLocal, .mcp]
-        #expect(all.names == ["controlOwn", "observeOthers", "observeLocal", "mcp"])
+        let all: DevicePermissions = [.controlOwn, .observeOthers, .observeLocal, .mcp, .logs]
+        #expect(all.names == ["controlOwn", "observeOthers", "observeLocal", "mcp", "logs"])
+        #expect(DevicePermissions.standard == [.controlOwn, .observeOthers, .logs])
         #expect(DevicePermissions(names: all.names) == all)
         #expect(DevicePermissions(names: ["observeLocal", "fly"]) == .observeLocal)
         #expect(DevicePermissions().names.isEmpty)
@@ -129,7 +130,7 @@ extension Caller.Action {
             #expect(try await bookClient.terminals().map(\.id) == [created.id])
             let device = try await bookClient.device()
             #expect(device.deviceName == "client" && device.keyHash == book.pin.hex)
-            #expect(device.permissions == ["controlOwn", "observeOthers"])
+            #expect(device.permissions == ["controlOwn", "observeOthers", "logs"])
             #expect(device.usage?.active == 1)
 
             // Another standard device sees and observes it, but may not control, end or forget it.
@@ -151,7 +152,7 @@ extension Caller.Action {
                 try await airClient.terminate(local.id)
             }
             try await expectRefused(airClient.stream(local.id, role: .observer), "no terminal \(local.id)")
-            try server.server.setPermissions([.controlOwn, .observeOthers, .observeLocal], for: air.pin)
+            try server.server.setPermissions(.standard.union(.observeLocal), for: air.pin)
             #expect(try await airClient.terminals().map(\.id).sorted() == [created.id, local.id].sorted())
             let localObserver = FrameReader(airClient.stream(local.id, role: .observer))
             #expect(try await localObserver.next() == .replayEnd)
@@ -210,7 +211,7 @@ extension Caller.Action {
             #expect(server.server.liveStreams.count == 2)
 
             // Adding a permission keeps streams; taking one away drops only that device's.
-            try server.server.setPermissions([.controlOwn, .observeOthers, .mcp], for: air.pin)
+            try server.server.setPermissions(.standard.union(.mcp), for: air.pin)
             #expect(server.server.liveStreams.count == 2)
             try server.server.setPermissions([.controlOwn], for: air.pin)
             await #expect(throws: (any Error).self) {
@@ -219,5 +220,114 @@ extension Caller.Action {
             #expect(server.server.liveStreams.count == 1)
             try await expectRefused(airClient.stream(created.id, role: .observer), "no terminal \(created.id)")
         }
+    }
+}
+
+/// 0053: the `logs` bit, on by default wherever controlOwn is, granted once to devices paired
+/// before it existed.
+@Suite struct DefaultPermissionsTests {
+    let control = KeyPin(hex: String(repeating: "a", count: 64))
+    let watcher = KeyPin(hex: String(repeating: "b", count: 64))
+
+    /// `paired-devices.json` as servers before 0053 wrote it: no `defaultsApplied`.
+    var oldJSON: String {
+        """
+        [
+          {"name": "book", "pairedAt": "2026-12-01T10:00:00Z", "permissions": 3, "pin": {"hex": "\(control.hex)"}},
+          {"lastConnectedAt": "2026-12-02T10:00:00Z", "name": "air", "pairedAt": "2026-12-01T11:00:00Z", "permissions": 2,
+           "pin": {"hex": "\(watcher.hex)"}}
+        ]
+        """
+    }
+
+    func oldStore() throws -> (URL, FilePairedDeviceStore) {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "belfry-defaults-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "paired-devices.json")
+        try Data(oldJSON.utf8).write(to: url)
+        return (url, try FilePairedDeviceStore(url: url))
+    }
+
+    @Test func oldJSONDecodesWithNoDefaultsAppliedAndKeepsUnknownBits() throws {
+        let (url, store) = try oldStore()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        #expect(store.device(for: control)?.permissions == [.controlOwn, .observeOthers])
+        #expect(store.device(for: control)?.defaultsApplied == [])
+        #expect(store.device(for: watcher)?.lastConnectedAt != nil)
+
+        let future = try JSONDecoder().decode(DevicePermissions.self, from: Data("\((1 << 9) | 1)".utf8))
+        #expect(future.rawValue == (1 << 9) | 1)
+        #expect(future.names == ["controlOwn"])
+        #expect(DevicePermissions(names: ["controlOwn", "exec"]) == .controlOwn)
+    }
+
+    @Test func aStoreFromBeforeLogsIsMigratedOnceToControlOwnDevicesOnly() throws {
+        let (url, store) = try oldStore()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let granted = try store.applyDefaultPermissions()
+        #expect(granted.map(\.pin) == [control])
+        #expect(store.device(for: control)?.permissions == [.controlOwn, .observeOthers, .logs])
+        #expect(store.device(for: watcher)?.permissions == [.observeOthers])
+
+        let reloaded = try FilePairedDeviceStore(url: url)
+        #expect(reloaded.device(for: control)?.permissions == [.controlOwn, .observeOthers, .logs])
+        #expect(reloaded.device(for: control)?.defaultsApplied == .defaultOn)
+        #expect(reloaded.device(for: watcher)?.defaultsApplied == .defaultOn)
+        #expect(reloaded.device(for: watcher)?.lastConnectedAt == store.device(for: watcher)?.lastConnectedAt)
+
+        let written = try Data(contentsOf: url)
+        #expect(try reloaded.applyDefaultPermissions().isEmpty)
+        #expect(try Data(contentsOf: url) == written)
+    }
+
+    @Test func anOwnerWhoTurnsLogsOffKeepsItOff() throws {
+        let (url, store) = try oldStore()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try store.applyDefaultPermissions()
+        let server = BelfryServer(configuration: .init(info: ServerInfo(name: "s", serverVersion: "test", keyHash: watcher.hex)),
+                                  provider: EchoProvider(), devices: store)
+        try server.setPermissions([.controlOwn, .observeOthers], for: control)
+        try server.setPermissions([.controlOwn, .observeOthers], for: watcher)
+
+        let restarted = try FilePairedDeviceStore(url: url)
+        #expect(try restarted.applyDefaultPermissions().isEmpty)
+        #expect(restarted.device(for: control)?.permissions == [.controlOwn, .observeOthers])
+        #expect(restarted.device(for: watcher)?.permissions == [.controlOwn, .observeOthers])
+    }
+
+    @Test func newDevicesHaveLogsAndNeedNoMigration() throws {
+        let device = PairedDevice(pin: control, name: "book", pairedAt: Date())
+        #expect(device.permissions == [.controlOwn, .observeOthers, .logs])
+        #expect(device.defaultsApplied == .defaultOn)
+        let store = InMemoryPairedDeviceStore([device, PairedDevice(pin: watcher, name: "air", pairedAt: Date(), permissions: .controlOwn)])
+        #expect(try store.applyDefaultPermissions().isEmpty)
+        #expect(store.device(for: watcher)?.permissions == .controlOwn)
+
+        let encoded = try JSONEncoder().encode(device)
+        #expect(try JSONDecoder().decode(PairedDevice.self, from: encoded) == device)
+        #expect(String(decoding: encoded, as: UTF8.self).contains("\"defaultsApplied\":16"))
+    }
+
+    @Test func logsIsCheckedLikeAnyOtherPermission() {
+        let device = PairedDevice(pin: control, name: "book", pairedAt: Date(), permissions: .controlOwn)
+        let service = LogsServiceStub()
+        #expect(!service.isOffered(to: Caller(device: device)))
+        var withLogs = device
+        withLogs.permissions.insert(.logs)
+        #expect(service.isOffered(to: Caller(device: withLogs)))
+        #expect(service.isPermitted(Caller(device: withLogs), topic: "stream"))
+        var observer = withLogs
+        observer.permissions = [.observeOthers, .logs]
+        #expect(!service.isOffered(to: Caller(device: observer)))
+    }
+}
+
+/// A service that needs `logs`, using `DataService`'s default checks.
+private struct LogsServiceStub: DataService {
+    let name = "logs"
+    let version = 1
+    var permissions: DevicePermissions { [.controlOwn, .logs] }
+    func subscribe(_ open: DataOpen, for caller: Caller) async throws(DataError) -> DataSubscriptionPlan {
+        throw DataError(code: .unknownRequest)
     }
 }

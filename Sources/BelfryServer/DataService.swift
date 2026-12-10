@@ -1,5 +1,6 @@
 // DataService.swift
 
+import BelfryIdentity
 import BelfryProtocol
 import Foundation
 
@@ -14,7 +15,11 @@ public protocol DataService: Sendable {
     /// The dialect this server speaks, for a service that has one (`logs/1+macos`).
     var dialect: String? { get }
 
-    /// Whether `caller` is told about the service in `hello`. Defaults to `controlOwn`.
+    /// The permissions a device needs for the service; defaults to `controlOwn`. `logs/1` needs
+    /// `[.controlOwn, .logs]`. Taking one away closes the device's data connections through
+    /// `LiveStreams` (`BelfryServer.setPermissions`), and every later open and request is checked.
+    var permissions: DevicePermissions { get }
+    /// Whether `caller` is told about the service in `hello`. Defaults to having `permissions`.
     func isOffered(to caller: Caller) -> Bool
     /// Whether `caller` may open `topic` and send requests on it; checked on every open and
     /// every request. Defaults to `isOffered(to:)`.
@@ -30,7 +35,8 @@ public protocol DataService: Sendable {
 
 extension DataService {
     public var dialect: String? { nil }
-    public func isOffered(to caller: Caller) -> Bool { caller.permissions.contains(.controlOwn) }
+    public var permissions: DevicePermissions { .controlOwn }
+    public func isOffered(to caller: Caller) -> Bool { caller.permissions.isSuperset(of: permissions) }
     public func isPermitted(_ caller: Caller, topic: String) -> Bool { isOffered(to: caller) }
     public func request(_ request: DataRequest, on open: DataOpen, for caller: Caller) async throws(DataError) -> JSONValue {
         throw DataError(code: .unknownRequest)

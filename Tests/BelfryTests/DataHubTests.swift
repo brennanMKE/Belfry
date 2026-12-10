@@ -95,6 +95,7 @@ final class FakeDataService: DataService, @unchecked Sendable {
     let name: String
     let version = 1
     let forObservers: Bool
+    let permissions: DevicePermissions
     private let lock = NSLock()
     private var counts: [String: Int] = [:]
     private var stopCount = 0
@@ -107,9 +108,10 @@ final class FakeDataService: DataService, @unchecked Sendable {
     let slowCancels: AsyncStream<JSONValue>
     private let slowCancelled: AsyncStream<JSONValue>.Continuation
 
-    init(name: String = "fake", forObservers: Bool = false) {
+    init(name: String = "fake", forObservers: Bool = false, permissions: DevicePermissions = .controlOwn) {
         self.name = name
         self.forObservers = forObservers
+        self.permissions = permissions
         (slowStarts, slowStarted) = AsyncStream.makeStream()
         (slowCancels, slowCancelled) = AsyncStream.makeStream()
     }
@@ -151,7 +153,7 @@ final class FakeDataService: DataService, @unchecked Sendable {
     var stops: Int { lock.withLock { stopCount } }
 
     func isOffered(to caller: Caller) -> Bool {
-        forObservers || caller.permissions.contains(.controlOwn)
+        forObservers || caller.permissions.isSuperset(of: permissions)
     }
 
     func subscribe(_ open: DataOpen, for caller: Caller) async throws(DataError) -> DataSubscriptionPlan {
@@ -845,6 +847,31 @@ enum DataTestError: Error {
             await #expect(throws: (any Error).self) { while true { _ = try await task.receive() } }
             #expect(task.closeCode == .policyViolation)
             #expect(await hub.producerCount == 0)
+        }
+    }
+
+    @Test func takingTheLogsBitAwayClosesTheConnectionAndHidesTheService() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        let hub = DataHub(services: [FakeDataService(), FakeDataService(name: "logs", permissions: [.controlOwn, .logs])])
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let task = connect(server, book)
+            #expect(try await receive(task) == .hello(DataHello(epoch: hub.epoch, capabilities: ["fake/1", "logs/1"], limits: .standard)))
+            let open = DataOpen(service: "logs", version: 1, topic: "state", params: .object(["source": .string("a"), "interval": .int(5)]))
+            try await task.send(.data(DataFrame.open(channel: 1, open).encoded()))
+            #expect(try await receive(task) == .opened(channel: 1, DataOpened(service: "logs", version: 1)))
+            _ = try await receive(task)
+
+            #expect(try server.server.setPermissions([.controlOwn, .observeOthers], for: book.pin) != nil)
+            await #expect(throws: (any Error).self) { while true { _ = try await task.receive() } }
+            #expect(task.closeCode == .policyViolation)
+            #expect(await hub.producerCount == 0)
+
+            let again = connect(server, book)
+            #expect(try await receive(again) == .hello(DataHello(epoch: hub.epoch, capabilities: ["fake/1"], limits: .standard)))
+            try await again.send(.data(DataFrame.open(channel: 1, open).encoded()))
+            guard case .refused(channel: 1, let error) = try await receive(again) else { Issue.record("not refused"); return }
+            #expect(error.code == .notPermitted)
+            again.cancel(with: .normalClosure, reason: nil)
         }
     }
 

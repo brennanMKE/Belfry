@@ -65,12 +65,16 @@ struct AdminCLI {
 
             let prefix = String(book.pin.hex.prefix(8))
             let devices = await cli.run(["devices"])
-            #expect(devices.stdout.contains("\(book.pin.hex.prefix(16))\tBatty on book\tcontrolOwn,observeOthers\t"))
-            let changed = await cli.run(["devices", "permissions", prefix, "+observeLocal", "-controlOwn"])
+            #expect(devices.stdout.contains("\(book.pin.hex.prefix(16))\tBatty on book\tcontrolOwn,observeOthers,logs\t"))
+            let changed = await cli.run(["devices", "permissions", prefix, "+observeLocal", "-controlOwn", "-logs"])
             #expect(changed.exitCode == .ok)
             #expect(changed.stdout == "observeOthers observeLocal\n")
             #expect(running.host.devices?.device(for: book.pin)?.permissions == [.observeOthers, .observeLocal])
             #expect(await cli.run(["devices", "permissions", prefix]).stdout == "observeOthers observeLocal\n")
+            let logs = await cli.run(["devices", "permissions", prefix, "+logs", "--json"])
+            #expect(try BelfryJSON.decoder().decode(LocalDevice.self, from: Data(logs.stdout.utf8)).permissions
+                == ["observeOthers", "observeLocal", "logs"])
+            #expect(running.host.devices?.device(for: book.pin)?.permissions == [.observeOthers, .observeLocal, .logs])
             let unknown = await cli.run(["devices", "permissions", prefix, "+root"])
             #expect(unknown.exitCode == .failed && unknown.stderr.contains("unknown permission root"))
             #expect(await cli.run(["devices", "permissions", "ffff"]).exitCode == .notFound)

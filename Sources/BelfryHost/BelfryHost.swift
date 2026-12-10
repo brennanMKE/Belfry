@@ -149,6 +149,18 @@ public final class BelfryHost: Sendable {
         #endif
     }
 
+    /// Grants paired devices the default-on permissions added since they paired (once each). A
+    /// store that can't be written is logged and tried again at the next start.
+    static func applyDefaultPermissions(_ devices: any PairedDeviceStore, logger: Logger) {
+        do {
+            for device in try devices.applyDefaultPermissions() {
+                logger.notice("\(LogText.permissionsChanged(device.name, pinHex: device.pin.hex, to: device.permissions.names), privacy: .public) (new default)")
+            }
+        } catch {
+            logger.error("Can't grant default permissions to paired devices: \(String(describing: error), privacy: .public)")
+        }
+    }
+
     public init(configuration: HostConfiguration) throws {
         self.configuration = configuration
         let commandRunner = ProcessCommandRunner()
@@ -190,6 +202,7 @@ public final class BelfryHost: Sendable {
                                              protection: options.keyProtection).loadOrCreate()
             let identity = try DeviceIdentity(privateKey: key.privateKey, name: configuration.serverName)
             let devices = try FilePairedDeviceStore(url: data.appendingPathComponent("paired-devices.json"))
+            Self.applyDefaultPermissions(devices, logger: logger)
             let account = try options.oidc.map {
                 AccountBinding(configuration: $0, store: try FileAccountStore(url: data.appendingPathComponent("account.json")))
             }
