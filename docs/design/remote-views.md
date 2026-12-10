@@ -551,7 +551,7 @@ keeps Batty from assuming macOS. **[Batty]** marks a piece that ships with a Bat
 
 | # | Piece | Needs | Batty |
 |---|---|---|---|
-| V0 | Linux compile check for `BelfryProtocol` with the static SDK, in the verification steps | — | — |
+| V0 | Linux compile check for `BelfryProtocol` with the static SDK (`--swift-sdk aarch64-swift-linux-musl`, swift.org 6.4.3 toolchain, about 6 s), in the verification steps. It fails today on three files: `AgentFields.swift` (`CryptoKit`), `Logging.swift` (`os`) and `ProcessAncestry.swift` (`Darwin`). V0 puts those behind `#if canImport` or moves them out of the target; this is part of L2, done early | — | — |
 | V1 | `ServerInfo.platform` and `feeds` (empty until V3) | — | **[Batty]** B3 |
 | V2 | Wire types in `BelfryProtocol`: the envelope, `FeedOpened`, the three `Feeds.*` payloads and their requests, `HomePath.expand` | V0 | **[Batty]** B5 adapters |
 | V3 | `FeedHub` and `/v1/connect`: hello, open, refuse, pause, resume, close, requests, newest-wins, epochs, `FeedLimits`, `LiveStreams`; fake provider and tests | V2 | — |
