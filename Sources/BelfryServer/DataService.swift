@@ -38,12 +38,16 @@ public protocol DataService: Sendable {
     /// At most this many distinct sources (producers, such as `log` processes) at once on the
     /// server; an open that would start another is refused `limit`. Nil for no limit.
     var maxSources: Int? { get }
+    /// The `ServerCapability` entries the service supports, listed after its own in
+    /// `ServerInfo.capabilities` (not in `hello`). Defaults to none.
+    var features: [String] { get }
 }
 
 extension DataService {
     public var dialect: String? { nil }
     public var maxSubscriptionsPerDevice: Int? { nil }
     public var maxSources: Int? { nil }
+    public var features: [String] { [] }
     public var permissions: DevicePermissions { .controlOwn }
     public func isOffered(to caller: Caller) -> Bool { caller.permissions.isSuperset(of: permissions) }
     public func isPermitted(_ caller: Caller, topic: String) -> Bool { isOffered(to: caller) }

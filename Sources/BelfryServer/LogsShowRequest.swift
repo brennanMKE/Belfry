@@ -5,9 +5,10 @@ import Foundation
 import Synchronization
 
 extension LogsDataService {
-    /// `show` on a `history` or `stream` channel: `log show` from `since`, keeping the newest
-    /// `limit` records. At most `LogsService.maxShowsPerHost` run at once; each is bounded by
-    /// `showTimeout` and `maxShowOutputBytes`, and cancelling the request kills its `log`.
+    /// `show` on a `history` or `stream` channel: `log show` from `since` to `until` (or now),
+    /// keeping the newest `limit` records before `until`. At most `LogsService.maxShowsPerHost`
+    /// run at once; each is bounded by `showTimeout` and `maxShowOutputBytes`, and cancelling the
+    /// request kills its `log`.
     public func request(_ request: DataRequest, on open: DataOpen, for caller: Caller) async throws(DataError) -> JSONValue {
         guard request.name == LogsService.Request.show else {
             throw DataError(code: .unknownRequest, message: "logs/1 requests: show")
@@ -16,7 +17,7 @@ extension LogsDataService {
         do {
             params = try (request.params ?? .null).decode(LogShowParams.self)
         } catch {
-            throw DataError(code: .badParams, message: "params are {query, since, limit?, level?}")
+            throw DataError(code: .badParams, message: "params are {query, since, until?, limit?, level?}")
         }
         if let error = params.validationError(dialect: LogDialect.macOS) { throw error }
         guard case .macOS(let query) = params.query else { throw DataError(code: .unsupportedDialect) }
@@ -31,9 +32,10 @@ extension LogsDataService {
         }
         defer { shows.withLock { $0 -= 1 } }
 
-        let command = showCommand(predicate: query.predicate, since: params.since, level: params.level ?? LogsService.defaultStreamLevel)
-        let history = LogHistory(since: params.since, limit: params.effectiveLimit, excluding: excluded(query.predicate),
-                                 maxOutputBytes: maxShowOutputBytes, maxResponseBytes: LogsService.maxShowResponseBytes)
+        let command = showCommand(predicate: query.predicate, since: params.since, until: params.until,
+                                  level: params.level ?? LogsService.defaultStreamLevel)
+        let history = LogHistory(since: params.since, until: params.until, limit: params.effectiveLimit,
+                                 excluding: excluded(query.predicate), maxOutputBytes: maxShowOutputBytes, maxResponseBytes: LogsService.maxShowResponseBytes)
         let runner = self.runner
         let run = Task { () -> Result<CommandResult, CommandError> in
             do throws(CommandError) {
@@ -54,18 +56,29 @@ extension LogsDataService {
     /// Requests running now.
     var showsInFlight: Int { shows.withLock { $0 } }
 
-    /// `log show` from `since`'s whole second (`log` takes no fraction; earlier records are left
-    /// out afterwards) at `level`: `--info` for info, `--info --debug` for debug.
-    func showCommand(predicate: String, since: LogTime, level: LogLevel) -> CommandSpec {
-        let micros = since.microsecondsSince1970
-        let seconds = micros >= 0 ? micros / 1_000_000 : -((-micros + 999_999) / 1_000_000)
-        var arguments = ["show", "--style", "ndjson", "--start", "@\(seconds)"]
+    /// `log show` from `since`'s whole second and, with `until`, to the whole second at or after
+    /// it (`log` takes no fraction; `LogHistory` leaves out records before `since` and at or after
+    /// `until`), at `level`: `--info` for info, `--info --debug` for debug. `--end @N` reads
+    /// records before second N, and whether one at exactly N is included doesn't matter here.
+    func showCommand(predicate: String, since: LogTime, until: LogTime? = nil, level: LogLevel) -> CommandSpec {
+        var arguments = ["show", "--style", "ndjson", "--start", "@\(Self.floorSeconds(since))"]
+        if let until { arguments += ["--end", "@\(Self.ceilingSeconds(until))"] }
         if level == .info || level == .debug { arguments.append("--info") }
         if level == .debug { arguments.append("--debug") }
         arguments += ["--predicate", predicate]
         return CommandSpec(executable: Self.executable, arguments: arguments, environment: Self.environment,
                            workingDirectory: "/", timeout: showTimeout,
                            stdoutLimit: Self.maxLineBytes, stderrLimit: Self.maxRefusalBytes)
+    }
+
+    static func floorSeconds(_ time: LogTime) -> Int64 {
+        let (seconds, micros) = time.microsecondsSince1970.quotientAndRemainder(dividingBy: 1_000_000)
+        return micros < 0 ? seconds - 1 : seconds
+    }
+
+    static func ceilingSeconds(_ time: LogTime) -> Int64 {
+        let (seconds, micros) = time.microsecondsSince1970.quotientAndRemainder(dividingBy: 1_000_000)
+        return micros > 0 ? seconds + 1 : seconds
     }
 
     private func answer(_ result: Result<CommandResult, CommandError>, _ history: LogHistory) throws(DataError) -> JSONValue {
@@ -104,10 +117,11 @@ extension LogsDataService {
     }
 }
 
-/// What one `log show` keeps: the newest `limit` records at or after `since`, within
-/// `maxResponseBytes` of JSON, the older ones counted. `take` runs on the runner's queue, one
-/// line at a time; decoding there slows `log` down rather than losing anything. Past
-/// `maxOutputBytes` read it stops keeping and calls the `whenCapped` handler once.
+/// What one `log show` keeps: the newest `limit` records at or after `since` and before `until`,
+/// within `maxResponseBytes` of JSON, the older ones counted (records outside the window aren't).
+/// `take` runs on the runner's queue, one line at a time; decoding there slows `log` down rather
+/// than losing anything. Past `maxOutputBytes` read it stops keeping and calls the `whenCapped`
+/// handler once.
 final class LogHistory: Sendable {
     private struct State {
         var records: [Data] = []
@@ -121,13 +135,16 @@ final class LogHistory: Sendable {
 
     private let state = Mutex(State())
     private let since: LogTime
+    private let until: LogTime?
     private let limit: Int
     private let ownSubsystem: String?
     private let maxOutputBytes: Int
     private let maxResponseBytes: Int
 
-    init(since: LogTime, limit: Int, excluding ownSubsystem: String?, maxOutputBytes: Int, maxResponseBytes: Int) {
+    init(since: LogTime, until: LogTime? = nil, limit: Int, excluding ownSubsystem: String?, maxOutputBytes: Int,
+         maxResponseBytes: Int) {
         self.since = since
+        self.until = until
         self.limit = max(1, limit)
         self.ownSubsystem = ownSubsystem
         self.maxOutputBytes = maxOutputBytes
@@ -151,6 +168,7 @@ final class LogHistory: Sendable {
         }
         onCap?()
         guard keep, let record = MacOSLogEntry.decode(line: line.bytes)?.record(), record.time >= since,
+              until.map({ record.time < $0 }) ?? true,
               !LogStream.isOwn(record.subsystem, ownSubsystem), let json = try? BelfryJSON.encoder().encode(record) else { return }
         state.withLock { state in
             state.records.append(json)

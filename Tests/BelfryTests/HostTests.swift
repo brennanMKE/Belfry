@@ -176,7 +176,7 @@ struct RunningHost {
 @Suite(.timeLimit(.minutes(1))) struct HostTests {
     /// What belfry-host serves; `logs/1` only when this user may read the log.
     static let hostCapabilities = ["host/1", "processes/1", "files/1", "git/1"]
-        + (BelfryHost.userReadsSystemLog() ? ["logs/1+macos"] : [])
+        + (BelfryHost.userReadsSystemLog() ? ["logs/1+macos", ServerCapability.logsShowUntil] : [])
 
     @Test func theDeviceKeyAndPairingsLiveInTheDataFolder() throws {
         let folder = try RunningHost.makeFolder()

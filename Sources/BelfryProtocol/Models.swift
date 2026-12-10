@@ -43,6 +43,8 @@ public enum ServerCapability {
     /// close 4002 when another client controls the terminal; the caller's own control (the same
     /// device, or the same local client) is taken, not refused.
     public static let streamIfUncontrolled = "stream.ifUncontrolled"
+    /// `logs/1` `show` honours `LogShowParams.until`. Listed only alongside a `logs/1` entry.
+    public static let logsShowUntil = "logs.showUntil"
 }
 
 extension ServerInfo {

@@ -22,6 +22,7 @@ public final class LogsDataService: DataService {
     public var permissions: DevicePermissions { [.controlOwn, .logs] }
     public var maxSubscriptionsPerDevice: Int? { LogsService.maxSubscriptionsPerDevice }
     public var maxSources: Int? { LogsService.maxProcessesPerHost }
+    public var features: [String] { [ServerCapability.logsShowUntil] }
 
     public static let executable = "/usr/bin/log"
     static let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"]

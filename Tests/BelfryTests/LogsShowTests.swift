@@ -16,9 +16,9 @@ enum ShowLines {
     static let finished = #"{"count":3,"finished":1}"#
     static let activity = #"{"eventType":"activityCreateEvent","timestamp":"2026-12-10 07:43:54.999999-0800","processID":42}"#
 
-    static func params(_ predicate: String = LogLines.predicate, since: LogTime = since(), limit: Int? = nil,
-                       level: LogLevel? = nil) -> LogShowParams {
-        LogShowParams(query: .predicate(predicate), since: since, limit: limit, level: level)
+    static func params(_ predicate: String = LogLines.predicate, since: LogTime = since(), until: LogTime? = nil,
+                       limit: Int? = nil, level: LogLevel? = nil) -> LogShowParams {
+        LogShowParams(query: .predicate(predicate), since: since, until: until, limit: limit, level: level)
     }
 }
 
@@ -113,6 +113,84 @@ extension DataPipe {
             #expect(fixture.runner.commands[index].arguments
                     == ["show", "--style", "ndjson", "--start", start] + flags + ["--predicate", LogLines.predicate])
         }
+        await pipe.disconnect()
+    }
+
+    @Test func untilEndsAtTheSecondAtOrAfterItAndOnlyRecordsBeforeItAreAnswered() async throws {
+        let fixture = LogsFixture { _ in }
+        var starts = fixture.runner.started.makeAsyncIterator()
+        let (pipe, _) = try await fixture.connected()
+        try pipe.openHistory(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, LogsFixture.opened))
+
+        try pipe.show(1, id: 1, ShowLines.params(since: ShowLines.since(micros: 100), until: ShowLines.since(micros: 250), limit: 5,
+                                                 level: .info))
+        let process = try #require(await starts.next())
+        #expect(process.command == CommandSpec(
+            executable: "/usr/bin/log",
+            arguments: ["show", "--style", "ndjson", "--start", "@1796917434", "--end", "@1796917435", "--info",
+                        "--predicate", LogLines.predicate],
+            environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"], workingDirectory: "/", timeout: .seconds(10),
+            stdoutLimit: LogsDataService.maxLineBytes, stderrLimit: LogsDataService.maxRefusalBytes))
+
+        // `log` reads the whole second; records at or after `until` are left out uncounted, and the
+        // newest 5 before it are answered, the 145 older ones in the window counted.
+        process.emit(LogLines.lines(1...300))
+        process.end(.exited(0))
+        let batch = try #require(try await pipe.shown(1, id: 1))
+        #expect(batch.records.map(\.message) == LogLines.messages(245...249))
+        #expect(batch.dropped == 145)
+
+        // A full window's newest 2,000 (the default limit) before `until`.
+        let busy = LogsFixture { process in
+            process.emit((1...2_600).map { LogLines.line($0) })
+            process.end(.exited(0))
+        }
+        let (other, _) = try await busy.connected()
+        try other.openHistory(1)
+        #expect(try await other.control(1) == .opened(channel: 1, LogsFixture.opened))
+        try other.show(1, id: 1, ShowLines.params(until: ShowLines.since(micros: 2_501)))
+        let newest = try #require(try await other.shown(1, id: 1))
+        #expect(newest.records.map(\.message) == LogLines.messages(501...2_500))
+        #expect(newest.dropped == 500)
+        #expect(fixture.service.showsInFlight == 0 && busy.service.showsInFlight == 0)
+        await pipe.disconnect()
+        await other.disconnect()
+    }
+
+    @Test func endIsTheCeilingSecondOfUntil() async throws {
+        let fixture = LogsFixture { $0.end(.exited(0)) }
+        let (pipe, _) = try await fixture.connected()
+        try pipe.openHistory(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, LogsFixture.opened))
+        let second = ShowLines.second * 1_000_000
+        let cases: [(LogTime, LogTime, [String])] = [
+            (ShowLines.since(), ShowLines.since(micros: 1), ["--start", "@1796917434", "--end", "@1796917435"]),
+            (ShowLines.since(), LogTime(microsecondsSince1970: second + 1_000_000), ["--start", "@1796917434", "--end", "@1796917435"]),
+            (ShowLines.since(micros: 999_998), ShowLines.since(micros: 999_999), ["--start", "@1796917434", "--end", "@1796917435"]),
+            (LogTime(microsecondsSince1970: -2_000_000), LogTime(microsecondsSince1970: -1), ["--start", "@-2", "--end", "@0"]),
+            (LogTime(microsecondsSince1970: -3_000_000), LogTime(microsecondsSince1970: -1_500_000), ["--start", "@-3", "--end", "@-1"]),
+        ]
+        for (index, (since, until, window)) in cases.enumerated() {
+            let id = UInt32(index + 1)
+            try pipe.show(1, id: id, ShowLines.params(since: since, until: until))
+            #expect(try await pipe.shown(1, id: id) == LogBatch(records: []))
+            #expect(fixture.runner.commands[index].arguments == ["show", "--style", "ndjson"] + window + ["--predicate", LogLines.predicate])
+        }
+        await pipe.disconnect()
+    }
+
+    @Test func untilAtOrBeforeSinceIsRefusedBeforeAnythingRuns() async throws {
+        let fixture = LogsFixture()
+        let (pipe, _) = try await fixture.connected()
+        try pipe.openHistory(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, LogsFixture.opened))
+        for (index, until) in [ShowLines.since(micros: 100), ShowLines.since(micros: 99), ShowLines.since()].enumerated() {
+            let id = UInt32(index + 1)
+            try pipe.show(1, id: id, ShowLines.params(since: ShowLines.since(micros: 100), until: until))
+            #expect(try await pipe.response(1, id: id) == .error(DataError(code: .badParams, message: "until must be later than since")))
+        }
+        #expect(fixture.runner.commands.isEmpty)
         await pipe.disconnect()
     }
 
@@ -325,6 +403,30 @@ extension DataPipe {
         }
         #expect(fixture.runner.commands.map { $0.arguments.first } == ["show", "show"])
     }
+
+    @Test func theInfoListsShowUntilOnlyWithTheLogsServiceAndHelloDoesNot() async throws {
+        let fixture = LogsFixture { process in
+            process.emit(LogLines.lines(1...10))
+            process.end(.exited(0))
+        }
+        #expect(fixture.hub.capabilities == ["logs/1+macos", ServerCapability.logsShowUntil])
+        #expect(!DataHub(services: [HostDataService(reader: FakeHostReader([]))]).capabilities.contains(ServerCapability.logsShowUntil))
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: fixture.hub) { server in
+            let info = try await server.client(book).info()
+            #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, "logs/1+macos", ServerCapability.logsShowUntil])
+            #expect(info.offers(ServerCapability.logsShowUntil))
+            let connection = try await server.client(book).dataConnection()
+            #expect(connection.hello.capabilities == ["logs/1+macos"])
+            let history = try await connection.subscribe(DataOpen(service: "logs", version: 1, topic: LogsService.Topic.history))
+            let batch = try await history.request(LogsService.Request.show,
+                                                  params: ShowLines.params(until: ShowLines.since(micros: 4), limit: 2), as: LogBatch.self)
+            #expect(batch.records.map(\.message) == ["m2", "m3"] && batch.dropped == 1)
+            await history.close()
+            connection.close()
+        }
+        #expect(fixture.runner.commands.map(\.arguments).first?.contains("--end") == true)
+    }
 }
 
 /// The real `/usr/bin/log show` through belfry-host's runner, over the last 2 seconds. Only the
@@ -356,6 +458,17 @@ struct RealLogShowTests {
         }
         #expect(error.code == .badParams)
         #expect(error.message?.contains("Bad predicate") == true)
+
+        // A window that ends a second ago: `log` accepts `--end`, and nothing at or after `until`
+        // is answered.
+        let now = Date()
+        let window = (since: LogTime(now.addingTimeInterval(-3)), until: LogTime(now.addingTimeInterval(-1)))
+        try pipe.show(1, id: 3, LogShowParams(query: .predicate("processIdentifier == \(getpid())"), since: window.since,
+                                              until: window.until, limit: 5))
+        let bounded = try #require(try await pipe.shown(1, id: 3))
+        #expect(bounded.records.count <= 5)
+        #expect(bounded.records.allSatisfy { $0.time >= window.since && $0.time < window.until })
+        #expect(bounded.records.map(\.time) == bounded.records.map(\.time).sorted())
         #expect(runner.runningCount == 0)
         await pipe.disconnect()
     }

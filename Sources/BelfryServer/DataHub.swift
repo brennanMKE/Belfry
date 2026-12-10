@@ -60,8 +60,8 @@ public actor DataHub {
         self.epoch = epoch
     }
 
-    /// Every service as `ServerInfo.capabilities` lists it.
-    public nonisolated var capabilities: [String] { services.map(\.capability.description) }
+    /// Every service as `ServerInfo.capabilities` lists it, each followed by its `features`.
+    public nonisolated var capabilities: [String] { services.flatMap { [$0.capability.description] + $0.features } }
 
     /// What `hello` tells `caller`: the services it is offered.
     public nonisolated func capabilities(for caller: Caller) -> [String] {

@@ -670,6 +670,45 @@ process, a pid or a name. A `pid` target may carry the start time of the process
   follows whatever has the pid, so also treat a `running` snapshot whose `process.startedAt`
   fails `startTimesMatch` with the stored value as gone.
 
+## Logs: paging back with `until` (issue 0085)
+
+`logs/1` `show` (`LogsService`, `LogShowParams`) answers the newest at most `limit` (default and
+most 2,000) records of a window, oldest first, with the older matching ones counted in `dropped`.
+The window starts at `since`; `until` (optional) ends it, exclusive:
+
+```json
+{"query": {"macos": {"predicate": "process == \"app\""}}, "since": "2026-12-10T07:30:00.000000Z",
+ "until": "2026-12-10T07:45:00.000000Z", "limit": 2000, "level": "info"}
+```
+
+- `until` is a `LogTime`, ISO 8601 on the wire like `since` (any zone; microsecond precision, the
+  server sends `2026-12-10T07:45:00.000000Z`). Omitted when nil; params without it decode as
+  before and read up to now.
+- `until` must be later than `since`: `until <= since` is refused `badParams`
+  (`"until must be later than since"`) before anything runs.
+- The window is exactly `[since, until)`: records at or after `until` are never answered and are
+  not counted in `dropped` (they are outside the window, like records before `since`). `log`
+  takes whole seconds, so the server runs `log show --start @<since, rounded down> --end @<until,
+  rounded up>` and cuts both edges to the microsecond itself. (`log show --end @N` reads records
+  before second N; whether one at exactly N is included doesn't matter, since the server drops it.)
+- The caps are unchanged: 2,000 records, 1 MiB of record JSON, 32 MiB of `log` output (else
+  `limit` / `showTooLarge`), 10 s (else `timedOut`), 2 at once per server (`showBusy`).
+- **Support check:** a server that honours `until` lists `ServerCapability.logsShowUntil`
+  (`"logs.showUntil"`) in `ServerInfo.capabilities` (`GET /v1/info`), right after `logs/1+macos`,
+  and only when it serves `logs/1` (`info.offers(ServerCapability.logsShowUntil)`). It has no `/`,
+  so `dataCapabilities` skips it, and it is not in the data connection's `hello`, which lists data
+  services only and is unchanged; the device's permission to use `logs/1` is still read from
+  `hello`. An older server ignores `until` and answers the newest records up to now.
+- **Client flow (Batty #0906, "Load Earlier Records"):** check `logs.showUntil` first; without it,
+  don't offer the action (an older server would answer the newest records again). With it, page
+  back in windows: the first `show` is `[now - 15 min, now)` (or omit `until`); each "Load Earlier"
+  asks `[previous since - 15 min, previous since)`, so windows tile with no gap or overlap. If a
+  window answers `dropped > 0`, the records left out are older ones inside it: page back with
+  `until` = the oldest record's `time` (keeping the same `since`, or a narrower window) to reach
+  them. Records that share that exact microsecond are not repeated by `[since, oldest)`; a client
+  that must not lose one can re-ask `[since, oldest + 1 µs)` and dedupe. On `showTooLarge` or
+  `timedOut`, halve the window.
+
 ## Limits
 
 Built and tested (issue 0020; agreed with Batty, its `docs/design/belfry-terminals-ux.md` Revision 3).
@@ -743,7 +782,7 @@ are pinned as `DataErrorReason` constants (BelfryProtocol):
 | `perDevice` | an open | the device already has as many subscriptions to the service as it may (logs/1: 2) |
 | `perHost` | an open | the server already runs as many distinct sources of the service as it may (logs/1: 4 distinct queries); subscribing to one already running is still allowed |
 | `showBusy` | a request | the server already runs 2 logs/1 `show` (history) requests |
-| `showTooLarge` | a request | the `log show` output since `since` is over 32 MiB; ask with a later `since` or a narrower query |
+| `showTooLarge` | a request | the `log show` output since `since` (to `until`) is over 32 MiB; ask with a later `since`, an earlier `until` or a narrower query |
 | `operationBudget` | an open or a request | the device spent its open/request budget (`DataLimits.operationsBurst`, refilled at `operationsPerMinute`); the message says when to try again |
 | `perConnectionSubscriptions` | an open | the connection has `DataLimits.subscriptionsPerConnection` subscriptions |
 | `perConnectionRequests` | a request | the connection has 8 requests in flight |
@@ -1121,6 +1160,17 @@ revision of https://github.com/brennanMKE/Belfry.
   Status Pane and subscribe with both after a relaunch; `exited` from the first snapshot means the
   pid now belongs to another process (or none). The `ProcessParams` init's new `startedAt:`
   parameter is defaulted, so existing calls compile.
+- 2026-12-10 (#0085): `LogShowParams.until: LogTime?` and `ServerCapability.logsShowUntil`
+  (`"logs.showUntil"`) (BelfryProtocol); `DataService.features` (default none; BelfryServer),
+  which `DataHub.capabilities` lists after the service's own entry. See "Logs: paging back with
+  `until`". Wire: an optional `until` (ISO 8601) in `show` params, omitted when nil, so older
+  clients are unaffected; `until <= since` is refused `badParams`. `GET /v1/info` lists
+  `logs.showUntil` after `logs/1+macos` when the server serves `logs/1`; `hello` is unchanged.
+  The `logs/1+macos` entry and every cap are unchanged. An older server ignores `until`.
+  **Batty changes:** offer "Load Earlier Records" only when `info.offers(ServerCapability.logsShowUntil)`;
+  page back with `[since, until)` windows (15 minutes, each ending at the previous `since`). A
+  client comparing `ServerInfo.capabilities` as a whole list will now see the extra entry. The
+  `LogShowParams` init's new `until:` parameter is defaulted, so existing calls compile.
 
 ## Later: multiplexed connection
 

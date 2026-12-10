@@ -259,6 +259,44 @@ private enum NDJSON {
                 == .unsupportedDialect)
     }
 
+    @Test func showParamsCarryAnOptionalUntilLaterThanSince() throws {
+        let since = LogTime(microsecondsSince1970: 1_796_888_634_533_807)
+        let until = LogTime(microsecondsSince1970: 1_796_889_534_000_000)
+        let params = LogShowParams(query: query, since: since, until: until, limit: 50)
+        #expect(try JSONValue(encoding: params).decode(LogShowParams.self) == params)
+        let json = String(decoding: try BelfryJSON.encoder().encode(params), as: UTF8.self)
+        #expect(json.contains(#""until":"2026-12-10T07:58:54.000000Z""#))
+        #expect(params.validationError(dialect: LogDialect.macOS) == nil)
+
+        // Absent when nil, and params without it (from older clients) decode with none.
+        let open = LogShowParams(query: query, since: since)
+        #expect(open.until == nil)
+        #expect(!String(decoding: try BelfryJSON.encoder().encode(open), as: UTF8.self).contains("until"))
+        let older = #"{"query":{"macos":{"predicate":"process == \"a\""}},"since":"2026-12-10T07:43:54.533807Z","limit":5}"#
+        #expect(try BelfryJSON.decoder().decode(LogShowParams.self, from: Data(older.utf8))
+                == LogShowParams(query: .predicate(#"process == "a""#), since: since, limit: 5))
+        let offset = #"{"query":{"macos":{"predicate":"p"}},"since":"2026-12-10T07:43:54.533807Z","until":"2026-12-09 23:58:54-0800"}"#
+        #expect(try BelfryJSON.decoder().decode(LogShowParams.self, from: Data(offset.utf8)).until == until)
+
+        for later in [since, LogTime(microsecondsSince1970: since.microsecondsSince1970 - 1)] {
+            #expect(LogShowParams(query: query, since: since, until: later).validationError(dialect: LogDialect.macOS)
+                    == DataError(code: .badParams, message: "until must be later than since"))
+        }
+        let next = LogTime(microsecondsSince1970: since.microsecondsSince1970 + 1)
+        #expect(LogShowParams(query: query, since: since, until: next).validationError(dialect: LogDialect.macOS) == nil)
+    }
+
+    @Test func showUntilIsAFeatureNotADataCapability() {
+        #expect(ServerCapability.logsShowUntil == "logs.showUntil")
+        #expect(DataCapability(ServerCapability.logsShowUntil) == nil)
+        #expect(LogsService.capability(dialect: LogDialect.macOS).description == "logs/1+macos")
+        var info = ServerInfo(name: "n", serverVersion: "1", keyHash: "k", capabilities: ["logs/1+macos", ServerCapability.logsShowUntil])
+        #expect(info.offers(ServerCapability.logsShowUntil))
+        #expect(info.dataCapabilities == [DataCapability(name: "logs", major: 1, dialect: "macos")])
+        info.capabilities = ["logs/1+macos"]
+        #expect(!info.offers(ServerCapability.logsShowUntil))
+    }
+
     @Test func constantsMatchThePlan() {
         #expect(LogsService.capability(dialect: LogDialect.macOS).description == "logs/1+macos")
         #expect(LogsService.capability(dialect: LogDialect.journald).description == "logs/1+journald")

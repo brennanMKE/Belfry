@@ -19,13 +19,15 @@ import Foundation
 /// - `history`: open with no params; the channel sends nothing and only carries requests. It
 ///   doesn't count toward `maxSubscriptionsPerDevice` or `maxProcessesPerHost`.
 /// - `show` with `LogShowParams`, on a `history` or a `stream` channel: answers a `LogBatch` of the
-///   newest at most `limit` records at or after `since`, oldest first, within
-///   `maxShowResponseBytes` of records; `dropped` counts the older matching records left out (and
-///   any line too long to read). The server runs at most `maxShowsPerHost` at once (past it,
+///   newest at most `limit` records at or after `since` and before `until` (now when absent),
+///   oldest first, within `maxShowResponseBytes` of records; `dropped` counts the older matching
+///   records left out (and any line too long to read). The server runs at most `maxShowsPerHost` at once (past it,
 ///   `limit`); one that reads more than `maxShowOutputBytes` from `log` is refused `limit`, and
 ///   one that takes longer than `showTimeoutSeconds` is refused `timedOut`. Either way no records
 ///   are answered, since the newest can't be known: ask again with a later `since` or a narrower
-///   query. Closing the channel cancels it and kills its `log`.
+///   query. Closing the channel cancels it and kills its `log`. A server that honours `until`
+///   lists `ServerCapability.logsShowUntil` in `ServerInfo.capabilities`; an older one ignores it
+///   and reads up to now.
 ///
 /// The query is never parsed or evaluated by the server: a macOS predicate is one argv element to
 /// `/usr/bin/log`, which validates it in its own process; its refusal is relayed as `badParams`
@@ -571,15 +573,20 @@ public struct LogShowParams: Codable, Sendable, Equatable {
     public var query: LogQuery
     /// The earliest record to include.
     public var since: LogTime
+    /// Records at or after this are left out, so `[since, until)` pages back through a busy log;
+    /// now when absent. Later than `since`. Honoured only by a server listing
+    /// `ServerCapability.logsShowUntil`.
+    public var until: LogTime?
     /// At most this many records, the newest; 1 to `LogsService.maxShowLimit`, which is the
     /// default.
     public var limit: Int?
     /// As `LogStreamParams.level`.
     public var level: LogLevel?
 
-    public init(query: LogQuery, since: LogTime, limit: Int? = nil, level: LogLevel? = nil) {
+    public init(query: LogQuery, since: LogTime, until: LogTime? = nil, limit: Int? = nil, level: LogLevel? = nil) {
         self.query = query
         self.since = since
+        self.until = until
         self.limit = limit
         self.level = level
     }
@@ -590,6 +597,9 @@ public struct LogShowParams: Codable, Sendable, Equatable {
     /// Why the server must refuse these params, or nil.
     public func validationError(dialect: String) -> DataError? {
         if let error = query.validationError(dialect: dialect) { return error }
+        if let until, until <= since {
+            return DataError(code: .badParams, message: "until must be later than since")
+        }
         if let limit, !LogsService.showLimitRange.contains(limit) {
             return DataError(code: .badParams, message: "limit must be 1 to \(LogsService.maxShowLimit)")
         }
