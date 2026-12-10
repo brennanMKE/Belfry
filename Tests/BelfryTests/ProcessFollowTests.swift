@@ -314,7 +314,10 @@ import Testing
             Issue.record("can't list this process's files")
             return
         }
-        #expect(open.files.map(\.fd) == open.files.map(\.fd).sorted() && open.totalCount >= open.files.count)
+        // Other suites open and close descriptors in this process concurrently, so counts are only
+        // compared within one read, never across two.
+        #expect(open.files.map(\.fd) == open.files.map(\.fd).sorted())
+        #expect(open.files.count == min(open.totalCount, ProcessesService.maxOpenFiles))
         // The kernel's path: /private/var/folders/..., which Foundation spells /var/folders/...
         let file = try #require(open.files.first { $0.fd == handle.fileDescriptor })
         #expect(file.kind == .file && file.path?.hasSuffix(path.path) == true)
@@ -324,7 +327,9 @@ import Testing
             Issue.record("can't list this process's files")
             return
         }
-        #expect(two.files.count == 2 && two.totalCount == open.totalCount)
+        #expect(two.files.count == 2 && two.files[0].fd < two.files[1].fd)
+        // The file and both pipe ends stay open across this read.
+        #expect(two.totalCount >= 3)
 
         let identities = try reader.identities()
         #expect(identities.first { $0.pid == getpid() }?.parentPid == getppid())
