@@ -26,9 +26,9 @@
   <button id="signin-button" class="primary">Sign in with a passkey</button>
   <details id="setup">
     <summary>Add a passkey</summary>
-    <p class="muted">For the first passkey only. <code>belfry-host</code> printed a setup code on the server Mac when it started; it works once, and five wrong tries turn it off until belfry-host restarts.</p>
+    <p class="muted">For the first passkey only. On the server Mac, open <strong id="setup-app">Belfry app › Status</strong> for the setup code, or run <code id="setup-command">belfry web setup-code</code> in a terminal there. It works once; after five wrong tries make a new one there (New setup code, or <code>--new</code>).</p>
     <form id="setup-form">
-      <label for="setup-code">Setup code from belfry-host</label>
+      <label for="setup-code">Setup code</label>
       <input id="setup-code" inputmode="numeric" autocomplete="one-time-code" placeholder="1234-5678" required>
       <label for="passkey-name">A name for this passkey (optional)</label>
       <input id="passkey-name" placeholder="MacBook Air" maxlength="64">

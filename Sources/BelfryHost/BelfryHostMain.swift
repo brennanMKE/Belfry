@@ -303,7 +303,7 @@ public enum BelfryHostMain {
             "  open       \(configuration.relyingParty.origin)",
             "  owner      \(configuration.owner ?? "anyone on this Mac (--local-only)")",
             "  passkeys   \(passkeys)",
-            "  setup code \(setupCode ?? "none") (enter it in the browser to add a passkey)",
+            "  setup code \(setupCode ?? "none") (enter it in the browser to add a passkey; also in \(configuration.variant.displayName) app › Status and `\(configuration.variant.cliExecutableName) web setup-code`)",
             "  local tier \(ready.socketPath) (BELFRY_SOCKET in its shells, for the \(configuration.variant.cliExecutableName) CLI)",
         ]
         if let port = ready.apiPort, let identity = host.identity {

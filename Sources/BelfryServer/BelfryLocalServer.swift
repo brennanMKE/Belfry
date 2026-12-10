@@ -30,11 +30,16 @@ public struct BelfryLocalServer: Sendable {
         public var status: (@Sendable () async -> BelfryStatusReport)?
         /// Answers the admin route `BelfryLocalAdmin.handoff` (issue 0025); nil answers 409.
         public var handoff: (@Sendable (LocalHandoffRequest) async throws -> LocalHandoffResponse)?
+        /// Answers the admin routes `BelfryLocalAdmin.webSetupCode` (false) and `webSetupCodeNew`
+        /// (true, a new code) (issue 0035); nil answers 409.
+        public var webSetupCode: (@Sendable (_ renew: Bool) async -> LocalWebSetupCode)?
 
         public init(socketPath: String, info: ServerInfo,
                     streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
                     limits: TerminalLimits = TerminalLimits(), status: (@Sendable () async -> BelfryStatusReport)? = nil,
-                    handoff: (@Sendable (LocalHandoffRequest) async throws -> LocalHandoffResponse)? = nil) {
+                    handoff: (@Sendable (LocalHandoffRequest) async throws -> LocalHandoffResponse)? = nil,
+                    webSetupCode: (@Sendable (_ renew: Bool) async -> LocalWebSetupCode)? = nil) {
+            self.webSetupCode = webSetupCode
             self.socketPath = socketPath
             self.info = info
             self.streamKeepalive = streamKeepalive
@@ -140,6 +145,7 @@ public struct BelfryLocalServer: Sendable {
         let info = configuration.info
         let status = configuration.status
         let handoff = configuration.handoff
+        let webSetupCode = configuration.webSetupCode
         let api = self.api
         let provider = tier.provider
         @Sendable func checkAdmin(_ request: HTTPRequest, _ context: RouteContext) async throws {
@@ -152,6 +158,20 @@ public struct BelfryLocalServer: Sendable {
             return try LocalAdmin.pairing(api)
         }
         return try Router {
+            GET(BelfryLocalAdmin.webSetupCode) { request, context in
+                try await Self.respond {
+                    try await checkAdmin(request, context)
+                    guard let webSetupCode else { throw PTYProviderError.conflict("this server has no web UI") }
+                    return try BelfryServer.json(await webSetupCode(false))
+                }
+            }
+            POST(BelfryLocalAdmin.webSetupCodeNew) { request, context in
+                try await Self.respond {
+                    try await checkAdmin(request, context)
+                    guard let webSetupCode else { throw PTYProviderError.conflict("this server has no web UI") }
+                    return try BelfryServer.json(await webSetupCode(true))
+                }
+            }
             POST(BelfryLocalAdmin.handoff) { request, context in
                 try await Self.respond {
                     try await checkAdmin(request, context)

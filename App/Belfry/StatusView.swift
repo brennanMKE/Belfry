@@ -61,6 +61,24 @@ struct StatusView: View {
                 Button("Open Web UI") { model.openWebUI() }
                     .disabled(model.status.webURL == nil)
             }
+            if let row = model.webSetupRow {
+                HStack {
+                    Text(row).textSelection(.enabled)
+                    Spacer()
+                    if model.webSetup?.code != nil {
+                        Button("Copy") { model.copySetupCode() }
+                    }
+                    if model.offersNewSetupCode {
+                        Button("New setup code") { Task { await model.newSetupCode() } }
+                    }
+                }
+            }
+            if let note = model.localOnlyWebNote {
+                Text(note)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(20)
         .frame(width: 520, alignment: .topLeading)

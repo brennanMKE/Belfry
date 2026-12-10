@@ -67,7 +67,9 @@ async function refreshSession() {
   $('who').textContent = session.signedIn ? (session.owner || '') : '';
   $('signout').hidden = !session.signedIn;
   $('setup').open = session.passkeyCount === 0;
-  $('setup').hidden = !session.setupAvailable;
+  $('setup').hidden = !session.setupAvailable && session.passkeyCount > 0;
+  if (session.setupCodeApp) $('setup-app').textContent = session.setupCodeApp;
+  if (session.setupCodeCommand) $('setup-command').textContent = session.setupCodeCommand;
   $('signin-button').hidden = session.passkeyCount === 0;
 }
 

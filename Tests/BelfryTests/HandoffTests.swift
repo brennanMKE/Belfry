@@ -291,6 +291,9 @@ struct HostHandoffTests {
         #expect(exit.map(isExit) == true)
         await endedStream.close()
         let before = try await client.terminals(labels: [:])
+        let admin = host.client(BelfryLocalAdmin.client)
+        let setup = try await admin.webSetupCode(renew: false)
+        #expect(setup.state == .available && setup.code != nil)
 
         let handoff = await host.cli(["handoff", "--json"])
         #expect(handoff.exitCode == .ok, "\(handoff.stderr)")
@@ -306,6 +309,8 @@ struct HostHandoffTests {
 
         let status = try await client.serverStatus()
         #expect(status.pid == pid && status.handoffs == 1 && host.process.isRunning)
+        // The web setup code is carried across (issue 0035).
+        #expect(try await admin.webSetupCode(renew: false) == setup)
         let after = try await client.terminals(labels: [:])
         #expect(after.map(\.id) == before.map(\.id))
         #expect(after.map(\.labels) == before.map(\.labels) && after.map(\.creator) == before.map(\.creator))
@@ -348,6 +353,7 @@ struct HostHandoffTests {
         #expect(kill(pid, SIGUSR1) == 0)
         await host.ready(3)
         #expect(try await client.serverStatus().handoffs == 2)
+        #expect(try await admin.webSetupCode(renew: false) == setup)
         #expect(host.descriptors() == descriptors)
         #expect(try await client.terminals(labels: [:]).map(\.state) == [.running, .exited(code: 3), .exited(code: 5)])
         #expect(host.process.isRunning && host.pid == pid)
@@ -371,7 +377,7 @@ struct HostHandoffTests {
         let agentStream = try await client.attach(agent.terminal.id, role: .controller, secret: nil)
         try await agentStream.send(.input(Data("\n".utf8)))
         let (refusal, last) = try await collect(agentStream) { frame, _ in isExit(frame) }
-        #expect(refusal.contains("can't pair, change devices or hand off"), "\(refusal)")
+        #expect(refusal.contains("can't pair, change devices, read the web setup code or hand off"), "\(refusal)")
         guard case .exited(let code, _) = last else { Issue.record("the agent's CLI didn't exit"); return }
         #expect(code == 1)
 

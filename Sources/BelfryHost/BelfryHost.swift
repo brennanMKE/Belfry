@@ -143,7 +143,8 @@ public final class BelfryHost: Sendable {
 
         authenticator = try WebAuthenticator(configuration: .init(
             ownerLogin: configuration.owner, relyingParty: configuration.relyingParty, serverName: configuration.serverName,
-            credentialsFile: data.appendingPathComponent("passkeys.json")))
+            credentialsFile: data.appendingPathComponent("passkeys.json"), variant: configuration.variant))
+        let authenticator = self.authenticator
 
         let statusFile = TerminalStatusFile(url: data.appendingPathComponent("status.json"))
         self.statusFile = statusFile
@@ -197,7 +198,10 @@ public final class BelfryHost: Sendable {
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
                                                   keyHash: identity?.pin.hex ?? ""),
                                  limits: configuration.limits, status: { await report.report() },
-                                 handoff: { try await relay.request($0) }),
+                                 handoff: { try await relay.request($0) },
+                                 webSetupCode: { renew in
+                                     renew ? await authenticator.renewSetupCode() : await authenticator.setupCodeStatus()
+                                 }),
             provider: provider, limiter: limiter, api: api)
         executablePath = configuration.executablePath ?? Self.ownExecutablePath()
         relay.host.withLock { $0.host = self }
@@ -245,7 +249,8 @@ public final class BelfryHost: Sendable {
         let shell = await provider.prepareHandoff()
         let sessions = await authenticator.exportSessions()
         let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
-                                     handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions)
+                                     handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions,
+                                     webSetupCode: await authenticator.exportSetupCode())
         handoff.withLock { phase in
             if case .accepted(let executable, _) = phase { phase = .accepted(executable: executable, state: state) }
         }
@@ -292,6 +297,7 @@ public final class BelfryHost: Sendable {
                 guard state.hostPID == getpid() else { throw HostHandoffError.otherProcess(state.hostPID) }
                 guard state.variant == configuration.variant.rawValue else { throw HostHandoffError.otherVariant(state.variant) }
                 await authenticator.importSessions(state.webSessions)
+                if let setup = state.webSetupCode { await authenticator.importSetupCode(setup) }
                 handoffs.count.withLock { $0 = state.handoffs }
                 return await provider.adopt(state.shell)
             } catch {
@@ -550,6 +556,8 @@ struct HostHandoffState: Codable, Sendable {
     var shell: ShellProvider.HandoffState
     /// Browser session tokens and the seconds each has left.
     var webSessions: [String: Double]
+    /// The web UI's setup code (issue 0035), so a hand-off keeps it; nil from images before 0035.
+    var webSetupCode: WebAuthenticator.SetupCodeHandoff?
 }
 
 enum HostHandoffError: Error, CustomStringConvertible {

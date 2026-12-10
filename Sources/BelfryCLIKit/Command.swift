@@ -31,6 +31,7 @@ struct Command {
         case "pair": try await pair()
         case "devices": try await devices()
         case "handoff": try await handoff()
+        case "web": try await web()
         default: throw UsageError("unknown verb \(verb)")
         }
     }
@@ -432,7 +433,7 @@ extension Command {
     /// admin client.
     static func needsPerson(_ verb: String, _ parsed: ParsedArguments) -> Bool {
         switch verb {
-        case "pair": true
+        case "pair", "web": true
         case "devices":
             switch parsed.positionals.first {
             case "unpair": true

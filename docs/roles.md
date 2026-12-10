@@ -31,6 +31,7 @@ a Belfry terminal and only acts on a click.
 | Create, list, read, send to, wait on, close terminals | No (Batty and the web UI do this) | `create`, `list`, `output`, `send`, `wait`, `close`… | No (secrets and permissions apply) | No |
 | Restart in place, keeping shells | Restart Server; after an update | `handoff`, `server restart` | Yes | No |
 | Open the web UI | Open Web UI | — | — | Yes |
+| See the web UI's setup code, make a new one | Status window row, Copy, New setup code | `web setup-code [--new]` | Yes | No |
 | Open the app or one of its windows | (it is the app) | `app open [--pairing\|--devices]` | `--pairing` only | No (it launches it) |
 | Run the server at login (register the LaunchAgent) | Settings → Run belfry-host at login | — | Yes | Yes |
 | Start the server now | Start Server | `server start` (kickstarts the login item) | No | No |
@@ -97,6 +98,16 @@ built in issue 0034.
    registers the LaunchAgent, the app compares the status report's pid with launchd's for its
    label (`launchctl print`), shows "started by hand", and asks "Stop the running server (ends N
    running shells) and start it at login?" before sending SIGTERM and registering.
+7. **The web setup code is a person's action** (issue 0035). The code lets a browser add a passkey
+   with no other sign-in, the way a confirmed pairing lets a device in, so `GET
+   /v1/local/admin/web/setup-code` and `POST …/setup-code/new` follow the pairing rules: the
+   `belfry-admin` client, no process secret, and a caller that isn't inside a running agent
+   terminal. An agent can't read or renew it; it asks the person to run `belfry web setup-code`
+   or look in the app. The Status window reads the live code while it shows (so a new server
+   process's new code appears) and hides the row once a passkey exists. A hand-off carries the
+   code, its state and the wrong-try count to the next image. Open Web UI opens the origin the
+   server reports: the tailnet origin normally, localhost with `--local-only`, where the window
+   says a passkey made there works only on this Mac.
 
 Belfry.app has been built (0026) but not yet run; the Beta copy in `~/Gibson/Batty/belfry-beta/`
 is its first real test.

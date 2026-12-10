@@ -30,6 +30,8 @@ final class AppModel {
     private(set) var pairingNotice: String?
     private(set) var devices: [LocalDevice] = []
     private(set) var legacyTerminals: Int?
+    /// The web UI's setup code, read live from the host while the Status window shows (issue 0035).
+    private(set) var webSetup: LocalWebSetupCode?
     var lastError: String?
     /// The last Start, Stop or Restart Server's outcome, for the Status window.
     var serverMessage: String?
@@ -99,6 +101,7 @@ final class AppModel {
         let result: Result<BelfryStatusReport, any Error>
         do { result = .success(try await client.serverStatus()) } catch { result = .failure(error) }
         status = HostStatus(result, variant: variant)
+        await refreshWebSetup()
         await refreshOrigin()
         watchForNotifications()
     }
@@ -127,6 +130,34 @@ final class AppModel {
     func openWebUI() {
         guard let url = status.webURL else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    var webSetupRow: String? { WebSetupText.statusRow(webSetup) }
+    var offersNewSetupCode: Bool { !readOnly && WebSetupText.offersNewCode(webSetup) }
+    var localOnlyWebNote: String? { WebSetupText.localOnlyNote(origin: status.report?.origin) }
+
+    /// Always the live code: a new host process (not a hand-off) makes a new one.
+    private func refreshWebSetup() async {
+        guard status.report != nil, visibleWindows.contains(.status) else {
+            if status.report == nil { webSetup = nil }
+            return
+        }
+        webSetup = try? await client.webSetupCode(renew: false)
+    }
+
+    func copySetupCode() {
+        guard let code = webSetup?.code else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code, forType: .string)
+    }
+
+    func newSetupCode() async {
+        guard !readOnly else { return }
+        do {
+            webSetup = try await client.webSetupCode(renew: true)
+        } catch {
+            lastError = "Couldn't make a new setup code: \(error)"
+        }
     }
 
     // MARK: - Windows

@@ -32,9 +32,12 @@ public actor WebAuthenticator {
         /// Nil keeps passkeys in memory (tests).
         public var credentialsFile: URL?
         public var sessionLifetime: Duration
+        /// Names the app and CLI where the page says to find the setup code.
+        public var variant: BelfryVariant
 
         public init(ownerLogin: String?, relyingParty: WebAuthnRelyingParty, serverName: String,
-                    credentialsFile: URL?, sessionLifetime: Duration = .seconds(12 * 3600)) {
+                    credentialsFile: URL?, sessionLifetime: Duration = .seconds(12 * 3600), variant: BelfryVariant = .prod) {
+            self.variant = variant
             self.ownerLogin = ownerLogin
             self.relyingParty = relyingParty
             self.serverName = serverName
@@ -62,7 +65,8 @@ public actor WebAuthenticator {
         var bytes: Data
         var registration: Bool
         var expires: ContinuousClock.Instant
-        var usedSetupCode: Bool
+        /// The setup code this registration was let in with.
+        var setupCode: String?
     }
 
     public let configuration: Configuration
@@ -71,6 +75,7 @@ public actor WebAuthenticator {
     private var challenges: [String: Challenge] = [:]
     private var sessionWatchers: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
     private var setupCode: String?
+    private var setupState = LocalWebSetupCode.State.available
     private var setupFailures = 0
     private let clock = ContinuousClock()
     private var logger: Logger { BelfryLogging.logger("WebAuth") }
@@ -105,6 +110,38 @@ public actor WebAuthenticator {
     /// The code to show on the server Mac; nil once used or after too many wrong tries.
     public var currentSetupCode: String? { setupCode }
 
+    /// The setup code for the local tier's admin route and the app's Status window (issue 0035).
+    public func setupCodeStatus() -> LocalWebSetupCode {
+        LocalWebSetupCode(state: setupState, code: setupCode, passkeys: credentials.count)
+    }
+
+    /// Replaces the setup code (used, locked or not) with a new one and clears the wrong tries.
+    public func renewSetupCode() -> LocalWebSetupCode {
+        setupCode = Self.makeSetupCode()
+        setupState = .available
+        setupFailures = 0
+        logger.notice("new setup code made")
+        return setupCodeStatus()
+    }
+
+    /// What an exec hand-off carries so the next image keeps the same code (issue 0035).
+    public struct SetupCodeHandoff: Codable, Sendable, Equatable {
+        public var state: LocalWebSetupCode.State
+        public var code: String?
+        public var failures: Int
+    }
+
+    public func exportSetupCode() -> SetupCodeHandoff {
+        SetupCodeHandoff(state: setupState, code: setupCode, failures: setupFailures)
+    }
+
+    public func importSetupCode(_ imported: SetupCodeHandoff) {
+        guard imported.state != .available || imported.code.map({ Self.normalize($0).count == 8 }) == true else { return }
+        setupState = imported.state
+        setupCode = imported.state == .available ? imported.code : nil
+        setupFailures = min(max(imported.failures, 0), Self.maxSetupAttempts)
+    }
+
     public func isOwner(tailscaleLogin: String?) -> Bool {
         guard let owner = configuration.ownerLogin else { return true }
         guard let login = tailscaleLogin else { return false }
@@ -126,6 +163,19 @@ public actor WebAuthenticator {
         public var signedIn: Bool
         public var passkeyCount: Int
         public var setupAvailable: Bool
+        /// Where the server Mac shows the setup code, e.g. "Belfry Beta app › Status".
+        public var setupCodeApp: String
+        /// The command that prints it, e.g. `belfry-beta web setup-code`.
+        public var setupCodeCommand: String
+    }
+
+    /// Where to find the setup code, for messages.
+    public static func setupCodeHint(_ variant: BelfryVariant) -> String {
+        "\(variant.displayName) app › Status on the server Mac, or run `\(setupCodeCommand(variant))` there"
+    }
+
+    public static func setupCodeCommand(_ variant: BelfryVariant) -> String {
+        "\(variant.cliExecutableName) web setup-code"
     }
 
     /// Returns when the session in `cookieHeader` ends: signed out or expired, or at once if it
@@ -165,7 +215,8 @@ public actor WebAuthenticator {
     public func status(cookieHeader: String?) -> Status {
         Status(serverName: configuration.serverName, owner: configuration.ownerLogin,
                signedIn: isSignedIn(cookieHeader: cookieHeader), passkeyCount: credentials.count,
-               setupAvailable: setupCode != nil)
+               setupAvailable: setupCode != nil, setupCodeApp: "\(configuration.variant.displayName) app › Status",
+               setupCodeCommand: Self.setupCodeCommand(configuration.variant))
     }
 
     // MARK: - Registration
@@ -182,20 +233,21 @@ public actor WebAuthenticator {
 
     /// A signed-in browser may add passkeys; otherwise the setup code is required.
     public func beginRegistration(cookieHeader: String?, setupCode code: String?) throws(Failure) -> RegistrationOptions {
-        var usedSetupCode = false
+        var usedSetupCode: String?
         if !isSignedIn(cookieHeader: cookieHeader) {
             guard let expected = setupCode, let code else { throw .badSetupCode }
             guard Self.normalize(code) == Self.normalize(expected) else {
                 setupFailures += 1
                 if setupFailures >= Self.maxSetupAttempts {
                     setupCode = nil
-                    logger.notice("setup code disabled after \(Self.maxSetupAttempts) wrong tries; restart belfry-host for a new one")
+                    setupState = .locked
+                    logger.notice("setup code disabled after \(Self.maxSetupAttempts) wrong tries; make a new one in Belfry.app's Status window or with `belfry web setup-code --new`")
                 }
                 throw .badSetupCode
             }
-            usedSetupCode = true
+            usedSetupCode = expected
         }
-        let (id, bytes) = newChallenge(registration: true, usedSetupCode: usedSetupCode)
+        let (id, bytes) = newChallenge(registration: true, setupCode: usedSetupCode)
         let owner = configuration.ownerLogin ?? NSUserName()
         return RegistrationOptions(challengeId: id, challenge: Base64URL.encode(bytes), rpId: configuration.relyingParty.id,
                                    rpName: "Belfry on \(configuration.serverName)",
@@ -235,7 +287,10 @@ public actor WebAuthenticator {
         credentials.append(PasskeyCredential(id: Base64URL.encode(credentialID), publicKey: key.derRepresentation,
                                              name: name, createdAt: Date(), signCount: 0))
         try save()
-        if challenge.usedSetupCode { setupCode = nil }
+        if let used = challenge.setupCode, used == setupCode {
+            setupCode = nil
+            setupState = .used
+        }
         logger.notice("passkey added: \(name, privacy: .public)")
         return newSession()
     }
@@ -250,7 +305,7 @@ public actor WebAuthenticator {
     }
 
     public func beginSignIn() -> SignInOptions {
-        let (id, bytes) = newChallenge(registration: false, usedSetupCode: false)
+        let (id, bytes) = newChallenge(registration: false, setupCode: nil)
         return SignInOptions(challengeId: id, challenge: Base64URL.encode(bytes), rpId: configuration.relyingParty.id,
                              allowCredentials: credentials.map(\.id))
     }
@@ -304,7 +359,7 @@ public actor WebAuthenticator {
         return token
     }
 
-    private func newChallenge(registration: Bool, usedSetupCode: Bool) -> (String, Data) {
+    private func newChallenge(registration: Bool, setupCode: String?) -> (String, Data) {
         let now = clock.now
         challenges = challenges.filter { $0.value.expires > now }
         while challenges.count >= Self.maxPendingChallenges,
@@ -314,7 +369,7 @@ public actor WebAuthenticator {
         let id = Base64URL.encode(Self.random(16))
         let bytes = Self.random(32)
         challenges[id] = Challenge(bytes: bytes, registration: registration, expires: now.advanced(by: .seconds(300)),
-                                   usedSetupCode: usedSetupCode)
+                                   setupCode: setupCode)
         return (id, bytes)
     }
 

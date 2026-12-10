@@ -33,6 +33,8 @@ public protocol LocalTierClient: Sendable {
     func unpairDevice(_ keyHash: String) async throws
     /// `POST /v1/local/admin/handoff` (issue 0025): the host execs `request`'s binary in place.
     func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse
+    /// `BelfryLocalAdmin.webSetupCode`, or with `renew` `webSetupCodeNew` (issue 0035).
+    func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode
 }
 
 /// Clients that predate a route answer it as unsupported.
@@ -47,6 +49,7 @@ extension LocalTierClient {
     public func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice { throw Self.unsupported }
     public func unpairDevice(_ keyHash: String) async throws { throw Self.unsupported }
     public func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse { throw Self.unsupported }
+    public func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode { throw Self.unsupported }
 
     private static var unsupported: LocalTierError { .failed("this client can't do that") }
 }

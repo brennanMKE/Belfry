@@ -31,6 +31,13 @@ public enum BelfryLocalAdmin {
     /// adopt this host's state, a hand-off is already under way, or the server can't hand off.
     public static let handoff = "/v1/local/admin/handoff"
 
+    /// GET → `LocalWebSetupCode` (issue 0035): the web UI's one-time setup code for adding a
+    /// passkey without one, and whether any passkey exists. Admin, like pairing: the code grants a
+    /// passkey the way a confirmed pairing grants a device.
+    public static let webSetupCode = "/v1/local/admin/web/setup-code"
+    /// POST → `LocalWebSetupCode`: replaces the code with a new one (after it was used or locked).
+    public static let webSetupCodeNew = "/v1/local/admin/web/setup-code/new"
+
     /// POST → `LocalPairingConfirmResponse`.
     public static func confirm(_ id: String) -> String { "\(pairing)/\(id)/confirm" }
     /// POST → 204.
@@ -138,5 +145,27 @@ public struct LocalHandoffResponse: Codable, Sendable, Equatable {
         self.running = running
         self.startedAt = startedAt
         self.handoffs = handoffs
+    }
+}
+
+/// The web UI's setup code (issue 0035). `code` is nil unless `state` is `available`.
+public struct LocalWebSetupCode: Codable, Sendable, Equatable {
+    public enum State: String, Codable, Sendable {
+        case available
+        /// A passkey was added with it.
+        case used
+        /// Too many wrong tries.
+        case locked
+    }
+
+    public var state: State
+    /// `1234-5678`; shown to the person, never logged.
+    public var code: String?
+    public var passkeys: Int
+
+    public init(state: State, code: String?, passkeys: Int) {
+        self.state = state
+        self.code = code
+        self.passkeys = passkeys
     }
 }

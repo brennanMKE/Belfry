@@ -114,6 +114,11 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try Self.decode(try await send(.post, BelfryLocalAdmin.handoff, body: request))
     }
 
+    public func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode {
+        renew ? try Self.decode(try await send(.post, BelfryLocalAdmin.webSetupCodeNew))
+            : try Self.decode(try await send(.get, BelfryLocalAdmin.webSetupCode))
+    }
+
     public func rejectPairing(_ id: String) async throws {
         _ = try await send(.post, BelfryLocalAdmin.reject(Self.escape(id)))
     }

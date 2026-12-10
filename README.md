@@ -50,7 +50,8 @@ swift build -c release
 tailscale serve --bg --https=7620 http://127.0.0.1:7621
 ```
 
-`belfry-host` prints the URL and a one-time setup code. Open the URL on the other Mac, enter
+`belfry-host` prints the URL and a one-time setup code (also shown in Belfry.app's Status window
+and by `belfry web setup-code`; `--new` makes another). Open the URL on the other Mac, enter
 the code and create a passkey; after that, sign in with the passkey. Only the tailnet login this
 Mac's Tailscale is signed in as gets in (`--owner` to change it), and the web listener binds to
 loopback only, so nothing reaches it except through Tailscale Serve. Passkeys are kept in

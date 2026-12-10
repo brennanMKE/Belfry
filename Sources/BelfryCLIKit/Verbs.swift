@@ -136,6 +136,11 @@ public enum Verbs {
                  flags: [FlagSpec("yes", "stop without asking (needed when stdin and stdout aren't a terminal)"), timeout],
                  examples: ["belfry server start", "belfry server stop", "belfry server restart"],
                  changes: true, needsServer: true),
+        VerbSpec(name: "web", summary: "the web UI's one-time setup code for the first passkey; --new makes another (a person, in a terminal)",
+                 usage: "belfry web setup-code [--new]",
+                 flags: [FlagSpec("new", "replace the code with a new one (after it was used or locked by wrong tries)")],
+                 examples: ["belfry web setup-code", "belfry web setup-code --new", "belfry web setup-code --json"],
+                 changes: true, needsServer: true),
         VerbSpec(name: "app", summary: "open Belfry.app's Status window, or its Pairing or Devices window",
                  usage: "belfry app open [--pairing | --devices]",
                  flags: [FlagSpec("pairing", "show Pair a Device (opens pairing; a person, in a terminal)"),
@@ -179,12 +184,16 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices", "handoff", "server"].contains(verb.name) {
+        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices", "handoff", "server", "web"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
         }
         if verb.name == "pair" || verb.name == "devices" {
             lines.append("Pairing and device changes need stdin and stdout to be a terminal; the server refuses them from")
             lines.append("agent processes. <pin> is the start of a device's key pin (at least 4 hex digits), from `devices`.")
+        }
+        if verb.name == "web" {
+            lines.append("The browser asks for this code to add a passkey without one. It works once; five wrong tries lock it.")
+            lines.append("It needs stdin and stdout to be a terminal; the server refuses it from agent processes.")
         }
         if verb.name == "handoff" {
             lines.append("The server checks the binary first and keeps running as it was if it can't take over; streams end")
