@@ -102,18 +102,29 @@ public final class FilesDataService: DataService {
         let race = ReadRace<Value>()
         let clock = self.clock
         let due = started + deadline
-        let outcome: Result<Value, DataError>? = await withCheckedContinuation { continuation in
-            race.start(continuation)
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = work()
-                self.inFlight.withLock { $0 -= 1 }
-                self.readFinished?()
-                race.finish(result)
+        let outcome: Result<Value, DataError>? = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard race.start(continuation) else {
+                    self.inFlight.withLock { $0 -= 1 }
+                    self.readFinished?()
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let result = work()
+                    self.inFlight.withLock { $0 -= 1 }
+                    self.readFinished?()
+                    race.finish(result)
+                }
+                race.setTimer(Task {
+                    guard (try? await clock.sleep(until: due)) != nil else { return }
+                    race.finish(nil)
+                })
             }
-            race.setTimer(Task {
-                guard (try? await clock.sleep(until: due)) != nil else { return }
-                race.finish(nil)
-            })
+        } onCancel: {
+            race.finish(nil)
+        }
+        if Task.isCancelled, outcome == nil {
+            throw DataError(code: .failed, message: "the request was cancelled")
         }
         guard let outcome else {
             Self.logger.notice("files/1 read missed its deadline of \(self.deadline, privacy: .public)")
@@ -148,8 +159,8 @@ public final class FilesDataService: DataService {
     static var logger: Logger { BelfryLogging.logger("Data") }
 }
 
-/// The first of a read and its deadline to finish resumes the waiting request; the other is
-/// ignored, and the timer is cancelled.
+/// The first of a read, its deadline and cancelling the request to finish resumes the waiting
+/// request; the rest are ignored, and the timer is cancelled.
 private final class ReadRace<Value: Sendable>: Sendable {
     private struct State {
         var continuation: CheckedContinuation<Result<Value, DataError>?, Never>?
@@ -159,8 +170,15 @@ private final class ReadRace<Value: Sendable>: Sendable {
 
     private let state = Mutex(State())
 
-    func start(_ continuation: CheckedContinuation<Result<Value, DataError>?, Never>) {
-        state.withLock { $0.continuation = continuation }
+    /// False, having resumed `continuation` with nil, when the request was already cancelled.
+    func start(_ continuation: CheckedContinuation<Result<Value, DataError>?, Never>) -> Bool {
+        let started = state.withLock { state in
+            if state.done { return false }
+            state.continuation = continuation
+            return true
+        }
+        if !started { continuation.resume(returning: nil) }
+        return started
     }
 
     func setTimer(_ timer: Task<Void, Never>) {

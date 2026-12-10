@@ -299,6 +299,11 @@ final class DataConnectionCore: Sendable {
         var lastSeq: UInt64 = 0
     }
 
+    private struct Request {
+        let channel: UInt32
+        let continuation: CheckedContinuation<DataResponse, any Error>
+    }
+
     private struct State {
         var hello: DataHello?
         var helloWaiter: CheckedContinuation<DataHello, any Error>?
@@ -308,7 +313,15 @@ final class DataConnectionCore: Sendable {
         var nextChannel: UInt32 = 1
         var nextRequest: UInt32 = 1
         var channels: [UInt32: Channel] = [:]
-        var requests: [UInt32: CheckedContinuation<DataResponse, any Error>] = [:]
+        var requests: [UInt32: Request] = [:]
+
+        /// Takes the requests waiting on `channel`: the server never answers them once it closes
+        /// or ends.
+        mutating func takeRequests(on channel: UInt32) -> [CheckedContinuation<DataResponse, any Error>] {
+            let taken = requests.filter { $0.value.channel == channel }
+            for id in taken.keys { requests[id] = nil }
+            return taken.values.map(\.continuation)
+        }
     }
 
     private let socket: any BelfryDataSocket
@@ -429,13 +442,15 @@ final class DataConnectionCore: Sendable {
                 }
             case .ended(let channel, let ended):
                 guard let removed = state.channels.removeValue(forKey: channel) else { return }
+                let requests = state.takeRequests(on: channel)
                 actions.append {
                     removed.opening?.resume(throwing: BelfryDataError.ended(ended))
                     removed.sink.finish(BelfryDataError.ended(ended))
+                    for request in requests { request.resume(throwing: BelfryDataError.ended(ended)) }
                 }
             case .response(_, let id, let response):
                 guard let waiter = state.requests.removeValue(forKey: id) else { return }
-                actions.append { waiter.resume(returning: response) }
+                actions.append { waiter.continuation.resume(returning: response) }
             case .snapshot(let channel, let seq, let json), .events(let channel, let seq, let json):
                 // Nothing for a channel that is closed, still opening or paused, and nothing older
                 // than what was delivered.
@@ -480,7 +495,7 @@ final class DataConnectionCore: Sendable {
             channel.opening?.resume(throwing: error)
             channel.sink.finish(error)
         }
-        for request in taken.requests.values { request.resume(throwing: error) }
+        for request in taken.requests.values { request.continuation.resume(throwing: error) }
         for waiter in taken.endWaiters { waiter.resume(returning: end) }
     }
 
@@ -524,13 +539,14 @@ final class DataConnectionCore: Sendable {
     }
 
     func closeChannel(_ channel: UInt32) async {
-        let removed: Channel? = state.withLock { state in
-            guard state.end == nil else { return nil }
-            return state.channels.removeValue(forKey: channel)
+        let (removed, requests) = state.withLock { state -> (Channel?, [CheckedContinuation<DataResponse, any Error>]) in
+            guard state.end == nil, let removed = state.channels.removeValue(forKey: channel) else { return (nil, []) }
+            return (removed, state.takeRequests(on: channel))
         }
         guard let removed else { return }
         removed.opening?.resume(throwing: BelfryDataError.closed)
         removed.sink.finish(nil)
+        for request in requests { request.resume(throwing: BelfryDataError.closed) }
         await send(.close(channel: channel))
     }
 
@@ -545,7 +561,7 @@ final class DataConnectionCore: Sendable {
                 let end: BelfryDataConnectionEnd? = state.withLock { state in
                     if let end = state.end { return end }
                     if Task.isCancelled { return nil }
-                    state.requests[id] = continuation
+                    state.requests[id] = Request(channel: channel, continuation: continuation)
                     return nil
                 }
                 if let end {
@@ -558,7 +574,7 @@ final class DataConnectionCore: Sendable {
             }
         } onCancel: {
             let waiter = state.withLock { $0.requests.removeValue(forKey: id) }
-            waiter?.resume(throwing: CancellationError())
+            waiter?.continuation.resume(throwing: CancellationError())
         }
     }
 }

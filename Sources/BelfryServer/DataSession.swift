@@ -8,7 +8,18 @@ import os
 /// One data connection: its channels, and what waits to be sent. Control frames (`hello`,
 /// `opened`, `refused`, `ended`, `response`) go out in order, before snapshots; each channel holds
 /// at most one unsent snapshot, newest wins, and a paused channel holds none.
+///
+/// Requests run beside the frame loop, at most `maxRequestsInFlight` at once, so a slow one
+/// never holds up the connection's other frames. Each response goes out when it is ready;
+/// closing or ending its channel, or the connection, cancels it and nothing is sent for it.
 actor DataSession {
+    static let maxRequestsInFlight = 8
+
+    private struct InFlight {
+        let channel: UInt32
+        let task: Task<Void, Never>
+    }
+
     private struct Channel {
         var open: DataOpen
         var service: any DataService
@@ -34,6 +45,8 @@ actor DataSession {
     private var writerWaiter: CheckedContinuation<DataFrame?, Never>?
     private var finished = false
     private var bytesSent = 0
+    private var requests: [UInt64: InFlight] = [:]
+    private var requestCount: UInt64 = 0
 
     init(hub: DataHub, transport: any DataTransport, pin: KeyPin, devices: any PairedDeviceStore) {
         self.hub = hub
@@ -67,6 +80,8 @@ actor DataSession {
         finished = true
         let subscriptions = channels.values.compactMap(\.subscription)
         channels.removeAll()
+        for request in requests.values { request.task.cancel() }
+        requests.removeAll()
         control.removeAll()
         pending.removeAll()
         pendingOrder.removeAll()
@@ -125,9 +140,14 @@ actor DataSession {
         waiter.resume(returning: frame)
     }
 
-    private func dropPending(_ channel: UInt32) {
+    /// The channel is gone: its unsent snapshot is dropped and its requests are cancelled.
+    private func dropChannel(_ channel: UInt32) {
         pending[channel] = nil
         pendingOrder.removeAll { $0 == channel }
+        for (token, request) in requests where request.channel == channel {
+            request.task.cancel()
+            requests[token] = nil
+        }
     }
 
     /// From the producer: the newest snapshot for `channel` replaces any unsent one.
@@ -150,7 +170,7 @@ actor DataSession {
 
     private func end(_ channel: UInt32, _ ended: DataEnded) async {
         guard let state = channels.removeValue(forKey: channel) else { return }
-        dropPending(channel)
+        dropChannel(channel)
         enqueue(.ended(channel: channel, ended))
         logClosed(channel, state, why: "ended \(ended.reason)")
         if let subscription = state.subscription { await hub.detach(subscription) }
@@ -174,7 +194,7 @@ actor DataSession {
         case .resume(let channel): await setPaused(channel, false)
         case .close(let channel):
             guard let state = channels.removeValue(forKey: channel) else { return }
-            dropPending(channel)
+            dropChannel(channel)
             logClosed(channel, state, why: "closed")
             if let subscription = state.subscription { await hub.detach(subscription) }
         case .hello, .opened, .refused, .ended, .response, .snapshot, .events:
@@ -251,31 +271,56 @@ actor DataSession {
         guard var state = channels[channel], state.paused != paused else { return }
         state.paused = paused
         channels[channel] = state
-        if paused { dropPending(channel) }
+        if paused {
+            pending[channel] = nil
+            pendingOrder.removeAll { $0 == channel }
+        }
         if let subscription = state.subscription { await hub.setPaused(subscription, paused) }
     }
 
+    /// Checks run here, in frame order; the service answers in a task of its own, to `completed`.
     private func request(_ channel: UInt32, _ id: UInt32, _ request: DataRequest) async {
         guard let caller = await caller() else { return }
         let started = hub.clock.now
-        let response: DataResponse
-        var name = "-"
         if let retry = await hub.spendOperation(pin) {
-            response = .error(DataError(code: .limit, message: "too many opens and requests; try again in \(retry) s"))
-        } else if let state = channels[channel] {
-            name = "\(state.service.capability)"
-            if state.service.isPermitted(caller, topic: state.open.topic) {
-                do throws(DataError) {
-                    response = .ok(try await state.service.request(request, on: state.open, for: caller))
-                } catch {
-                    response = .error(error)
-                }
-            } else {
-                response = .error(DataError(code: .notPermitted, message: "this device may not use \(state.service.capability)"))
-            }
-        } else {
-            response = .error(DataError(code: .badChannel, message: "channel \(channel) has no subscription"))
+            return answer(channel, id, "-", started, .error(DataError(code: .limit, message: "too many opens and requests; try again in \(retry) s")))
         }
+        guard let state = channels[channel] else {
+            return answer(channel, id, "-", started, .error(DataError(code: .badChannel, message: "channel \(channel) has no subscription")))
+        }
+        let name = "\(state.service.capability)"
+        guard state.service.isPermitted(caller, topic: state.open.topic) else {
+            return answer(channel, id, name, started, .error(DataError(code: .notPermitted, message: "this device may not use \(state.service.capability)")))
+        }
+        guard requests.count < Self.maxRequestsInFlight else {
+            return answer(channel, id, name, started, .error(DataError(code: .limit, message: "at most \(Self.maxRequestsInFlight) requests at once per connection")))
+        }
+        requestCount += 1
+        let token = requestCount
+        let service = state.service
+        let open = state.open
+        let task = Task { [weak self] in
+            let response: DataResponse
+            do throws(DataError) {
+                response = .ok(try await service.request(request, on: open, for: caller))
+            } catch {
+                response = .error(error)
+            }
+            await self?.completed(token, channel, id, name, started, response)
+        }
+        requests[token] = InFlight(channel: channel, task: task)
+    }
+
+    /// Drops the response when its request was cancelled (its channel or the connection closed).
+    private func completed(_ token: UInt64, _ channel: UInt32, _ id: UInt32, _ name: String, _ started: Duration, _ response: DataResponse) {
+        guard requests.removeValue(forKey: token) != nil, channels[channel] != nil else {
+            logger.notice("data: request \(name, privacy: .public) channel \(channel, privacy: .public) \(self.pinText, privacy: .public): cancelled")
+            return
+        }
+        answer(channel, id, name, started, response)
+    }
+
+    private func answer(_ channel: UInt32, _ id: UInt32, _ name: String, _ started: Duration, _ response: DataResponse) {
         var frame = DataFrame.response(channel: channel, requestID: id, response)
         if let size = try? frame.encoded().count, size > limits.maxMessageBytes {
             frame = .response(channel: channel, requestID: id, .error(DataError(code: .failed, message: "the response is larger than the message limit")))

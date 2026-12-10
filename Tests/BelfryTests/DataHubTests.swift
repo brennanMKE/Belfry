@@ -77,7 +77,8 @@ final class ManualDataClock: DataClock, @unchecked Sendable {
 }
 
 /// The fake service: topic `state` with params `{source, interval, size?}`, sampled as
-/// `{"n": count}` per source, a source named `fail` or `gone` that fails, and an `echo` request.
+/// `{"n": count}` per source, a source named `fail` or `gone` that fails, an `echo` request, and a
+/// `slow` request that waits until `releaseSlow()` or until it is cancelled.
 /// Offered to controlOwn; `aggregate/1` is also offered to observers.
 final class FakeDataService: DataService, @unchecked Sendable {
     struct Params: Codable {
@@ -97,10 +98,53 @@ final class FakeDataService: DataService, @unchecked Sendable {
     private let lock = NSLock()
     private var counts: [String: Int] = [:]
     private var stopCount = 0
+    private var slow: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var slowReleases = 0
+    /// Each `slow` request's params as it starts.
+    let slowStarts: AsyncStream<JSONValue>
+    private let slowStarted: AsyncStream<JSONValue>.Continuation
+    /// Each `slow` request's params once it has been cancelled.
+    let slowCancels: AsyncStream<JSONValue>
+    private let slowCancelled: AsyncStream<JSONValue>.Continuation
 
     init(name: String = "fake", forObservers: Bool = false) {
         self.name = name
         self.forObservers = forObservers
+        (slowStarts, slowStarted) = AsyncStream.makeStream()
+        (slowCancels, slowCancelled) = AsyncStream.makeStream()
+    }
+
+    /// Lets one waiting (or the next) `slow` request answer.
+    func releaseSlow() {
+        let waiting = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            guard let (id, continuation) = slow.first else {
+                slowReleases += 1
+                return nil
+            }
+            slow[id] = nil
+            return continuation
+        }
+        waiting?.resume(returning: true)
+    }
+
+    private func waitSlow() async -> Bool {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let outcome: Bool? = lock.withLock {
+                    if Task.isCancelled { return false }
+                    if slowReleases > 0 {
+                        slowReleases -= 1
+                        return true
+                    }
+                    slow[id] = continuation
+                    return nil
+                }
+                if let outcome { continuation.resume(returning: outcome) }
+            }
+        } onCancel: {
+            lock.withLock { slow.removeValue(forKey: id) }?.resume(returning: false)
+        }
     }
 
     func samples(_ source: String) -> Int { lock.withLock { counts[source, default: 0] } }
@@ -128,8 +172,20 @@ final class FakeDataService: DataService, @unchecked Sendable {
     }
 
     func request(_ request: DataRequest, on open: DataOpen, for caller: Caller) async throws(DataError) -> JSONValue {
-        guard request.name == "echo" else { throw DataError(code: .unknownRequest) }
-        return request.params ?? .null
+        switch request.name {
+        case "echo":
+            return request.params ?? .null
+        case "slow":
+            let params = request.params ?? .null
+            slowStarted.yield(params)
+            guard await waitSlow() else {
+                slowCancelled.yield(params)
+                throw DataError(code: .failed, message: "cancelled")
+            }
+            return params
+        default:
+            throw DataError(code: .unknownRequest)
+        }
     }
 
     func stop() async { lock.withLock { stopCount += 1 } }
@@ -537,6 +593,110 @@ enum DataTestError: Error {
         #expect(await pipe.transport.closed() == 1008)
         await pipe.disconnect()
         #expect(await fixture.hub.producerCount == 0)
+    }
+
+    @Test func aSlowRequestHoldsUpNoOtherFrame() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        var starts = fixture.fake.slowStarts.makeAsyncIterator()
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        try pipe.open(2, source: "b")
+        #expect(try await pipe.control(2) == .opened(channel: 2, DataOpened(service: "fake", version: 1)))
+        try pipe.send(.request(channel: 2, requestID: 1, DataRequest(name: "slow", params: .int(1))))
+        #expect(await starts.next() == .int(1))
+
+        try pipe.send(.pause(channel: 1))
+        try pipe.send(.request(channel: 1, requestID: 2, DataRequest(name: "echo", params: .int(2))))
+        #expect(try await pipe.control(1) == .response(channel: 1, requestID: 2, .ok(.int(2))))
+        let subscriptions = await fixture.hub.connectionStatus()[DataFixture.book]?.first?.subscriptions ?? []
+        #expect(subscriptions.first { $0.channel == 1 }?.paused == true)
+        try pipe.open(3, source: "c")
+        #expect(try await pipe.control(3) == .opened(channel: 3, DataOpened(service: "fake", version: 1)))
+        try pipe.send(.resume(channel: 1))
+        try pipe.send(.request(channel: 2, requestID: 3, DataRequest(name: "echo", params: .int(3))))
+        #expect(try await pipe.control(2) == .response(channel: 2, requestID: 3, .ok(.int(3))))
+
+        fixture.fake.releaseSlow()
+        #expect(try await pipe.control(2) == .response(channel: 2, requestID: 1, .ok(.int(1))))
+        await pipe.disconnect()
+    }
+
+    @Test func closingAChannelCancelsItsRequestsAndNoResponseFollows() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        var starts = fixture.fake.slowStarts.makeAsyncIterator()
+        var cancels = fixture.fake.slowCancels.makeAsyncIterator()
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        try pipe.send(.request(channel: 1, requestID: 1, DataRequest(name: "slow", params: .int(1))))
+        #expect(await starts.next() == .int(1))
+        try pipe.send(.close(channel: 1))
+        #expect(await cancels.next() == .int(1))
+
+        // The same channel opened again never gets the cancelled request's answer.
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        try pipe.send(.request(channel: 1, requestID: 2, DataRequest(name: "echo", params: .int(2))))
+        #expect(try await pipe.control(1) == .response(channel: 1, requestID: 2, .ok(.int(2))))
+        await pipe.disconnect()
+        #expect(try await pipe.take { if case .response(_, 1, _) = $0 { true } else { false } } == nil)
+    }
+
+    @Test func closingTheConnectionOrAHandOffCancelsItsRequests() async throws {
+        let fixture = DataFixture()
+        var starts = fixture.fake.slowStarts.makeAsyncIterator()
+        var cancels = fixture.fake.slowCancels.makeAsyncIterator()
+        let (first, _) = try await fixture.connected()
+        try first.open(1)
+        #expect(try await first.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        try first.send(.request(channel: 1, requestID: 1, DataRequest(name: "slow", params: .int(1))))
+        #expect(await starts.next() == .int(1))
+        await first.disconnect()
+        #expect(await cancels.next() == .int(1))
+
+        let (second, _) = try await fixture.connected()
+        try second.open(1)
+        #expect(try await second.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        try second.send(.request(channel: 1, requestID: 2, DataRequest(name: "slow", params: .int(2))))
+        #expect(await starts.next() == .int(2))
+        await fixture.hub.handOff()
+        #expect(await second.transport.closed() == 1013)
+        #expect(await cancels.next() == .int(2))
+        #expect(try await second.take { if case .response = $0 { true } else { false } } == nil)
+        await second.disconnect()
+    }
+
+    @Test func aConnectionRunsAtMostEightRequestsAtOnce() async throws {
+        let fixture = DataFixture()
+        let (pipe, _) = try await fixture.connected()
+        var starts = fixture.fake.slowStarts.makeAsyncIterator()
+        try pipe.open(1)
+        #expect(try await pipe.control(1) == .opened(channel: 1, DataOpened(service: "fake", version: 1)))
+        for id in UInt32(1)...8 {
+            try pipe.send(.request(channel: 1, requestID: id, DataRequest(name: "slow", params: .int(Int64(id)))))
+        }
+        var started: Set<JSONValue> = []
+        for _ in 1...8 { started.insert(try #require(await starts.next())) }
+        #expect(started.count == 8)
+
+        try pipe.send(.request(channel: 1, requestID: 9, DataRequest(name: "slow", params: .int(9))))
+        guard case .response(_, 9, .error(let error)) = try await pipe.control(1) else { Issue.record("no response"); return }
+        #expect(error.code == .limit)
+
+        fixture.fake.releaseSlow()
+        guard case .response(_, let id, .ok) = try await pipe.control(1) else { Issue.record("no response"); return }
+        #expect((1...8).contains(id))
+        try pipe.send(.request(channel: 1, requestID: 10, DataRequest(name: "slow", params: .int(10))))
+        #expect(await starts.next() == .int(10))
+        for _ in 1...8 { fixture.fake.releaseSlow() }
+        var answered: Set<UInt32> = [id]
+        for _ in 1...8 {
+            guard case .response(_, let id, .ok) = try await pipe.control(1) else { Issue.record("no response"); return }
+            answered.insert(id)
+        }
+        #expect(answered == Set(1...8).union([10]))
+        await pipe.disconnect()
     }
 
     @Test func oversizedSnapshotsAndResponsesFail() async throws {

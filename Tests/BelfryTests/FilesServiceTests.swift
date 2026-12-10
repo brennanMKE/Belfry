@@ -351,4 +351,46 @@ final class BlockingFileReader: FileReader, Sendable {
             connection.close()
         }
     }
+    @Test func closingTheSubscriptionCancelsABlockedRead() async throws {
+        let reader = BlockingFileReader()
+        let (finished, finish) = AsyncStream<Void>.makeStream()
+        let service = FilesDataService(reader: reader, clock: clock, deadline: .seconds(5), maxConcurrentReads: 4,
+                                       readFinished: { finish.yield() })
+        let hub = DataHub(services: [service], clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            let paths = try await open(connection)
+            let other = try await open(connection)
+            var starts = reader.starts.makeAsyncIterator()
+            var finishes = finished.makeAsyncIterator()
+
+            let slow = Task { () -> BelfryDataError? in
+                do {
+                    _ = try await paths.request(FilesService.Request.stat, params: FileStatParams(path: "~/slow"), as: FileStat.self)
+                    return nil
+                } catch {
+                    return error as? BelfryDataError
+                }
+            }
+            #expect(await starts.next() == "/Users/cam/slow")
+            #expect(await clock.sleepers(where: { $0 == [.seconds(5)] }) == [.seconds(5)])
+            // Another channel's read goes ahead while this one is blocked.
+            let fast = try await other.request(FilesService.Request.stat, params: FileStatParams(path: "~/fast"), as: FileStat.self)
+            #expect(fast.resolved == "/Users/cam/fast")
+            #expect(await starts.next() == "/Users/cam/fast")
+            await finishes.next()
+
+            await paths.close()
+            #expect(await slow.value == .closed)
+            // The server cancelled the request: its deadline timer is gone, the read keeps its slot.
+            #expect(await clock.sleepers(where: { $0.isEmpty }).isEmpty)
+            #expect(service.readsInFlight == 1)
+            reader.release()
+            await finishes.next()
+            #expect(service.readsInFlight == 0)
+            await other.close()
+            connection.close()
+        }
+    }
 }
