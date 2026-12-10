@@ -114,6 +114,9 @@ public actor ShellProvider: LocalPTYProvider {
     /// Terminals whose `.paused` (or end of events) has been handled, and who waits for it.
     private var quiet: Set<String> = []
     private var quietWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+    /// Attachments `prepareHandoff()` ended whose server hasn't detached them yet, and who waits.
+    private var endingStreams: Set<UUID> = []
+    private var endingStreamsWaiter: CheckedContinuation<Void, Never>?
     private var logger: Logger { BelfryLogging.logger("ShellProvider") }
 
     public init(configuration: Configuration = .currentUser()) {
@@ -411,6 +414,7 @@ public actor ShellProvider: LocalPTYProvider {
             for attachment in session.attachments.values {
                 attachment.outlet.yield(.error(Self.restartingReason))
                 attachment.outlet.finish()
+                endingStreams.insert(attachment.id)
             }
             session.attachments = [:]
             session.controller = nil
@@ -429,9 +433,32 @@ public actor ShellProvider: LocalPTYProvider {
         return HandoffState(exits: exits, terminals: terminals)
     }
 
+    /// After `prepareHandoff()`: waits, up to `limit`, for every stream it ended to be detached,
+    /// which a server does once it has sent the stream's last frame and started the close. Until
+    /// then the `restartingReason` frame may still sit in the stream, and a server shutting down
+    /// would close the connection without it. Returns how many streams were still open.
+    public func waitForEndedStreams(upTo limit: Duration) async -> Int {
+        guard !endingStreams.isEmpty else { return 0 }
+        let timeout = Task { [weak self] in
+            guard (try? await Task.sleep(for: limit)) != nil else { return }
+            await self?.stopWaitingForEndedStreams()
+        }
+        await withCheckedContinuation { endingStreamsWaiter = $0 }
+        timeout.cancel()
+        let open = endingStreams.count
+        endingStreams.removeAll()
+        return open
+    }
+
+    private func stopWaitingForEndedStreams() {
+        endingStreamsWaiter?.resume()
+        endingStreamsWaiter = nil
+    }
+
     /// After a hand-off that didn't happen: reads the PTYs again and lets clients back in.
     public func cancelHandoff() {
         handingOff = false
+        endingStreams.removeAll()
         for session in sessions.values where session.info.state == .running { session.process?.resume() }
     }
 
@@ -558,6 +585,7 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     func detach(_ attachment: UUID, terminal id: String) {
+        if endingStreams.remove(attachment) != nil, endingStreams.isEmpty { stopWaitingForEndedStreams() }
         guard var session = sessions[id], let removed = session.attachments.removeValue(forKey: attachment) else { return }
         removed.outlet.finish()
         if session.controller == attachment {

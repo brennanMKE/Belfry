@@ -94,6 +94,7 @@ struct ShellProviderHandoffTests {
         let created = try await provider.createLocal(LocalCreateRequest(arguments: ["/bin/cat"], labels: ["k": "v"]), for: client)
         let id = created.terminal.id
         let attachment = try await provider.attach(id, role: .controller, for: client)
+        let observer = try await provider.attach(id, role: .observer, for: client)
         await attachment.receive(.input(Data("one\n".utf8)))
         _ = await output(attachment) { _, text in text.components(separatedBy: "one").count > 2 }
 
@@ -101,6 +102,11 @@ struct ShellProviderHandoffTests {
         var last: StreamFrame?
         for await frame in attachment.frames { last = frame }
         #expect(last == .error(ShellProvider.restartingReason))
+        // The hand-off waits for the servers to detach the ended streams, up to a limit.
+        await attachment.detach()
+        let waiting = Task { await provider.waitForEndedStreams(upTo: .seconds(30)) }
+        await observer.detach()
+        #expect(await waiting.value == 0)
         let terminal = try #require(state.terminals.first)
         #expect(terminal.info.id == id && terminal.info.labels == ["k": "v"] && terminal.secrets == created.secrets)
         #expect(terminal.masterFD != nil && state.orphans == [HandoffOrphan(pid: created.terminal.pid!, masterFD: terminal.masterFD!)])
@@ -117,6 +123,19 @@ struct ShellProviderHandoffTests {
         await again.receive(.input(Data("two\n".utf8)))
         _ = await output(again) { _, text in text.components(separatedBy: "two").count > 2 }
         try await provider.terminate(id, by: client)
+        _ = await output(again) { frame, _ in if case .exited = frame { true } else { false } }
+    }
+
+    @Test func waitingForEndedStreamsStopsAtItsLimit() async throws {
+        let provider = makeProvider()
+        let created = try await provider.createLocal(LocalCreateRequest(arguments: ["/bin/cat"]), for: client)
+        let attachment = try await provider.attach(created.terminal.id, role: .controller, for: client)
+        _ = await provider.prepareHandoff()
+        #expect(await provider.waitForEndedStreams(upTo: .milliseconds(100)) == 1)
+        await attachment.detach()
+        await provider.cancelHandoff()
+        let again = try await provider.attach(created.terminal.id, role: .controller, for: client)
+        try await provider.terminate(created.terminal.id, by: client)
         _ = await output(again) { frame, _ in if case .exited = frame { true } else { false } }
     }
 

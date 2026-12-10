@@ -268,11 +268,18 @@ public final class BelfryHost: Sendable {
         }
     }
 
+    /// How long a hand-off waits for the servers to send every attached stream its restart reason.
+    static let endedStreamsLimit = Duration.seconds(5)
+
     private func prepareHandoff() async {
         // Data connections end 1013 and every data-service child is reaped before the exec.
         await api?.dataHub.handOff()
         await commandRunner.stop()
         let shell = await provider.prepareHandoff()
+        let unsent = await provider.waitForEndedStreams(upTo: Self.endedStreamsLimit)
+        if unsent > 0 {
+            logger.error("\(unsent, privacy: .public) terminal streams were still sending at the hand-off; they may end without the restart reason")
+        }
         let sessions = await authenticator.exportSessions()
         let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
                                      handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions,
