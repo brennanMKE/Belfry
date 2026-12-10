@@ -341,7 +341,9 @@ struct RealLogShowTests {
         #expect(try await pipe.control(1) == .opened(channel: 1, LogsFixture.opened))
 
         let since = LogTime(Date().addingTimeInterval(-2))
-        try pipe.show(1, id: 1, LogShowParams(query: .predicate(#"subsystem BEGINSWITH "com.apple""#), since: since, limit: 5))
+        // One process's records: the whole machine's com.apple records over a busy full-suite
+        // window can pass maxShowOutputBytes and be refused showTooLarge (issue 0080).
+        try pipe.show(1, id: 1, LogShowParams(query: .predicate("processIdentifier == \(getpid())"), since: since, limit: 5))
         let batch = try #require(try await pipe.shown(1, id: 1))
         #expect(batch.records.count <= 5)
         #expect(batch.records.allSatisfy { $0.time >= since })
