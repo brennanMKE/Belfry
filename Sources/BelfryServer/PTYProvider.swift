@@ -67,6 +67,9 @@ public enum PTYProviderError: Error, Sendable, Equatable {
     /// `attachIfUncontrolled` found another client controlling the terminal. A stream closes
     /// with `BelfryCloseCode.controlled`; HTTP 409.
     case controlled(String)
+    /// A stream attach refused with a `StreamRefusal` reason: `offsetsUnsupported` is HTTP 409,
+    /// the others 400.
+    case refused(StreamRefusal)
 
     var isControlled: Bool {
         if case .controlled = self { true } else { false }
@@ -220,7 +223,7 @@ public enum StreamGate {
     public static func isLiveServerFrame(_ frame: StreamFrame) -> Bool {
         switch frame {
         case .output, .geometry, .metadata, .exited, .role, .error, .inputAck, .status: true
-        case .replay, .replayEnd, .replayPosition, .input, .resize, .sequencedInput, .closeInput: false
+        case .replay, .replayEnd, .replayPosition, .refusal, .input, .resize, .sequencedInput, .closeInput: false
         }
     }
 

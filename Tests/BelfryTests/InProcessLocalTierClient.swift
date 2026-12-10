@@ -32,6 +32,7 @@ struct InProcessLocalTierClient: LocalTierClient {
             case .conflict(let why), .controlled(let why): throw LocalTierError.refused(why)
             case .invalidRequest(let why): throw LocalTierError.invalid(why)
             case .spawnFailed(let why): throw LocalTierError.failed(why)
+            case .refused(let refusal): throw LocalTierError.refused(refusal.message)
             }
         }
     }

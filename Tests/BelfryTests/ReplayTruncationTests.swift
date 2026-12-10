@@ -54,9 +54,31 @@ struct ReplayTruncationTests {
         #expect(throws: StreamReplayRequest.Invalid(message: "resume must be 1 or 0")) {
             try StreamReplayRequest.parse(["since": "1", "resume": "true"])
         }
-        #expect(throws: PTYProviderError.invalidRequest("since must be a byte offset")) {
+        #expect(throws: PTYProviderError.refused(StreamRefusal(reason: "badReplayParams", message: "since must be a byte offset"))) {
             try BelfryServer.replayRequest(["since": "x"])
         }
+    }
+
+    /// The reasons are wire values: pinned as literals, not through the constants.
+    @Test func refusalsCarryTheirReason() throws {
+        #expect(StreamRefusalReason.sincePastEnd == "sincePastEnd")
+        #expect(StreamRefusalReason.offsetsUnsupported == "offsetsUnsupported")
+        #expect(StreamRefusalReason.badReplayParams == "badReplayParams")
+        let refusal = StreamRefusal(reason: "sincePastEnd", message: "since 22 is past the terminal's output (21)")
+        let encoded = StreamFrame.refusal(refusal).encoded()
+        #expect(encoded.first == 16)
+        let object = try #require(try JSONSerialization.jsonObject(with: encoded.dropFirst()) as? [String: String])
+        #expect(object == ["reason": "sincePastEnd", "message": "since 22 is past the terminal's output (21)"])
+        #expect(try StreamFrame(decoding: encoded) == .refusal(refusal))
+        #expect(throws: StreamFrame.DecodeError.malformed(16)) { try StreamFrame(decoding: Data([16]) + bytes("{}")) }
+        #expect(!StreamGate.isLiveServerFrame(.refusal(refusal)))
+        #expect(StreamGate.check(.refusal(refusal), role: .controller) == .refuse(.error("not a client frame")))
+
+        // Over HTTP the text is unchanged; only offsetsUnsupported is a conflict.
+        #expect(BelfryServer.message(for: BelfryServer.offsetsUnsupported) == "this server can't report output offsets")
+        #expect(try BelfryServer.failure(BelfryServer.offsetsUnsupported).status.code == 409)
+        #expect(try BelfryServer.failure(BelfryServer.sincePastEnd(3, 2)).status.code == 400)
+        #expect(BelfryServer.message(for: BelfryServer.sincePastEnd(3, 2)) == "since 3 is past the terminal's output (2)")
     }
 
     @Test func positionsFollowTheBuffer() {
@@ -108,7 +130,7 @@ struct ReplayTruncationTests {
         let created = try await base.create(CreateTerminalRequest(), for: .local("batty"))
         #expect(!provider.tracksOutputOffsets)
         #expect(await provider.outputOffset(of: created.id) == nil)
-        await #expect(throws: PTYProviderError.conflict("this server can't report output offsets")) {
+        await #expect(throws: PTYProviderError.refused(StreamRefusal(reason: "offsetsUnsupported", message: "this server can't report output offsets"))) {
             _ = try await LocalTier(provider: provider).attach(created.id, role: .observer, replay: StreamReplayRequest(since: 0),
                                                                for: .local("batty"), secret: nil)
         }
@@ -141,7 +163,7 @@ struct ReplayTruncationTests {
                 .replayEnd])
 
         // A since past the output is refused before attaching: the controller keeps control.
-        await #expect(throws: PTYProviderError.invalidRequest("since 14 is past the terminal's output (13)")) {
+        await #expect(throws: PTYProviderError.refused(StreamRefusal(reason: "sincePastEnd", message: "since 14 is past the terminal's output (13)"))) {
             _ = try await tier.attach(created.id, role: .controller, replay: StreamReplayRequest(since: 14), for: batty, secret: nil)
         }
         #expect(await third.role == .controller)
@@ -198,6 +220,7 @@ struct ReplayTruncationTests {
             // Past the output: an error frame and 1008, before attaching, so control stays put.
             let ahead = FrameReader(client.stream(created.id, role: .controller, replay: StreamReplayRequest(since: 22)))
             let message = "since 22 is past the terminal's output (21)"
+            #expect(try await ahead.next() == .refusal(StreamRefusal(reason: "sincePastEnd", message: message)))
             #expect(try await ahead.next() == .error(message))
             await #expect(throws: BelfryStreamEnd.policy(reason: message)) { _ = try await ahead.next() }
             #expect(try await resumedFrames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))

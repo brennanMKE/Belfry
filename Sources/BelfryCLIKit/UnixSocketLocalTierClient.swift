@@ -283,6 +283,7 @@ final class SocketStream: LocalTierStream, Sendable {
                         guard case .binary(let buffer) = message,
                               let frame = try? StreamFrame(decoding: buffer.withUnsafeReadableBytes { Data($0) }) else { continue }
                         if !opened {
+                            if case .refusal = frame { continue }
                             if case .error(let message) = frame {
                                 report.yield(.failed(message == "no terminal \(id)" ? .notFound(id) : .refused(message)))
                                 return

@@ -36,7 +36,8 @@ import Testing
         #expect(throws: StreamFrame.DecodeError.malformed(13)) { try StreamFrame(decoding: Data([13, 0])) }
         #expect(throws: StreamFrame.DecodeError.malformed(14)) { try StreamFrame(decoding: Data([14]) + Data("nope".utf8)) }
         #expect(throws: StreamFrame.DecodeError.malformed(15)) { try StreamFrame(decoding: Data([15])) }
-        #expect(throws: StreamFrame.DecodeError.unknownType(16)) { try StreamFrame(decoding: Data([16])) }
+        #expect(throws: StreamFrame.DecodeError.malformed(16)) { try StreamFrame(decoding: Data([16])) }
+        #expect(throws: StreamFrame.DecodeError.unknownType(17)) { try StreamFrame(decoding: Data([17])) }
     }
 
     @Test func gateTreatsSequencedInputAndCloseInputAsControllerFrames() {

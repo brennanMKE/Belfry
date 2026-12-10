@@ -327,7 +327,8 @@ Server to client, always in this order:
 
 Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 5, `role` 6,
 `error` 7, `replay` 8, `replayEnd` 9, `metadata` 10, `sequencedInput` 11, `inputAck` 12,
-`closeInput` 13, `status` 14, `replayPosition` 15 (sent only to a client that asked). Kinds are only ever added, never renumbered; **a client skips a kind
+`closeInput` 13, `status` 14, `replayPosition` 15 (sent only to a client that asked), `refusal`
+16 (just before a refusal's `error` frame, issue 0087). Kinds are only ever added, never renumbered; **a client skips a kind
 it doesn't know** (`BelfryStream` does; the web UI does). Integers are big-endian.
 
 The server builds 1 to 4 itself from the attachment's `replay`, `grid` and `statusReport`, and drops
@@ -451,6 +452,22 @@ control): `since must be a byte offset` (empty, signs, spaces, hex, or past `UIn
 must be 1 or 0`, `resume needs since`, `since <n> is past the terminal's output (<end>)` (a
 `since` from a different terminal, or from before a server restart that lost the terminal), and
 `this server can't report output offsets` (a provider that doesn't track them).
+
+**Refusal reasons (issue 0087).** Each of these refusals sends a `refusal` frame (kind 16) just
+before its `error` frame, JSON `{"reason": "...", "message": "..."}` (`StreamFrame.refusal(StreamRefusal)`),
+with `message` the same text as the `error` frame. Match on `reason`, never the text:
+
+| `reason` (`StreamRefusalReason`) | Refusal | What to do |
+|---|---|---|
+| `sincePastEnd` | `since <n> is past the terminal's output (<end>)` | Reattach with `since=0` |
+| `offsetsUnsupported` | `this server can't report output offsets` | Reattach without `since` |
+| `badReplayParams` | `since must be a byte offset`, `resume must be 1 or 0`, `resume needs since` | A client bug; don't retry |
+
+The `error` frame, the close (1008, reason = the text) and the HTTP status of the same refusal
+through `LocalTier` (`PTYProviderError.refused`: 409 for `offsetsUnsupported`, else 400) are
+unchanged. A server from before 0087 sends no `refusal` frame, and an older client skips the kind,
+so fall back to the text when no `refusal` came. `UnixSocketLocalTierClient` passes over it and
+still reports `LocalTierError.refused(text)`.
 
 **Support check.** A server that takes `since` lists `ServerCapability.streamReplayTruncation`
 (`"stream.replayTruncation"`) in `ServerInfo.capabilities` (`GET /v1/info`, and the local tier's
@@ -1261,6 +1278,16 @@ revision of https://github.com/brennanMKE/Belfry.
   stream": reattach without `since` (or with 0). A client comparing `ServerInfo.capabilities` as a
   whole list will now see the extra entry. A gateway `PTYProvider` that wants the capability
   implements the three members above.
+- 2026-12-10 (#0087): stream replay refusals carry a reason, see "Refusal reasons".
+  BelfryProtocol: `StreamFrame.refusal(StreamRefusal)` (kind 16, JSON `{reason, message}`),
+  `StreamRefusal`, `StreamRefusalReason` (`sincePastEnd`, `offsetsUnsupported`,
+  `badReplayParams`). BelfryServer: `PTYProviderError.refused(StreamRefusal)`, now thrown by
+  `checkReplay`, `LocalTier.attach` and the `since`/`resume` parsing in place of the
+  `conflict`/`invalidRequest` they threw in #0086 (same text). Wire: one extra frame before the
+  `error` frame of those refusals only; no capability, since its presence is the signal. **Batty
+  changes:** on a refused attach, take the `reason` of a `refusal` frame when one arrived and
+  fall back to the text otherwise; an exhaustive `switch` over `PTYProviderError` needs the new
+  case.
 
 ## Later: multiplexed connection
 

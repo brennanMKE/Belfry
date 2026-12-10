@@ -456,6 +456,9 @@ public struct BelfryServer: Sendable {
             (BelfryCloseCode.policy, message)
         }
         logger.notice("\(LogText.refused(code, "stream: " + message), privacy: .public)")
+        if case .refused(let refusal) = error {
+            try await socket.send(binary: ByteBuffer(bytes: StreamFrame.refusal(refusal).encoded()))
+        }
         try await socket.send(binary: ByteBuffer(bytes: StreamFrame.error(message).encoded()))
         try await socket.close(code: WebSocketCloseCode(rawValue: UInt16(code)), reason: closeReason(reason))
     }
@@ -476,7 +479,7 @@ public struct BelfryServer: Sendable {
         do {
             return try StreamReplayRequest.parse(query)
         } catch {
-            throw .invalidRequest(error.message)
+            throw .refused(StreamRefusal(reason: StreamRefusalReason.badReplayParams, message: error.message))
         }
     }
 
@@ -486,17 +489,24 @@ public struct BelfryServer: Sendable {
     public static func checkReplay(_ request: StreamReplayRequest?, _ id: String,
                                    provider: any PTYProvider) async throws(PTYProviderError) {
         guard let request else { return }
-        guard provider.tracksOutputOffsets else { throw .conflict("this server can't report output offsets") }
+        guard provider.tracksOutputOffsets else { throw offsetsUnsupported }
         if let current = await provider.outputOffset(of: id), request.since > current {
-            throw .invalidRequest("since \(request.since) is past the terminal's output (\(current))")
+            throw sincePastEnd(request.since, current)
         }
+    }
+
+    static let offsetsUnsupported = PTYProviderError.refused(
+        StreamRefusal(reason: StreamRefusalReason.offsetsUnsupported, message: "this server can't report output offsets"))
+
+    static func sincePastEnd(_ since: UInt64, _ end: UInt64) -> PTYProviderError {
+        .refused(StreamRefusal(reason: StreamRefusalReason.sincePastEnd, message: "since \(since) is past the terminal's output (\(end))"))
     }
 
     /// After attaching: the attachment must carry its offset. The caller detaches when this throws.
     static func verifyReplay(_ request: StreamReplayRequest?, _ attachment: any TerminalAttachment) throws(PTYProviderError) {
         guard let request else { return }
-        guard let end = attachment.replayEndOffset else { throw .conflict("this server can't report output offsets") }
-        guard request.since <= end else { throw .invalidRequest("since \(request.since) is past the terminal's output (\(end))") }
+        guard let end = attachment.replayEndOffset else { throw offsetsUnsupported }
+        guard request.since <= end else { throw sincePastEnd(request.since, end) }
     }
 
     /// Refuses another observer on a terminal that already has `max`. An unknown id passes, for
@@ -680,6 +690,7 @@ public struct BelfryServer: Sendable {
         case .notPermitted, .conflict, .controlled: 409
         case .spawnFailed: 500
         case .invalidRequest: 400
+        case .refused(let refusal): refusal.reason == StreamRefusalReason.offsetsUnsupported ? 409 : 400
         }
         logger.notice("\(LogText.refused(status, message(for: error)), privacy: .public)")
         return try json(ErrorBody(error: message(for: error)), status: HTTPStatus(code: status))
@@ -699,6 +710,7 @@ public struct BelfryServer: Sendable {
         case .notFound(let id): "no terminal \(id)"
         case .notPermitted(let why): "not permitted: \(why)"
         case .conflict(let why), .spawnFailed(let why), .invalidRequest(let why), .controlled(let why): why
+        case .refused(let refusal): refusal.message
         }
     }
 

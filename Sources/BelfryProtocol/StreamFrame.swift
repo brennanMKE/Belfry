@@ -59,6 +59,32 @@ public struct ReplayPosition: Sendable, Hashable, Codable {
     }
 }
 
+/// Why a `/v1/stream` attach was refused, sent just before the refusal's `.error` frame. The
+/// `.error` text and the close are unchanged; match on `reason` (`StreamRefusalReason`), not the
+/// text. Only refusals with a listed reason send one.
+public struct StreamRefusal: Sendable, Hashable, Codable {
+    public var reason: String
+    /// The same text as the `.error` frame that follows.
+    public var message: String
+
+    public init(reason: String, message: String) {
+        self.reason = reason
+        self.message = message
+    }
+}
+
+/// The `StreamRefusal.reason` values this server sends. Plain strings rather than an enum, so new
+/// reasons reach older clients unchanged.
+public enum StreamRefusalReason {
+    /// `since` is past the terminal's output (a different terminal, or one that restarted under
+    /// the same id). Reattach with `since=0`.
+    public static let sincePastEnd = "sincePastEnd"
+    /// The server can't report output offsets. Reattach without `since`.
+    public static let offsetsUnsupported = "offsetsUnsupported"
+    /// `since` or `resume` is malformed, or `resume` came without `since`.
+    public static let badReplayParams = "badReplayParams"
+}
+
 /// A `/v1/stream` attach's `since` and `resume` query items (`ServerCapability.streamReplayTruncation`).
 public struct StreamReplayRequest: Sendable, Hashable {
     /// The client's last-seen output offset (`StreamOutputCursor.offset`), or 0 on a first attach.
@@ -177,10 +203,13 @@ public enum StreamFrame: Sendable, Equatable {
     /// Server → client: where the replay sits in the terminal's output, sent first (before any
     /// `.replay`) and only to a client that asked with `BelfryPaths.since`. JSON.
     case replayPosition(ReplayPosition)
+    /// Server → client: why the attach was refused, just before the refusal's `.error` frame.
+    /// JSON.
+    case refusal(StreamRefusal)
 
     enum Kind: UInt8 {
         case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd, metadata
-        case sequencedInput, inputAck, closeInput, status, replayPosition
+        case sequencedInput, inputAck, closeInput, status, replayPosition, refusal
     }
 
     public enum DecodeError: Error, Equatable {
@@ -237,6 +266,9 @@ public enum StreamFrame: Sendable, Equatable {
         case .replayPosition(let position):
             data.append(Kind.replayPosition.rawValue)
             data.append((try? BelfryJSON.encoder().encode(position)) ?? Data("{}".utf8))
+        case .refusal(let refusal):
+            data.append(Kind.refusal.rawValue)
+            data.append((try? BelfryJSON.encoder().encode(refusal)) ?? Data("{}".utf8))
         }
         return data
     }
@@ -295,6 +327,11 @@ public enum StreamFrame: Sendable, Equatable {
                 throw .malformed(first)
             }
             self = .replayPosition(position)
+        case .refusal:
+            guard let refusal = try? BelfryJSON.decoder().decode(StreamRefusal.self, from: payload) else {
+                throw .malformed(first)
+            }
+            self = .refusal(refusal)
         }
     }
 
