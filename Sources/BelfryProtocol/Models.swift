@@ -44,7 +44,8 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     /// What the server runs on; nil from older servers.
     public var platform: ServerPlatform?
     /// The data services the server offers, each `name/major` with an optional `+dialect`
-    /// (`host/1`, `logs/1+macos`). Nil from older servers. Clients ignore names they don't know.
+    /// (`host/1`, `logs/1+macos`; parsed by `dataCapabilities`). Nil from older servers. Clients
+    /// ignore names they don't know.
     public var capabilities: [String]?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,
