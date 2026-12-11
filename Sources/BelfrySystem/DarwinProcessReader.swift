@@ -9,22 +9,28 @@ import Foundation
 /// for the owner, name and start time, and for the user's own processes `proc_pidpath` and
 /// `proc_pid_rusage(RUSAGE_INFO_V4)` for CPU time and `phys_footprint`. About 3 µs a process.
 /// One process (`inspect`) adds `PROC_PIDTASKINFO` for threads, `PROC_PIDLISTFDS` for the
-/// descriptor count and `KERN_PROCARGS2` for the arguments, stopping before the environment that
-/// follows them; `openFiles` adds `proc_pidfdinfo(PROC_PIDFDVNODEPATHINFO)` per file. Nothing past
+/// descriptor count, `KERN_PROCARGS2` for the arguments, stopping before the environment that
+/// follows them, and `PROC_PIDVNODEPATHINFO` for the working directory
+/// (`ForegroundProcess.workingDirectory(of:)`; the kernel's path, so the folder itself is never
+/// touched and no privacy prompt can follow); `openFiles` adds `proc_pidfdinfo(PROC_PIDFDVNODEPATHINFO)` per file. Nothing past
 /// `PROC_PIDTBSDINFO` is read for another user's process.
 public struct DarwinProcessReader: ProcessReader {
     /// The effective user whose processes are listed.
     public let uid: uid_t
+    private let workingDirectory: @Sendable (pid_t) -> String?
 
-    public init(uid: uid_t = geteuid()) {
+    /// `workingDirectory` reads one process's folder; tests replace it.
+    public init(uid: uid_t = geteuid(),
+                workingDirectory: @escaping @Sendable (pid_t) -> String? = { ForegroundProcess.workingDirectory(of: $0) }) {
         self.uid = uid
+        self.workingDirectory = workingDirectory
     }
 
     public var groups: [String] { [ProcessesService.Group.path, ProcessesService.Group.cpu, ProcessesService.Group.memory] }
 
     public var detailGroups: [String] {
         groups + [ProcessesService.Group.commandLine, ProcessesService.Group.resident, ProcessesService.Group.threads,
-                  ProcessesService.Group.openFiles]
+                  ProcessesService.Group.openFiles, ProcessesService.Group.workingDirectory]
     }
 
     public var memoryMetric: ProcessMemoryMetric { .physFootprint }
@@ -82,7 +88,7 @@ public struct DarwinProcessReader: ProcessReader {
             cpuNanoseconds: usage.map { Self.timebase().nanoseconds($0.ri_user_time &+ $0.ri_system_time) },
             memoryBytes: usage?.ri_phys_footprint, commandLine: arguments?.commandLine,
             commandLineTruncated: arguments?.truncated ?? false, residentBytes: usage?.ri_resident_size,
-            threadCount: threads, openFileCount: Self.descriptors(pid)?.count))
+            threadCount: threads, openFileCount: Self.descriptors(pid)?.count, workingDirectory: workingDirectory(pid)))
     }
 
     public func openFiles(of pid: Int32, limit: Int) -> ProcessLookup<ProcessOpenFiles> {

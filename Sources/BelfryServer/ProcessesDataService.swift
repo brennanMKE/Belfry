@@ -35,6 +35,10 @@ public final class ProcessesDataService: DataService {
         self.now = now
     }
 
+    public var features: [String] {
+        reader.detailGroups.contains(ProcessesService.Group.workingDirectory) ? [ServerCapability.processesWorkingDirectory] : []
+    }
+
     public func subscribe(_ open: DataOpen, for caller: Caller) async throws(DataError) -> DataSubscriptionPlan {
         switch open.topic {
         case ProcessesService.listTopic: return try subscribeList(open)
@@ -324,7 +328,8 @@ actor ProcessFollower {
             pid: reading.pid, name: reading.name, path: reading.path, cpuPercent: cpuPercent, memoryBytes: reading.memoryBytes,
             startedAt: reading.startedAt, commandLine: reading.commandLine,
             commandLineTruncated: reading.commandLineTruncated ? true : nil, memoryMetric: reader.memoryMetric,
-            residentBytes: reading.residentBytes, threadCount: reading.threadCount, openFileCount: reading.openFileCount)
+            residentBytes: reading.residentBytes, threadCount: reading.threadCount, openFileCount: reading.openFileCount,
+            workingDirectory: reading.workingDirectory)
         last = detail
         lastSeenAt = date
         return ProcessSnapshot(runState: .running, pid: reading.pid, process: detail, lastSeenAt: date, sampledAt: date)

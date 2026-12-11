@@ -383,7 +383,7 @@ import Testing
 
     @Test func theDarwinReaderInspectsOneProcessInProcess() throws {
         let reader = DarwinProcessReader()
-        #expect(reader.detailGroups == ["path", "cpu", "memory", "commandLine", "resident", "threads", "openFiles"])
+        #expect(reader.detailGroups == ["path", "cpu", "memory", "commandLine", "resident", "threads", "openFiles", "workingDirectory"])
         #expect(reader.memoryMetric == .physFootprint)
 
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("belfry-open-\(UUID().uuidString)")

@@ -865,6 +865,41 @@ _ = try await subscription.request(DataRequest(name: GitService.Request.rescan))
   show them as unavailable when a field is absent, as the local view does in a VM. Without the
   capability, keep hiding them.
 
+## Processes: the working directory (issue 0092)
+
+`processes/1` `process` snapshots carry the followed process's current folder in
+`process.workingDirectory` (`ProcessDetail.workingDirectory`), in the `workingDirectory` group
+(`ProcessesService.Group.workingDirectory`):
+
+```json
+"process": {"pid": 4242, "name": "node", "startedAt": "2026-12-10T09:15:02Z",
+            "memoryMetric": "physFootprint", "workingDirectory": "/Users/me/src/app"}
+```
+
+- `workingDirectory` (`String?`) is read every tick, for every target (`terminal`, `pid`,
+  `name`), so a process that changes folder shows the new one on the next snapshot. It is the
+  kernel's resolved path: `/private/tmp`, not `/tmp`, and no symlinks.
+- It is left out when it can't be read: the process is gone or a zombie, or the read failed. An
+  `exited` or `waiting` snapshot keeps the last reading, folder included, like the other fields.
+- **Permissions:** the same as the command line. `processes/1` is offered only to controlOwn
+  devices (observers get host aggregates and no process data), and only the server user's
+  processes are read: another user's process is still `{runState: permissionDenied, pid}` with no
+  folder. The path is never logged.
+- **macOS:** `proc_pidinfo(PROC_PIDVNODEPATHINFO)`, the same read as a terminal's `metadata`
+  folder (`ForegroundProcess.workingDirectory(of:)`). It asks the kernel for the path it holds and
+  never touches the folder, so a folder in ~/Documents or ~/Desktop reports its path without a
+  privacy prompt on the server.
+- **Linux:** `ForegroundProcess.workingDirectory(of:)` already reads `readlink /proc/<pid>/cwd`
+  (a deleted folder reads as absent), but there is no Linux `ProcessReader` yet, so a Linux server
+  serves no `processes/1` at all.
+- **Support check:** a server that reads it lists `ServerCapability.processesWorkingDirectory`
+  (`"processes.workingDirectory"`) in `ServerInfo.capabilities`, right after `processes/1`, and
+  `workingDirectory` in a `process` subscription's `opened.groups`. With the capability, an absent
+  field means "couldn't read it"; without it, the server predates the field.
+- **Client flow (Batty #0935):** show the folder in Process Status for a server when it offers
+  `processes.workingDirectory`, from each snapshot; show it as unavailable when the field is
+  absent. Without the capability, hide the row.
+
 ## Limits
 
 Built and tested (issue 0020; agreed with Batty, its `docs/design/belfry-terminals-ux.md` Revision 3).
@@ -1387,6 +1422,17 @@ revision of https://github.com/brennanMKE/Belfry.
   Wire: three optional fields in `thermal`; nothing removed. Reverses 0046's "no SMC temperature
   or fans". **Batty changes (#0934):** when `info.offers(ServerCapability.hostThermalSensors)`, show
   the temperature and fan tiles for servers. A client comparing `ServerInfo.capabilities` as a
+  whole list sees the extra entry.
+
+- 2026-12-10 (#0092): the working directory in `processes/1` `process`, see "Processes: the
+  working directory". BelfryProtocol: `ProcessDetail.workingDirectory` (optional),
+  `ProcessesService.Group.workingDirectory` (`"workingDirectory"`),
+  `ServerCapability.processesWorkingDirectory` (`"processes.workingDirectory"`), listed after
+  `processes/1`. BelfrySystem: `ProcessDetailReading.workingDirectory`;
+  `DarwinProcessReader(uid:workingDirectory:)` fills it and lists the group. BelfryServer:
+  `ProcessesDataService.features`. Wire: one optional field in `process`; nothing removed.
+  **Batty changes (#0935):** when `info.offers(ServerCapability.processesWorkingDirectory)`, show
+  the folder for a followed server process. A client comparing `ServerInfo.capabilities` as a
   whole list sees the extra entry.
 
 ## Later: multiplexed connection

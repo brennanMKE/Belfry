@@ -40,6 +40,9 @@ public enum ProcessesService {
         public static let threads = "threads"
         /// `process` only: `ProcessDetail.openFileCount` and the `openFiles` request.
         public static let openFiles = "openFiles"
+        /// `process` only: `ProcessDetail.workingDirectory`. Advertised as
+        /// `ServerCapability.processesWorkingDirectory`.
+        public static let workingDirectory = "workingDirectory"
     }
 
     /// The requests on a `process` subscription.
@@ -286,11 +289,15 @@ public struct ProcessDetail: Codable, Sendable, Equatable {
     public var residentBytes: DataBytes?
     public var threadCount: Int?
     public var openFileCount: Int?
+    /// The process's current folder as the kernel resolves it (`/private/tmp`, not `/tmp`), read
+    /// every snapshot. Absent when it can't be read: the process is gone or a zombie, or the
+    /// server has no `ProcessesService.Group.workingDirectory`.
+    public var workingDirectory: String?
 
     public init(pid: Int32, name: String, path: String? = nil, cpuPercent: ProcessCPUPercent? = nil,
                 memoryBytes: DataBytes? = nil, startedAt: Date, commandLine: String? = nil,
                 commandLineTruncated: Bool? = nil, memoryMetric: ProcessMemoryMetric, residentBytes: DataBytes? = nil,
-                threadCount: Int? = nil, openFileCount: Int? = nil) {
+                threadCount: Int? = nil, openFileCount: Int? = nil, workingDirectory: String? = nil) {
         self.pid = pid
         self.name = name
         self.path = path
@@ -303,6 +310,7 @@ public struct ProcessDetail: Codable, Sendable, Equatable {
         self.residentBytes = residentBytes
         self.threadCount = threadCount
         self.openFileCount = openFileCount
+        self.workingDirectory = workingDirectory
     }
 }
 

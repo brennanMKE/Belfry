@@ -64,6 +64,10 @@ public enum ServerCapability {
     /// `fanRPM` (`HostService.Group.thermalSensors`). Listed only alongside a `host/1` entry whose
     /// reader has sensors.
     public static let hostThermalSensors = "host.thermalSensors"
+    /// `processes/1` `process` snapshots can carry `ProcessDetail.workingDirectory`
+    /// (`ProcessesService.Group.workingDirectory`). Listed only alongside a `processes/1` entry
+    /// whose reader fills the group.
+    public static let processesWorkingDirectory = "processes.workingDirectory"
 }
 
 extension ServerInfo {

@@ -118,11 +118,12 @@ public struct ProcessDetailReading: Sendable, Equatable {
     public var residentBytes: DataBytes?
     public var threadCount: Int?
     public var openFileCount: Int?
+    public var workingDirectory: String?
 
     public init(pid: Int32, name: String, path: String? = nil, startedAt: Date, uptimeNanoseconds: UInt64,
                 cpuNanoseconds: UInt64? = nil, memoryBytes: DataBytes? = nil, commandLine: String? = nil,
                 commandLineTruncated: Bool = false, residentBytes: DataBytes? = nil, threadCount: Int? = nil,
-                openFileCount: Int? = nil) {
+                openFileCount: Int? = nil, workingDirectory: String? = nil) {
         self.pid = pid
         self.name = name
         self.path = path
@@ -135,6 +136,7 @@ public struct ProcessDetailReading: Sendable, Equatable {
         self.residentBytes = residentBytes
         self.threadCount = threadCount
         self.openFileCount = openFileCount
+        self.workingDirectory = workingDirectory
     }
 
     /// `arguments` joined with spaces, cut to at most `maxBytes` UTF-8 bytes on a character boundary.
