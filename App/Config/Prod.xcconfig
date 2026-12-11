@@ -9,6 +9,8 @@ BELFRY_VARIANT_CONDITION = BELFRY_VARIANT_PROD
 // `belfry app open`: <scheme>://open/<window>; must equal BelfryVariant.urlScheme.
 BELFRY_URL_SCHEME = belfry
 BELFRY_APPICON = AppIcon
-// Sparkle stays off until the release appcast and its key exist.
-BELFRY_SU_FEED_URL =
+// Sparkle starts only when both are set (SparkleSettings.isConfigured). `$()` keeps the "//" from
+// starting a comment. The public key is the one `generate_keys --account Belfry` printed (the
+// owner's step, scripts/RELEASE.md); scripts/preflight.sh fails a release while it is empty.
+BELFRY_SU_FEED_URL = https:/$()/belfry.sstools.co/appcast.xml
 BELFRY_SU_PUBLIC_ED_KEY =

@@ -9,6 +9,6 @@ BELFRY_VARIANT_CONDITION = BELFRY_VARIANT_BETA
 // `belfry app open`: <scheme>://open/<window>; must equal BelfryVariant.urlScheme.
 BELFRY_URL_SCHEME = belfry-beta
 BELFRY_APPICON = AppIconBeta
-// Sparkle stays off until the beta appcast and its key exist.
+// No Sparkle for Belfry Beta (like Batty Beta): no feed, no key. scripts/preflight.sh checks.
 BELFRY_SU_FEED_URL =
 BELFRY_SU_PUBLIC_ED_KEY =

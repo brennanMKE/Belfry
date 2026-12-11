@@ -20,6 +20,10 @@ scripts/linux-compile-check.sh   # BelfryProtocol and BelfrySystem compile for L
 
 Run both before every commit. Swift 6 language mode, macOS 15+.
 
+Releasing Belfry.app: `scripts/RELEASE.md` (preflight, release, verify, appcast, tag). Agents run
+only `scripts/preflight.sh`, `scripts/release.sh --dry-run` and the other read-only or dry-run steps it
+marks as theirs.
+
 ## Rules
 
 - **The libraries never spawn processes.** PTYs come from a `PTYProvider`; tests use an in-process

@@ -7,15 +7,13 @@
 #                                           no Keychain); Beta by default. The app lands in
 #                                           App/build/<variant>/DerivedData/Build/Products/<Config>/
 #   ./build.sh test                         swift test for the package, BelfryAppKit's tests included
-#   ./build.sh package [beta|prod] --sign [--notarize]
-#                                           THE OWNER'S ONLY: archive Release, signed with the
-#                                           existing Developer ID Application certificate of
-#                                           BELFRY_TEAM_ID (Manual signing; never
-#                                           -allowProvisioningUpdates, never a new certificate),
-#                                           and make dist/<App>-<version>.dmg. --notarize also
-#                                           submits it with notarytool (keychain profile
-#                                           BELFRY_NOTARY_PROFILE) and staples it: only with the
-#                                           owner's go-ahead, each time.
+#   ./build.sh package [beta|prod] [--sign] [--notarize]
+#                                           the release DMG: hands over to scripts/release.sh, the
+#                                           one implementation (see scripts/RELEASE.md). Without
+#                                           --sign, its ad hoc --dry-run; --sign (THE OWNER'S) is
+#                                           Developer ID, Manual signing, existing certificate only;
+#                                           --notarize (the owner's, with go-ahead each time) also
+#                                           notarizes and staples.
 #
 # Prod or Beta is chosen by passing Config/Prod.xcconfig or Config/Beta.xcconfig as an override
 # xcconfig; they set only BELFRY_* values, which only the Belfry target reads.
@@ -85,39 +83,17 @@ case $action in
         swift test --package-path "$REPO"
         ;;
     package)
-        (( sign )) || { print -u2 "package needs --sign: a Developer ID build is the only kind worth packaging"; exit 64; }
-        [[ -n ${BELFRY_TEAM_ID:-} ]] || { print -u2 "set BELFRY_TEAM_ID to the team whose existing Developer ID certificate signs it"; exit 2; }
-        generate
-        archive="$APP_DIR/build/$variant/$app_name.xcarchive"
-        rm -rf "$archive"
-        xcodebuild archive -project "$PROJECT" -scheme Belfry -configuration Release \
-            -destination 'generic/platform=macOS' -derivedDataPath "$DERIVED" -xcconfig "$override" \
-            -archivePath "$archive" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Developer ID Application" DEVELOPMENT_TEAM="$BELFRY_TEAM_ID" \
-            ENABLE_HARDENED_RUNTIME=YES OTHER_CODE_SIGN_FLAGS=--timestamp
-        app="$archive/Products/Applications/$app_name.app"
-        codesign --verify --deep --strict --verbose=2 "$app"
-        load_check "$app"
-        version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
-        mkdir -p "$REPO/dist"
-        dmg="$REPO/dist/${app_name// /-}-$version.dmg"
-        staging=$(mktemp -d "${TMPDIR:-/tmp}/belfry-dmg.XXXXXX")
-        ditto "$app" "$staging/$app_name.app"
-        ln -s /Applications "$staging/Applications"
-        rm -f "$dmg"
-        hdiutil create -volname "$app_name" -srcfolder "$staging" -format UDZO -fs HFS+ "$dmg"
-        rm -rf "$staging"
-        codesign --force --sign "Developer ID Application" --timestamp "$dmg"
-        if (( notarize )); then
-            [[ -n ${BELFRY_NOTARY_PROFILE:-} ]] || { print -u2 "set BELFRY_NOTARY_PROFILE (a notarytool keychain profile)"; exit 2; }
-            xcrun notarytool submit "$dmg" --keychain-profile "$BELFRY_NOTARY_PROFILE" --wait
-            xcrun stapler staple "$dmg"
-            spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+        flags=(--$variant)
+        if (( sign )); then
+            (( notarize )) || flags+=(--no-notarize)
+        else
+            (( notarize )) && { print -u2 -- "--notarize needs --sign"; exit 64; }
+            flags+=(--dry-run)
         fi
-        print "Packaged $dmg"
+        exec "$REPO/scripts/release.sh" "${flags[@]}"
         ;;
     *)
-        print -u2 "usage: build.sh project | build [beta|prod] [--release] | test | package [beta|prod] --sign [--notarize]"
+        print -u2 "usage: build.sh project | build [beta|prod] [--release] | test | package [beta|prod] [--sign] [--notarize]"
         exit 64
         ;;
 esac

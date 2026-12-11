@@ -9,17 +9,20 @@ INFOPLIST_FILE = Config/Info.plist
 GENERATE_INFOPLIST_FILE = NO
 MACOSX_DEPLOYMENT_TARGET = 15.0
 SWIFT_VERSION = 6.0
+// The only place MARKETING_VERSION is set (scripts/preflight.sh fails on any other); it must equal
+// BelfryVersion.string. Releases stamp CURRENT_PROJECT_VERSION at archive time as UTC
+// YYYYMMDDHHMM (scripts/release.sh); the 1 here is for local builds, which Sparkle never sees.
 MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 1
 // Off for ad hoc builds: with it, library validation rejects the embedded Sparkle.framework (ad hoc
-// signatures have no Team ID to match). `build.sh package --sign` turns it on for Developer ID.
+// signatures have no Team ID to match). scripts/release.sh turns it on for Developer ID.
 ENABLE_HARDENED_RUNTIME = NO
 // The Embed phase runs swift build in the package, outside the script sandbox.
 ENABLE_USER_SCRIPT_SANDBOXING = NO
 COMBINE_HIDPI_IMAGES = YES
 
 // Local builds sign ad hoc ("Sign to Run Locally"): no team, no certificate, no Keychain.
-// `build.sh package --sign` (the owner's) overrides these on its command line for Developer ID.
+// scripts/release.sh (the owner's) overrides these on its command line for Developer ID.
 CODE_SIGN_STYLE = Manual
 CODE_SIGN_IDENTITY = -
 DEVELOPMENT_TEAM =

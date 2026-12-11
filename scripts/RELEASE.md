@@ -1,0 +1,269 @@
+# Releasing Belfry.app
+
+The checklist for a release of Belfry.app: a Developer ID signed, notarized, stapled DMG that
+Gatekeeper accepts on a Mac that has never seen it, offered to installed copies by Sparkle. The
+first release is **0.1.0**. The tag `vX.Y.Z` names both the app release and the Swift package
+version (`BelfryVersion.string`).
+
+Modeled on Batty's pipeline (`../Batty/scripts/RELEASE.md`), adapted to XcodeGen: `App/project.yml`
+generates the gitignored `App/Belfry.xcodeproj`, and every script regenerates it first.
+
+## The scripts
+
+| Script | What it does | Who |
+|---|---|---|
+| `scripts/preflight.sh` | Every release gate: credentials, build and tests, versions, Sparkle, website, working tree. `--credentials-only` for "can this Mac release". Reads only. | anyone; `--check-sparkle-key` is the owner's |
+| `scripts/release.sh` | Archive, export, re-sign the helpers, check every signature, keep the dSYMs, DMG, notarize, staple, verify, print the appcast item. | the owner; `--dry-run` anyone |
+| `scripts/check-signatures.sh` | Checks every piece of code in an app one by one (used by `release.sh` and `verify-dmg.sh`). | anyone |
+| `scripts/verify-dmg.sh` | Gatekeeper, notarization, stapling, the quarantined-download case, and every signature in the app. Reads only. | anyone |
+| `scripts/appcast-item.sh` | The Sparkle `<item>`, made from the DMG. Signing reads the Sparkle key. | the owner; `--dry-run` anyone |
+| `scripts/build-number.sh` | The build number a release would get now, against the appcast's newest. | anyone |
+| `scripts/tag-release.sh` | Annotated `vX.Y.Z` tag from `MARKETING_VERSION`; asks before pushing. | the owner (pushing) |
+| `scripts/test-signature-checks.sh` | Proves `check-signatures.sh` catches an unsigned helper, a helper without hardened runtime, an unlisted helper and ad hoc code. | anyone |
+| `App/build.sh package` | Hands over to `release.sh` (`--sign` → Developer ID, `--notarize` → notarized, neither → `--dry-run`). | as `release.sh` |
+
+The website (`website/`, its `appcast.xml` and `downloads/`, and `scripts/deploy-website.sh`) is
+issue 0094.
+
+## Owner or agent
+
+Agents never make or change a certificate, profile or Keychain item, never sign with the
+Developer ID identity, never contact Apple's notary service, never push, tag, deploy or publish.
+
+| Step | Who |
+|---|---|
+| `swift build`, `swift test`, `App/build.sh build prod --release` | agent |
+| `scripts/preflight.sh` (any flags but `--check-sparkle-key`) | agent |
+| `scripts/release.sh --dry-run`, `scripts/appcast-item.sh --dry-run`, `scripts/verify-dmg.sh`, `scripts/test-signature-checks.sh` | agent |
+| Confirming the bundle ids, making the Sparkle key, pasting its public key | **owner** |
+| `scripts/release.sh` (signs with Developer ID, notarizes) and `--no-notarize` | **owner** |
+| `scripts/appcast-item.sh` without `--dry-run` (reads the Sparkle private key) | **owner** |
+| Deploying the website | **owner** |
+| Pushing the tag, `gh release create` | **owner** |
+
+## Credentials
+
+Names and places only; no secret goes in this repo or in a message.
+
+| What | Where | Used by |
+|---|---|---|
+| Developer ID Application: Brennan Stehling (XV8BAAVZ6V), certificate and private key | login Keychain. The one shared certificate (Batty signs with it too). Never make a new one: a second identity with the same name makes `codesign --sign <name>` ambiguous, and revoking one breaks every app signed with it. | `release.sh`, Manual signing |
+| Notary profile `sstools-notary` (override: `BELFRY_NOTARY_PROFILE`) | login Keychain, made by `xcrun notarytool store-credentials` from the App Store Connect API key in `~/.appstoreconnect/` (shared with Batty and Switchyard; Batty's `scripts/RELEASE-CREDENTIALS.md` and `setup-keys.sh` describe making it on a new Mac) | `release.sh` |
+| Sparkle EdDSA private key, account `Belfry` | login Keychain, generic password, service `https://sparkle-project.org`, account `Belfry` | `appcast-item.sh` (`sign_update --account Belfry`) |
+| Sparkle EdDSA public key | `BELFRY_SU_PUBLIC_ED_KEY` in `App/Config/Prod.xcconfig` (public, committed) | the app (`SUPublicEDKey`) |
+| Website deploy access | issue 0094 | `deploy-website.sh` |
+
+`scripts/preflight.sh --credentials-only` checks them on this Mac without reading any secret: it
+lists code-signing identities, reads the certificate's expiry, runs `notarytool history` with the
+profile, and looks up the Sparkle key's Keychain item by its attributes. `--check-sparkle-key`
+also runs `generate_keys --account Belfry -p` (reads the key, may ask for the Keychain) to compare
+its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
+
+## Signing, hardened runtime and entitlements
+
+- **Manual signing only**, with the existing Developer ID Application certificate of team
+  `XV8BAAVZ6V`, passed on `release.sh`'s command line (`CODE_SIGN_STYLE=Manual`,
+  `CODE_SIGN_IDENTITY="Developer ID Application"`, `DEVELOPMENT_TEAM=XV8BAAVZ6V`). Never
+  Automatic signing, never `-allowProvisioningUpdates`. The export is `method developer-id`,
+  `signingStyle manual`. Local builds stay ad hoc (`App/Config/App.xcconfig`).
+- **No provisioning profile.** Nothing in Belfry uses a restricted entitlement.
+- **Hardened runtime on everything** (`--options runtime`), with a secure timestamp.
+- **No entitlements, for the app or for `belfry-host` and `belfry`.** The hardened runtime limits
+  what a process may do to itself (JIT, unsigned memory, DYLD variables, loading libraries signed
+  by another team, being debugged), not what it may start or open:
+  - `fork`/`exec` of shells (BelfryPTYShim): allowed. The shells are other executables with their
+    own signatures; the runtime isn't inherited.
+  - Sockets (the loopback web UI, the paired-device API, the local socket, Bonjour): allowed. Only
+    the App Sandbox limits the network, and Belfry is not sandboxed: a terminal server has to run
+    whatever its owner runs.
+  - Keys: the device key is a CryptoKit Secure Enclave key kept as a file
+    (`FileDeviceKeyStore`), turned into a `SecKey` without a Keychain item, which needs no
+    entitlement (no `keychain-access-groups`, which would need a profile).
+  - Library validation stays on: the helpers link only system libraries, and Sparkle.framework is
+    re-signed with our team by the export.
+  - No `get-task-allow`: notarization rejects it; `check-signatures.sh` fails on it.
+  Batty's broker and host run the same way with no entitlements. Adding one is a reviewed change:
+  it changes what the signature promises and what notarization accepts.
+- **Re-signing.** The export re-signs the code it knows (Sparkle.framework, its XPC services,
+  Autoupdate and Updater.app). Loose Mach-Os in `Contents/Helpers` keep what the Embed phase gave
+  them (Batty #0273), so `release.sh` re-signs everything in `Contents/Helpers`, found by scanning
+  (not a list), inside out, then the app to refresh its seal.
+- **Checking.** `codesign --verify --deep --strict` skips things the notary checks, so
+  `check-signatures.sh` checks every bundle and every Mach-O in the app on its own: valid, the
+  Developer ID Application authority (not Apple Development: same team, wrong certificate), team
+  `XV8BAAVZ6V`, hardened runtime, secure timestamp, no `get-task-allow`; helpers load nothing by
+  `@rpath`; the LaunchAgent's `BundleProgram` exists. `release.sh` stops before notarizing if any
+  fails.
+
+## Version and build number
+
+- `MARKETING_VERSION` is set **only** in `App/Config/App.xcconfig`. Preflight and `release.sh`
+  fail if `App/project.yml`, another xcconfig, the generated project or `App/Config/Info.plist`
+  sets it (or `CURRENT_PROJECT_VERSION`). It must equal `BelfryVersion.string`
+  (`Sources/BelfryProtocol/Status.swift`): one tag names both.
+- Each release's `MARKETING_VERSION` must be greater than the appcast's newest
+  `sparkle:shortVersionString`. Bump both places in one commit: `Bump version to X.Y.Z`.
+- `CFBundleVersion` (Sparkle's `sparkle:version`) is **stamped by `release.sh`** at archive time
+  as UTC `YYYYMMDDHHMM` (Batty #0537), never set by hand; it must be greater than the appcast's
+  newest (checked against `website/appcast.xml` and `main`'s copy). The `1` in `App.xcconfig` is
+  for local builds. `scripts/build-number.sh` shows the number a release would get now.
+
+## One-time setup (the owner, before 0.1.0)
+
+1. **Confirm the bundle ids**: `co.sstools.Belfry` (Belfry.app) and `co.sstools.Belfry.beta`
+   (Belfry Beta.app), and the LaunchAgent labels `co.sstools.Belfry.host` /
+   `co.sstools.Belfry.beta.host`. They can't change after release without breaking updates and
+   Login Items.
+2. **Check the Mac**: `scripts/preflight.sh --credentials-only`. The Developer ID identity and
+   `sstools-notary` are already set up on the Macs that release Batty. Never make a new
+   certificate.
+3. **Make the Sparkle key** (once, ever; on the Mac that releases):
+
+   ```bash
+   App/build.sh build prod          # fetches Sparkle, which carries generate_keys and sign_update
+   App/build/prod/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account Belfry
+   ```
+
+   It stores the private key in the login Keychain and prints the public key. Paste the public key
+   into `App/Config/Prod.xcconfig` as `BELFRY_SU_PUBLIC_ED_KEY = <key>` and commit it. Then back up
+   the private key somewhere safe and offline (`generate_keys --account Belfry -x <file>`; import
+   it on another Mac with `-f <file>`), and delete the exported file from the Mac. **Losing it means
+   installed copies can never be updated** (they'd have to be reinstalled by hand); leaking it lets
+   anyone ship an "update". Confirm with `scripts/preflight.sh --credentials-only --check-sparkle-key`.
+4. **The website** (issue 0094) serves `https://belfry.sstools.co/appcast.xml` (the feed in
+   `App/Config/Prod.xcconfig`) and `https://belfry.sstools.co/downloads/Belfry-X.Y.Z.dmg`.
+
+## Release steps
+
+0. **Preflight** (agent or owner):
+
+   ```bash
+   scripts/preflight.sh
+   ```
+
+   Fix every `[x]`; read the `[!]`s. It builds and tests (`--skip-build` to skip), so it takes a
+   few minutes. Lines marked `(OWNER)` are the owner's to fix.
+
+1. **Version** (agent or owner): bump `MARKETING_VERSION` in `App/Config/App.xcconfig` and
+   `BelfryVersion.string`, commit `Bump version to X.Y.Z`. For 0.1.0 both already say 0.1.0.
+
+2. **Build and tests** (agent): `swift build && swift test` (issue 0088 is a known flake: rerun
+   once), `App/build.sh build prod --release`. All green before going on.
+
+3. **Dry run** (agent): the whole pipeline signed ad hoc, into a temporary folder:
+
+   ```bash
+   scripts/release.sh --dry-run
+   scripts/test-signature-checks.sh <the printed build folder>/release-prod/Export/Belfry.app
+   ```
+
+4. **Release** (**owner**, from a clean `main`):
+
+   ```bash
+   scripts/release.sh
+   ```
+
+   Runs `preflight.sh --credentials-only` first and stops if this Mac can't release. Then the
+   gates (clean tree, versions, build number), archive, export, re-sign, signature checks, bundle
+   checks (bundle id, versions, `SUFeedURL`, `SUPublicEDKey`), load check, dSYMs, DMG, DMG
+   signature, notarization (`notarytool submit --wait`, usually 2-10 minutes), stapling and
+   `verify-dmg.sh`. Output:
+   - `dist/Belfry-X.Y.Z.dmg`
+   - `dist/Belfry-X.Y.Z-<build>-dSYM.zip` and `.txt` (every dSYM, the helpers' included, and
+     their UUIDs). Keep them with the release: they're the only way to symbolicate a crash report.
+     The archive is also copied to `~/Library/Developer/Xcode/Archives/`.
+   - the appcast item (signed with the Sparkle key).
+
+   `scripts/release.sh --no-notarize` does all but notarization: a signing check, not
+   distributable.
+
+5. **Verify** (agent or owner): `scripts/verify-dmg.sh dist/Belfry-X.Y.Z.dmg`. Every check must
+   pass, including the quarantined copy.
+
+6. **Try it on a Mac that has never run it** (owner): a new user account or a spare Mac. Open the
+   DMG, drag Belfry to Applications, open it: no "unidentified developer" warning, no right-click.
+
+7. **Appcast** (**owner**):
+
+   ```bash
+   scripts/appcast-item.sh --insert dist/Belfry-X.Y.Z.dmg
+   ```
+
+   Signs the DMG with the Sparkle key, puts the item first in `website/appcast.xml`, and copies
+   the DMG to `website/downloads/Belfry-X.Y.Z.dmg`. Fill in the item's `<description>` and the
+   changelog entry (`website/changelog.html#vX-Y-Z`), run `scripts/preflight.sh` again (it checks
+   the newest item against its DMG), and commit `website/` (the DMG is gitignored).
+
+8. **Deploy the website** (**owner**): issue 0094's `scripts/deploy-website.sh` (dry run first).
+   Sparkle clients check the feed on their schedule; "Check for Updates" sees it at once.
+
+9. **Tag** (**owner** pushes): `scripts/tag-release.sh`, which tags `vX.Y.Z` (annotated) and asks
+   before pushing.
+
+10. **GitHub release** (**owner**): from the website copy, so both places serve the same file:
+
+    ```bash
+    gh release create vX.Y.Z website/downloads/Belfry-X.Y.Z.dmg --repo brennanMKE/Belfry \
+        --verify-tag --title "X.Y.Z" --notes-file dist/release-notes-X.Y.Z.md
+    ```
+
+## First release (0.1.0) extras
+
+These have never been exercised; do them in this order, Beta first where there's a choice.
+
+- **Bundle ids**: confirmed (one-time setup, step 1).
+- **The first real `SMAppService` registration.** Install the release, turn on "Run belfry-host at
+  login" in Settings, and allow Belfry in System Settings > General > Login Items. Check
+  `launchctl print gui/$(id -u)/co.sstools.Belfry.host` and the Status window.
+- **Migration from `scripts/install-agent.sh`.** On a Mac running install-agent.sh's
+  `co.sstools.belfry-host`, the prod app removes that agent and moves
+  `~/Library/Application Support/Belfry` to `~/Library/Application Support/co.sstools.Belfry`.
+  **That ends every shell that agent serves** (no hand-off across the switch), so close them first
+  (`belfry status` lists them). The migration has only run against temporary folders. Afterwards,
+  the `belfry` CLI outside a Belfry shell still defaults to the old socket (issue 0026, notes).
+- **The update hand-off** (issue 0025): unit-tested only. After 0.1.0 is installed and serving
+  shells, release 0.1.1 (or point a test copy at a test feed) and update through Sparkle; the
+  shells must survive (`belfry status` shows `handoffs` up by one, same pid).
+- **Sparkle under hardened runtime**: on the installed 0.1.0, "Check for Updates" opens Sparkle's
+  window (no update yet). `verify-dmg.sh` has already checked its XPC services, Autoupdate and
+  Updater.app are signed with our team.
+
+## Beta packages
+
+`scripts/release.sh --beta` makes `dist/Belfry-Beta-X.Y.Z.dmg` (Belfry Beta.app,
+`co.sstools.Belfry.beta`) the same way, with the build number stamped but no appcast gates:
+Belfry Beta has no Sparkle (`App/Config/Beta.xcconfig` keeps the feed and key empty; preflight and
+`release.sh` fail if not). `--no-notarize` for a signed Beta to install by hand. Never published.
+
+## Recovery
+
+- **A gate fails before archiving**: nothing was built; fix and re-run.
+- **Build number equal to the appcast's newest**: two releases in one minute; re-run next minute.
+  Lower: check the clock.
+- **`check-signatures.sh` fails after export**: nothing was submitted. The FAIL line names the
+  item. Sparkle items not ours: the export didn't re-sign the framework; re-sign Sparkle's nested
+  code inside out (Autoupdate, Updater.app, `XPCServices/*.xpc`, then the framework) with
+  `--options runtime --timestamp`, keeping `Downloader.xpc`'s entitlements, then the app (see
+  Sparkle's documentation, "Code signing"). A helper is wrong: the scan in `release.sh` missed it;
+  fix the scan, don't add a special case.
+- **Notarization rejected**: `xcrun notarytool log <id> --keychain-profile sstools-notary` (the id
+  is printed). Usual causes: a binary without hardened runtime or timestamp, `get-task-allow`, an
+  unsigned nested binary. Fix, then run `release.sh` again (new build number).
+- **`release.sh` stops after notarization** (stapling, verification): `xcrun stapler staple
+  dist/Belfry.dmg`, `mv` it to `dist/Belfry-X.Y.Z.dmg`, `scripts/verify-dmg.sh`; or run
+  `release.sh` again.
+- **The appcast is wrong after deploying**: fix `website/appcast.xml` (regenerate the item with
+  `appcast-item.sh`, never hand-edit numbers) and deploy again. A released build can't be
+  withdrawn from Macs that installed it; ship a newer one.
+- **The Sparkle key is lost**: restore it from the backup (`generate_keys --account Belfry -f
+  <file>`). Without a backup, installed copies can't verify new updates; a new key needs a new
+  `BELFRY_SU_PUBLIC_ED_KEY` and a manual reinstall by every user.
+- **The certificate expires or is revoked**: renew the existing Developer ID certificate in the
+  owner's Apple account (owner only). Preflight warns 30 days ahead.
+- **`Package.resolved` changed after an app build**: xcodebuild rewrites it (issue 0095).
+  `release.sh` and `preflight.sh` put it back when it was unmodified before; otherwise
+  `git checkout -- Package.resolved`. Never commit that change. Sparkle floats within 2.x until
+  0095 pins it; `release.sh` prints the Sparkle version it shipped and writes it in the dSYM
+  `.txt`.
+- **DMG fails Gatekeeper on the test Mac**: an older unstapled copy may be cached; `spctl
+  --reset-default` or log out and in.

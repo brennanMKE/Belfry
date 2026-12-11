@@ -8,3 +8,4 @@ DerivedData/
 .DS_Store
 App/build/
 dist/
+*.dmg
