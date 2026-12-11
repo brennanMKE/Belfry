@@ -16,6 +16,7 @@
 #                        Keychain item is looked up, attributes only.
 #   --allow-dirty        a working tree with changes is a warning, not a failure
 #   --strict             warnings fail
+#   --allow-major        THE OWNER'S, only when he says so: allow a version >= 1.0.0
 #   BELFRY_NOTARY_PROFILE  notarytool keychain profile (default sstools-notary)
 
 set -uo pipefail
@@ -41,6 +42,7 @@ for arg in "$@"; do
         --check-sparkle-key) check_sparkle_key=1 ;;
         --allow-dirty) allow_dirty=1 ;;
         --strict) strict=1 ;;
+        --allow-major) allow_major=1 ;;
         -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "preflight: unknown flag $arg" >&2; exit 2 ;;
     esac
@@ -185,6 +187,8 @@ if [[ "$(package_version)" == "$version" ]]; then
 else
     fail "BelfryVersion.string ($(package_version), Sources/BelfryProtocol/Status.swift) != MARKETING_VERSION ($version)"
 fi
+refusal=$(major_bump_refusal "$version" "${allow_major:-0}")
+if [[ -n "$refusal" ]]; then fail "$refusal"; else pass "version stays on 0.x (minor bumps only)"; fi
 if git -C "$REPO" rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
     fail "tag v$version already exists: bump MARKETING_VERSION (and BelfryVersion)"
 else

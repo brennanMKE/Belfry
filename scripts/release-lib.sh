@@ -36,6 +36,15 @@ package_version() {
 }
 
 # Prints 1, 0 or -1 as dotted version $1 is greater than, equal to or less than $2.
+# The owner's rule (2026-12-11): Belfry stays on 0.x and bumps the minor (0.9.0 -> 0.10.0); the
+# major goes to 1 only when the owner says so, by passing --allow-major.
+major_bump_refusal() {
+    local version="$1" allow="$2"
+    if [[ "${version%%.*}" != 0 && "$allow" != 1 ]]; then
+        echo "MARKETING_VERSION $version leaves 0.x: Belfry bumps the minor (0.9.0 -> 0.10.0), never the major, until the owner says so (then pass --allow-major)"
+    fi
+}
+
 ver_cmp() {
     local a="${1%%-*}" b="${2%%-*}" i x y
     local IFS=.

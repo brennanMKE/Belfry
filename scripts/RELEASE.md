@@ -101,6 +101,9 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
   fail if `App/project.yml`, another xcconfig, the generated project or `App/Config/Info.plist`
   sets it (or `CURRENT_PROJECT_VERSION`). It must equal `BelfryVersion.string`
   (`Sources/BelfryProtocol/Status.swift`): one tag names both.
+- **Stay on 0.x (the owner's rule, 2026-12-11).** Bump the minor, then the patch: 0.9.0 is followed by
+  0.10.0, never 1.0.0. The major goes to 1 only when the owner says so; until then `preflight.sh` and
+  `release.sh` refuse any version >= 1.0.0 unless given `--allow-major`, which only the owner passes.
 - Each release's `MARKETING_VERSION` must be greater than the appcast's newest
   `sparkle:shortVersionString`. Bump both places in one commit: `Bump version to X.Y.Z`.
 - `CFBundleVersion` (Sparkle's `sparkle:version`) is **stamped by `release.sh`** at archive time

@@ -19,6 +19,7 @@
 #   --allow-dirty                       with --dry-run or --no-notarize only: don't refuse a
 #                                       working tree with changes
 #   --skip-credential-check             skip `preflight.sh --credentials-only` (deliberate)
+#   --allow-major                       THE OWNER'S, only when he says so: allow a version >= 1.0.0
 #
 # Never: a new certificate, Automatic signing, -allowProvisioningUpdates, or any change to the
 # Keychain. Gates: a clean tree, MARKETING_VERSION set only in App/Config/App.xcconfig and equal to
@@ -47,6 +48,7 @@ while (( $# )); do
         --output) output="${2:?--output needs a folder}"; shift ;;
         --allow-dirty) allow_dirty=1 ;;
         --skip-credential-check) skip_credentials=1 ;;
+        --allow-major) allow_major=1 ;;
         -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "release.sh: unknown argument $1" >&2; exit 64 ;;
     esac
@@ -125,6 +127,7 @@ version=$(marketing_version)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "MARKETING_VERSION '$version' in App/Config/App.xcconfig is not X.Y.Z"
 [[ "$(package_version)" == "$version" ]] \
     || die "BelfryVersion.string ($(package_version), Sources/BelfryProtocol/Status.swift) != MARKETING_VERSION ($version); they ship and are tagged together"
+refusal=$(major_bump_refusal "$version" "${allow_major:-0}"); [[ -z "$refusal" ]] || die "$refusal"
 echo "    version $version (App.xcconfig only, equals BelfryVersion)"
 
 build_number=$(release_build_number)
