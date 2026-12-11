@@ -60,6 +60,10 @@ public enum ServerCapability {
     /// A `git/1` `status` subscription takes `GitService.Request.rescan`. Listed only alongside a
     /// `git/1` entry.
     public static let gitRescan = "git.rescan"
+    /// `host/1` snapshots can carry `HostSnapshot.Thermal.cpuTemperatureCelsius`, `fanCount` and
+    /// `fanRPM` (`HostService.Group.thermalSensors`). Listed only alongside a `host/1` entry whose
+    /// reader has sensors.
+    public static let hostThermalSensors = "host.thermalSensors"
 }
 
 extension ServerInfo {

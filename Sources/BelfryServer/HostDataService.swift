@@ -19,6 +19,10 @@ public final class HostDataService: DataService {
         self.now = now
     }
 
+    public var features: [String] {
+        meter.groups.contains(HostService.Group.thermalSensors) ? [ServerCapability.hostThermalSensors] : []
+    }
+
     public func isOffered(to caller: Caller) -> Bool {
         !caller.permissions.isDisjoint(with: [.controlOwn, .observeOthers, .observeLocal])
     }

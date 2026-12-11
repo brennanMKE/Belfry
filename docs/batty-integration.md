@@ -830,6 +830,41 @@ _ = try await subscription.request(DataRequest(name: GitService.Request.rescan))
   `rescan` on the open subscription; keep showing the current state until the next update. Without
   the capability, keep hiding them (or close and reopen the subscription).
 
+## Host: CPU temperature and fans (issue 0091)
+
+`host/1` snapshots (`HostSnapshot`) carry the CPU temperature and fans in `thermal`, beside
+`state`, in the `thermal.sensors` group (`HostService.Group.thermalSensors`):
+
+```json
+"thermal": {"state": "nominal", "cpuTemperatureCelsius": 48.5, "fanCount": 1, "fanRPM": 2566}
+```
+
+- `cpuTemperatureCelsius` (`Double?`): the hottest CPU die sensor, rounded to a tenth.
+- `fanCount` (`Int?`): the host's fans; `0` on a fanless Mac (a MacBook Air) is a reading, not a
+  gap.
+- `fanRPM` (`Double?`): the fastest fan, in whole RPM (a JSON integer on the wire); absent with no
+  fans. An idle Apple silicon fan may read 0.
+- Each is left out when it can't be read, never sent as 0: a virtual machine reads none, a Mac
+  whose SMC won't open sends the temperature without fans. An older server sends only `state`, and
+  an older client ignores the new fields.
+- **macOS:** in-process and unprivileged, nothing spawns (ported from Batty's `SMCThermalReader`,
+  `HIDThermalReader` and `CPUTemperatureAggregation`). The temperature is the max over the Apple
+  silicon IOHID die sensors (`PMU tdie*`, `pACC`/`eACC MTR Temp Sensor*`), falling back to the
+  first SMC key that answers (`Tp*`, `Te05`, `Tf*` on Apple silicon, `TC0*` on Intel). Fans are
+  SMC `FNum` and the fastest `F<n>Ac`. About 30 ms a read on an M4 Pro, mostly IOHID.
+- **Linux:** `HwmonThermalReader` reads `/sys/class/hwmon` (temperature from `coretemp`,
+  `k10temp`, `zenpower` or `cpu_thermal`; every `fan*_input`), but there is no Linux `host/1`
+  reader to put it in yet, so a Linux server sends none of these.
+- **Support check:** a server that reads them lists `ServerCapability.hostThermalSensors`
+  (`"host.thermalSensors"`) in `ServerInfo.capabilities`, right after `host/1`, and
+  `thermal.sensors` in the subscription's `opened.groups`. Like the other `host/1` groups it is
+  listed whenever the server has the reader (every macOS belfry-host), not only when this machine's
+  sensors answer, so a snapshot can still lack the fields (a VM).
+- **Client flow (Batty #0934):** show the CPU temperature and fan tiles for a server when it offers
+  `host.thermalSensors` (or `opened.groups` has `thermal.sensors`); fill them from each snapshot and
+  show them as unavailable when a field is absent, as the local view does in a VM. Without the
+  capability, keep hiding them.
+
 ## Limits
 
 Built and tested (issue 0020; agreed with Batty, its `docs/design/belfry-terminals-ux.md` Revision 3).
@@ -1342,6 +1377,17 @@ revision of https://github.com/brennanMKE/Belfry.
   (#0933):** when `info.offers(ServerCapability.gitRescan)`, show Try Again and Refresh Now for
   servers and send `rescan`; the result comes as the next status update. A client comparing
   `ServerInfo.capabilities` as a whole list sees the extra entry.
+
+- 2026-12-10 (#0091): CPU temperature and fans in `host/1`, see "Host: CPU temperature and fans".
+  BelfryProtocol: `HostSnapshot.Thermal.cpuTemperatureCelsius`, `fanCount`, `fanRPM` (all
+  optional), `HostService.Group.thermalSensors` (`"thermal.sensors"`),
+  `ServerCapability.hostThermalSensors` (`"host.thermalSensors"`), listed after `host/1`.
+  BelfrySystem: `ThermalSensorReader`, `ThermalSensorReading`, `DarwinThermalSensorReader`,
+  `HwmonThermalReader`; `DarwinHostReader(sensors:)`. BelfryServer: `HostDataService.features`.
+  Wire: three optional fields in `thermal`; nothing removed. Reverses 0046's "no SMC temperature
+  or fans". **Batty changes (#0934):** when `info.offers(ServerCapability.hostThermalSensors)`, show
+  the temperature and fan tiles for servers. A client comparing `ServerInfo.capabilities` as a
+  whole list sees the extra entry.
 
 ## Later: multiplexed connection
 

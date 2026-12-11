@@ -8,23 +8,30 @@ import Foundation
 /// The macOS `HostReader`: `host_processor_info` for CPU counters, `host_statistics64` and
 /// `hw.memsize` for memory (used = active + wired + compressed), `vm.swapusage`,
 /// `kern.memorystatus_vm_pressure_level`, `getloadavg`, `kern.boottime` and
-/// `ProcessInfo.thermalState`. All in-process and sub-millisecond.
+/// `ProcessInfo.thermalState`, plus the CPU temperature and fans from `sensors`. All in-process.
 public struct DarwinHostReader: HostReader {
-    public init() {}
+    private let sensors: (any ThermalSensorReader)?
+
+    /// `sensors` nil leaves the `thermal.sensors` group out.
+    public init(sensors: (any ThermalSensorReader)? = DarwinThermalSensorReader()) {
+        self.sensors = sensors
+    }
 
     public var groups: [String] {
         [HostService.Group.memoryFree, HostService.Group.memoryActive, HostService.Group.memoryWired,
          HostService.Group.memoryCompressed, HostService.Group.swap, HostService.Group.pressure, HostService.Group.thermal]
+            + (sensors == nil ? [] : [HostService.Group.thermalSensors])
     }
 
     public func read() throws -> HostReading {
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }
         let ticks = Self.cpuTicks(host)
+        var thermal = HostSnapshot.Thermal(state: Self.thermalState())
+        if let sensors { thermal = sensors.read().applied(to: thermal) }
         return HostReading(coreCount: ticks?.count ?? ProcessInfo.processInfo.processorCount, cpuTicks: ticks,
                            memory: try Self.memory(host), swap: Self.swap(), pressure: Self.pressure(),
-                           load: try Self.load(), thermal: HostSnapshot.Thermal(state: Self.thermalState()),
-                           bootedAt: try Self.bootedAt())
+                           load: try Self.load(), thermal: thermal, bootedAt: try Self.bootedAt())
     }
 
     static func cpuTicks(_ host: host_t) -> [CPUTicks]? {

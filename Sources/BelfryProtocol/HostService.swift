@@ -2,7 +2,8 @@
 
 import Foundation
 
-/// `host/1`: the server's CPU, memory, swap, memory pressure, load, thermal state and uptime.
+/// `host/1`: the server's CPU, memory, swap, memory pressure, load, thermal state, CPU
+/// temperature and fans, and uptime.
 ///
 /// Open `{service: "host", version: 1, topic: "metrics", params: HostParams}`; every snapshot is
 /// a `HostSnapshot`. Offered to devices with controlOwn and to observers (observeOthers or
@@ -27,6 +28,10 @@ public enum HostService {
         public static let swap = "swap"
         public static let pressure = "pressure"
         public static let thermal = "thermal"
+        /// `Thermal.cpuTemperatureCelsius`, `fanCount` and `fanRPM`. Listed whenever the server
+        /// has a sensor reader; a snapshot still leaves out each one it couldn't read (a virtual
+        /// machine reads none).
+        public static let thermalSensors = "thermal.sensors"
     }
 }
 
@@ -114,12 +119,23 @@ public struct HostSnapshot: Codable, Sendable, Equatable {
         }
     }
 
-    /// No temperatures or fans in v1.
+    /// The thermal state and, in the `thermal.sensors` group (`ServerCapability.hostThermalSensors`),
+    /// the CPU temperature and fans. A field that can't be read is absent, never 0.
     public struct Thermal: Codable, Sendable, Equatable {
         public var state: HostThermalState?
+        /// The hottest CPU die sensor in degrees Celsius, to a tenth.
+        public var cpuTemperatureCelsius: Double?
+        /// The fans the host has; 0 on a fanless Mac. Absent when they can't be counted.
+        public var fanCount: Int?
+        /// The fastest fan in whole RPM; absent with no fans or when it can't be read.
+        public var fanRPM: Double?
 
-        public init(state: HostThermalState? = nil) {
+        public init(state: HostThermalState? = nil, cpuTemperatureCelsius: Double? = nil, fanCount: Int? = nil,
+                    fanRPM: Double? = nil) {
             self.state = state
+            self.cpuTemperatureCelsius = cpuTemperatureCelsius
+            self.fanCount = fanCount
+            self.fanRPM = fanRPM
         }
     }
 
