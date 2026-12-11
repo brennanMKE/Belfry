@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Belfry: your Mac's terminals, from your other Macs</title>
+    <meta name="description" content="Belfry serves the terminals on a Mac over a secure, key-pinned HTTPS API, so Batty on another Mac can attach to them. Includes a menu bar app, a passkey-protected web UI behind Tailscale Serve, and a CLI for agents.">
+    <meta property="og:title" content="Belfry">
+    <meta property="og:description" content="Your Mac's terminals, reachable from your other Macs.">
+    <meta property="og:image" content="https://belfry.sstools.co/assets/belfry-icon-512.png">
+    <meta property="og:url" content="https://belfry.sstools.co/">
+    <meta property="og:type" content="website">
+    <link rel="canonical" href="https://belfry.sstools.co/">
+    <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+    <link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="bar">
+        <a class="mark" href="index.html"><img src="assets/favicon-32.png" alt="" width="32" height="32">Belfry</a>
+        <nav aria-label="Site">
+            <a href="index.html" aria-current="page">Overview</a>
+            <a href="security.html">Security</a>
+            <a href="download.html">Download</a>
+            <a href="changelog.html">Changelog</a>
+        </nav>
+    </header>
+
+    <main id="content">
+        <section class="hero">
+            <img src="assets/belfry-icon-256.png" alt="The Belfry icon: a neon bell tower with a bat and a terminal prompt" width="152" height="152">
+            <div>
+                <h1>Belfry</h1>
+                <p class="lede">Your Mac's terminals, reachable from your other Macs.</p>
+                <div class="actions">
+                    <a class="button" href="download.html">Download Belfry 0.1.0</a>
+                    <a href="security.html">How it keeps them yours</a>
+                </div>
+                <p class="note">Coming soon for macOS 15 and later. Free and open source under the MIT license.</p>
+            </div>
+        </section>
+
+        <figure class="route">
+            <div class="scroll">
+            <svg viewBox="0 0 960 340" role="img" aria-labelledby="route-title route-desc">
+                <title id="route-title">How you reach a Mac running Belfry</title>
+                <desc id="route-desc">Batty on your laptop connects to belfry-host on your Mac over mutual TLS with pinned keys. A browser on your tailnet reaches the web UI through Tailscale Serve and signs in with a passkey. On the Mac, belfry-host runs the terminals and data services, and the belfry CLI and Belfry.app talk to it over a local socket.</desc>
+
+                <rect class="node" x="10" y="30" width="250" height="92" rx="12"/>
+                <text class="label" x="30" y="68">Your laptop</text>
+                <text class="sub" x="30" y="94">Batty, paired with your Mac</text>
+
+                <rect class="node" x="10" y="208" width="250" height="92" rx="12"/>
+                <text class="label" x="30" y="246">A browser</text>
+                <text class="sub" x="30" y="272">on a device in your tailnet</text>
+
+                <path class="wire" d="M260 76 H600"/>
+                <circle class="lock" cx="430" cy="76" r="9"/>
+                <text class="tag" x="292" y="62">Mutual TLS, pinned keys</text>
+                <text class="sub" x="292" y="104">paired devices only, port 7622</text>
+
+                <path class="wire web" d="M260 254 H600"/>
+                <circle class="lock web" cx="430" cy="254" r="9"/>
+                <text class="tag web" x="292" y="240">HTTPS via Tailscale Serve</text>
+                <text class="sub" x="292" y="282">your tailnet login and a passkey</text>
+
+                <rect class="node host" x="600" y="10" width="350" height="322" rx="16"/>
+                <text class="label" x="622" y="46">Your Mac: belfry-host</text>
+                <rect class="inner" x="620" y="62" width="310" height="64" rx="8"/>
+                <text class="label small" x="636" y="89">Terminals</text>
+                <text class="sub" x="636" y="112">your shell on real PTYs</text>
+                <rect class="inner" x="620" y="136" width="310" height="64" rx="8"/>
+                <text class="label small" x="636" y="163">Data services</text>
+                <text class="sub" x="636" y="186">metrics, processes, files, git, logs</text>
+                <rect class="inner" x="620" y="210" width="310" height="64" rx="8"/>
+                <text class="label small" x="636" y="237">Web UI on loopback</text>
+                <text class="sub" x="636" y="260">reached only through Tailscale Serve</text>
+                <path class="wire local" d="M636 290 H914"/>
+                <text class="sub" x="636" y="311">belfry CLI and Belfry.app, over a local socket</text>
+            </svg>
+            </div>
+            <figcaption>Belfry runs on the Mac whose terminals you want. Batty on another Mac attaches to them over mutual TLS, trusting nothing but the key it saw when you paired. A browser gets in only through your tailnet and a passkey.</figcaption>
+        </figure>
+
+        <h2>What it does</h2>
+        <div class="split">
+            <div>
+                <h3>Terminals that stay where they run</h3>
+                <p>belfry-host runs your login shell on real PTYs on the Mac they belong to. Closing a view only detaches; the shell keeps running until you end it. Restarting or updating belfry-host hands off to the new binary in place, so your shells carry on.</p>
+            </div>
+            <div>
+                <h3>Batty on your other Mac</h3>
+                <p>Pair once, and Batty can list, open and attach to the Mac's terminals, as the controller or as a read-only observer. When it reattaches, the server replays what it missed, and says so if some of it no longer fits in the buffer.</p>
+            </div>
+            <div>
+                <h3>A web UI behind your tailnet</h3>
+                <p>From a browser on a device in your tailnet, open a terminal on the Mac in a page served by belfry-host. Only your Tailscale login gets through, and only after you sign in with a passkey.</p>
+            </div>
+            <div>
+                <h3>Belfry.app in the menu bar</h3>
+                <p>Run belfry-host at login, see what it serves, pair a device and confirm its code, change a device's permissions or unpair it, open the web UI, and start, stop or restart the server. Quitting the app leaves the server and its shells running.</p>
+            </div>
+        </div>
+
+        <h2>Data for remote views</h2>
+        <div class="prose">
+            <p>Besides terminals, a paired Mac can ask the server about the machine itself, over one connection per device, each service behind that device's permissions.</p>
+        </div>
+        <ul class="services">
+            <li><strong>Host</strong><span>CPU, memory, load and thermal state, with CPU temperature and fans where the Mac reports them.</span></li>
+            <li><strong>Processes</strong><span>The process table, or one process followed over time: a terminal's foreground process or a pid, with its working directory, open files and children.</span></li>
+            <li><strong>Files</strong><span>Check a path or list a folder, without setting off macOS privacy prompts for protected folders.</span></li>
+            <li><strong>Git</strong><span>A repository's status, kept current and rescanned on request, and the diff of a file.</span></li>
+            <li><strong>Logs</strong><span>The system log, live or paged back through history, behind its own permission.</span></li>
+        </ul>
+
+        <h2>For agents</h2>
+        <div class="prose">
+            <p>Every shell belfry-host starts has the <code>belfry</code> command on its <code>PATH</code>. An agent can start a command in a terminal you can watch, wait for it, and read what it printed:</p>
+<pre><code>belfry capabilities
+id=$(belfry create --display build --env-inherit -- make test)
+belfry wait "$id" --exit --timeout 600
+belfry output "$id" --lines 20</code></pre>
+            <p>The CLI talks to belfry-host over a Unix socket that only your user can reach. Pairing, device changes and the web UI's setup code need a person at a terminal: belfry-host refuses them from processes running in agent terminals. Limits on running terminals and on how fast they can be created keep an agent from running a Mac out of them.</p>
+        </div>
+
+        <h2>Open source</h2>
+        <div class="prose">
+            <p>Belfry is a Swift package, MIT licensed, with the server, the client Batty uses and the app in one repository on <a href="https://github.com/brennanMKE/Belfry">GitHub</a>. It is a sibling of <a href="https://batty.sstools.co/">Batty</a>, the macOS terminal multiplexer, from the same developer.</p>
+        </div>
+    </main>
+
+    <footer>
+        <div class="inner">
+            <nav aria-label="Footer">
+                <a href="security.html">Security</a>
+                <a href="download.html">Download</a>
+                <a href="changelog.html">Changelog</a>
+                <a href="privacy.html">Privacy</a>
+                <a href="https://github.com/brennanMKE/Belfry">Source</a>
+                <a href="https://batty.sstools.co/">Batty</a>
+            </nav>
+            <p>&copy; 2026 Brennan Stehling</p>
+        </div>
+    </footer>
+</body>
+</html>
