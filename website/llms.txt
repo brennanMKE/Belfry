@@ -1,0 +1,22 @@
+# Belfry
+
+> Belfry serves the terminals (PTYs) on a Mac over a secure, key-pinned HTTPS API, so Batty on another Mac can attach to them. It includes belfry-host (the server), Belfry.app (a menu bar app), a web UI behind Tailscale Serve and passkeys, and the `belfry` CLI for agents. macOS 15 or later. Belfry 0.1.0 is not released yet.
+
+Agents running in a shell that belfry-host started have `belfry` on their PATH and `BELFRY_SOCKET` set. Run `belfry capabilities`, then `belfry help <verb>`, to create, list, read, send input to, wait on and close terminals on that Mac.
+
+## Docs
+
+- [Overview](https://belfry.sstools.co/): what Belfry is and does
+- [Security](https://belfry.sstools.co/security.html): key pinning, mutual TLS, pairing, permissions, web UI sign-in
+- [Agent CLI](https://github.com/brennanMKE/Belfry/blob/main/docs/agent-cli.md): the `belfry` CLI's verbs, output and exit codes
+- [Batty integration contract](https://github.com/brennanMKE/Belfry/blob/main/docs/batty-integration.md): the wire protocol clients use
+
+## Downloads
+
+- [Download page](https://belfry.sstools.co/download.html): Belfry 0.1.0 for macOS (coming soon)
+
+## Optional
+
+- [Changelog](https://belfry.sstools.co/changelog.html)
+- [Privacy](https://belfry.sstools.co/privacy.html)
+- [Source on GitHub](https://github.com/brennanMKE/Belfry)

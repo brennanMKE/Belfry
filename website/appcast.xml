@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Belfry</title>
+    <link>https://belfry.sstools.co/</link>
+    <description>Updates for Belfry, which serves a Mac's terminals to your other Macs.</description>
+    <language>en</language>
+    <!--
+        Items go below this comment, newest first. Generate each one from the
+        release DMG with scripts/appcast-item.sh; never hand-type an item.
+        No items yet: Belfry 0.1.0 is unreleased.
+    -->
+  </channel>
+</rss>

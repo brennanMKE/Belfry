@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Security: Belfry</title>
+    <meta name="description" content="How Belfry decides who reaches your terminals: pinned keys instead of certificate authorities, mutual TLS, pairing confirmed on both screens, per-device permissions, and a web UI behind Tailscale identity and passkeys.">
+    <link rel="canonical" href="https://belfry.sstools.co/security.html">
+    <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+    <link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="bar">
+        <a class="mark" href="index.html"><img src="assets/favicon-32.png" alt="" width="32" height="32">Belfry</a>
+        <nav aria-label="Site">
+            <a href="index.html">Overview</a>
+            <a href="security.html" aria-current="page">Security</a>
+            <a href="download.html">Download</a>
+            <a href="changelog.html">Changelog</a>
+        </nav>
+    </header>
+
+    <main id="content" class="prose">
+        <h1>Security</h1>
+        <p class="lede">Typing into a terminal is running code as you. Every part of Belfry is built around making sure the one typing is you.</p>
+
+        <h2>Keys you pinned, not certificates you were sold</h2>
+        <p>Each Mac has its own P-256 key and a self-signed certificate. Belfry doesn't consult certificate authorities, hostnames or expiry dates. When two Macs pair, each records the SHA-256 hash of the other's public key, and from then on that hash is the only thing it trusts. The same server works under its <code>.local</code> name, its tailnet name or a bare IP address, and a certificate issued for any of those names by anyone else gets nowhere.</p>
+
+        <h2>Mutual TLS on every connection</h2>
+        <p>Both sides present their certificates. A device the server hasn't paired with fails the TLS handshake before any HTTP is read. The one exception is while you have a pairing window open on the server: then an unpaired device can reach the server's info and the pairing routes, and nothing else. Every request is checked against the paired devices as it arrives, so an unpaired device's open connections stop working at once.</p>
+
+        <h2>Pairing you confirm on both screens</h2>
+        <ol>
+            <li>On the server Mac, you open pairing from Belfry.app or with <code>belfry pair</code>. The window lasts two minutes by default, allows a few attempts, and closes when one device has paired.</li>
+            <li>On the other Mac, Batty starts pairing. The client commits to a random value before seeing the server's, then both sides derive a six-digit code from both keys and both random values.</li>
+            <li>You check that both screens show the same code, and confirm on each. A machine in the middle would have to present its own key, which produces different codes.</li>
+        </ol>
+        <p>Opening pairing and approving it need a person: the CLI insists on a terminal, and belfry-host refuses these requests from processes running inside its agent terminals.</p>
+
+        <h2>Permissions per device</h2>
+        <p>A paired device can do only what its permissions allow, and the server enforces them on every request. You change them in Belfry.app's Devices window or with <code>belfry devices</code>.</p>
+        <table class="facts">
+            <tr><th scope="row">Control its own</th><td>Create terminals, and control and end the ones this device created. On for a new device.</td></tr>
+            <tr><th scope="row">Observe others</th><td>Watch, read only, the terminals other devices created. On for a new device.</td></tr>
+            <tr><th scope="row">Observe local</th><td>Watch, read only, the terminals you opened on the server Mac itself. Off until you turn it on.</td></tr>
+            <tr><th scope="row">Logs</th><td>Read the server's system log. On for a device that can control its own terminals.</td></tr>
+        </table>
+        <p>No device controls or ends a terminal that another device, or you on the server, opened. Unpairing a device or changing its permissions closes its open connections.</p>
+
+        <h2>The web UI: your tailnet, then your passkey</h2>
+        <ul>
+            <li><strong>Loopback only.</strong> belfry-host serves the web UI on 127.0.0.1. Tailscale Serve terminates HTTPS with your tailnet's certificate and forwards to it; nothing else on the network can reach it.</li>
+            <li><strong>Your Tailscale identity.</strong> Every request must come from the tailnet login the server belongs to, as Tailscale Serve reports it.</li>
+            <li><strong>A passkey.</strong> Everything beyond signing in needs a session from a passkey ceremony, with user verification. Adding the first passkey takes a one-time setup code shown only on the server Mac, in Belfry.app or <code>belfry web setup-code</code>; five wrong tries disable it until belfry-host restarts.</li>
+            <li><strong>Strict sessions.</strong> The session cookie is <code>HttpOnly</code>, <code>Secure</code> and <code>SameSite=Strict</code>, lasts at most 12 hours and lives only in the server's memory. Signing out ends open terminal streams. Requests that change anything must carry the page's own origin, and the page can't be framed by another site.</li>
+        </ul>
+
+        <h2>On the Mac itself</h2>
+        <ul>
+            <li>The local socket used by the <code>belfry</code> CLI and Belfry.app sits in a folder only your user can open. The server checks each caller's user id, and the CLI checks the server's before it sends anything.</li>
+            <li>Resources are bounded: running terminals per device and per server, how fast terminals can be created, and observers per terminal. A refusal says which limit was hit and when to try again.</li>
+            <li>Belfry never logs terminal input or output, pairing codes or secrets. Its logs record pairing steps, connections, refusals, and terminals starting and ending.</li>
+        </ul>
+
+        <h2>Optional: binding to your account</h2>
+        <p>belfry-host can also require a token from an OpenID Connect issuer you name, on top of the paired key, so a copied device key alone isn't enough. It is off by default.</p>
+
+        <h2>What Belfry can't protect against</h2>
+        <p>Someone who controls your Tailscale account, your browser or passkey provider, or code already running as your user on the server Mac. Code running as you can already open a shell.</p>
+
+        <h2>Reviews and reports</h2>
+        <p>The browser path was reviewed before release; the findings and the fixes are in <a href="https://github.com/brennanMKE/Belfry/blob/main/docs/security-review-browser.md">the security review</a>. Pairing and the paired-device API are covered by tests but have not had a separate review yet. To report a security problem, contact the developer through <a href="https://github.com/brennanMKE/Belfry">the GitHub repository</a>, and leave exploit details out of anything public.</p>
+    </main>
+
+    <footer>
+        <div class="inner">
+            <nav aria-label="Footer">
+                <a href="index.html">Overview</a>
+                <a href="download.html">Download</a>
+                <a href="changelog.html">Changelog</a>
+                <a href="privacy.html">Privacy</a>
+                <a href="https://github.com/brennanMKE/Belfry">Source</a>
+                <a href="https://batty.sstools.co/">Batty</a>
+            </nav>
+            <p>&copy; 2026 Brennan Stehling</p>
+        </div>
+    </footer>
+</body>
+</html>

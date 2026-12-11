@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Changelog: Belfry</title>
+    <meta name="description" content="What changed in each Belfry release.">
+    <link rel="canonical" href="https://belfry.sstools.co/changelog.html">
+    <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+    <link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="bar">
+        <a class="mark" href="index.html"><img src="assets/favicon-32.png" alt="" width="32" height="32">Belfry</a>
+        <nav aria-label="Site">
+            <a href="index.html">Overview</a>
+            <a href="security.html">Security</a>
+            <a href="download.html">Download</a>
+            <a href="changelog.html" aria-current="page">Changelog</a>
+        </nav>
+    </header>
+
+    <main id="content" class="prose">
+        <h1>Changelog</h1>
+        <p class="lede">What changed in each release. Numbers in parentheses are entries in the project's issue tracker.</p>
+
+        <article class="release" id="v0-1-0">
+            <h2>0.1.0 <span class="badge">Unreleased</span></h2>
+            <p>The first release, not out yet. This entry is a draft and may change before release day.</p>
+
+            <h3>Serving terminals</h3>
+            <ul>
+                <li><strong>belfry-host</strong> runs your login shell on real PTYs and serves them to your other devices. Closing a view detaches; a terminal runs until it is ended. <span class="refs">(#0001)</span></li>
+                <li><strong>Restarts keep every shell.</strong> Restarting or updating belfry-host hands off to the new binary in place, and clients reconnect and get a replay. A restart that would end shells lists them and asks first. <span class="refs">(#0025, #0015)</span></li>
+                <li><strong>Reattaching without losing output.</strong> A client that reconnects gets what it missed, and is told when some of it fell out of the replay buffer. Observers get the terminal's size before the replay, so it draws correctly. <span class="refs">(#0086, #0087, #0089)</span></li>
+                <li><strong>Control only when nobody has it.</strong> A client can ask to become the controller only if no one else is, and recognise its own stale control. <span class="refs">(#0078, #0081, #0082)</span></li>
+                <li><strong>Limits.</strong> Running terminals, creation rate and observers per terminal are bounded per device and per server, and a refusal names the limit and when to retry. <span class="refs">(#0020, #0076)</span></li>
+            </ul>
+
+            <h3>Batty and paired devices</h3>
+            <ul>
+                <li><strong>A paired-device API</strong> on port 7622, mutual TLS with self-signed certificates trusted only by their key pin, found over Bonjour or reached over Tailscale. <span class="refs">(#0007, #0012, #0023, #0031)</span></li>
+                <li><strong>Pairing</strong> confirmed on both screens with a six-digit code, opened and approved from Belfry.app or <code>belfry pair</code>. <span class="refs">(#0008, #0024)</span></li>
+                <li><strong>Per-device permissions</strong>: control its own terminals, observe others', observe the server's local terminals, read logs. <span class="refs">(#0009, #0053, #0072, #0074)</span></li>
+                <li><strong>Optional account binding</strong> to an OpenID Connect issuer you choose, off by default. <span class="refs">(#0013)</span></li>
+            </ul>
+
+            <h3>Data for remote views</h3>
+            <ul>
+                <li><strong>One data connection per device</strong>, carrying subscriptions and requests to the services below. <span class="refs">(#0041, #0042, #0043, #0063)</span></li>
+                <li><strong>Host</strong>: CPU, memory, load, thermal state, CPU temperature and fans. <span class="refs">(#0046, #0091)</span></li>
+                <li><strong>Processes</strong>: the process table, and one process followed with its working directory, open files and children; a pid can be pinned to its start time. <span class="refs">(#0047, #0048, #0083, #0092)</span></li>
+                <li><strong>Files</strong>: check a path or list a folder, without raising macOS privacy prompts for protected folders. <span class="refs">(#0050, #0067, #0075, #0077)</span></li>
+                <li><strong>Git</strong>: a repository's status, rescanned on request, and a file's diff. <span class="refs">(#0051, #0052, #0090)</span></li>
+                <li><strong>Logs</strong>: the system log, streamed live or paged back through history. <span class="refs">(#0054, #0055, #0056, #0085)</span></li>
+                <li>Terminals report their current working directory and foreground process as they change. <span class="refs">(#0045)</span></li>
+            </ul>
+
+            <h3>Web UI</h3>
+            <ul>
+                <li><strong>Terminals in the browser</strong>, served on loopback and shared on your tailnet with Tailscale Serve. <span class="refs">(#0002, #0005)</span></li>
+                <li><strong>Only you get in</strong>: your Tailscale login, then a passkey; the first passkey needs a setup code from the server Mac, shown in Belfry.app or by <code>belfry web setup-code</code>. <span class="refs">(#0003, #0004, #0035, #0036)</span></li>
+                <li>Reviewed for browser control before release, with the findings fixed. <span class="refs">(#0006)</span></li>
+            </ul>
+
+            <h3>Belfry.app</h3>
+            <ul>
+                <li><strong>A menu bar app</strong> that runs belfry-host at login, shows its status, pairs devices, manages their permissions, opens the web UI, and starts, stops and restarts the server. <span class="refs">(#0026, #0033)</span></li>
+                <li><strong>Pairing notifications</strong> with Approve and Reject when a request waits and the Pairing window isn't in front. <span class="refs">(#0034)</span></li>
+                <li><strong>Updates</strong> with Sparkle, followed by an in-place hand-off so shells survive. <span class="refs">(#0026, #0025)</span></li>
+            </ul>
+
+            <h3>For agents and the command line</h3>
+            <ul>
+                <li><strong>The <code>belfry</code> CLI</strong> on every belfry-host shell's <code>PATH</code>, over a Unix socket only your user can reach: create, list, read output, send input, wait, label and close terminals. <span class="refs">(#0010, #0011, #0014, #0022)</span></li>
+                <li><strong><code>belfry status</code></strong> reports what the server runs: version, ports, key pin, terminals, limits, paired devices and their data connections. <span class="refs">(#0029, #0044, #0079)</span></li>
+                <li><code>belfry server start|stop|restart</code>, <code>belfry devices</code> and <code>belfry app open</code>. <span class="refs">(#0024, #0034)</span></li>
+            </ul>
+
+            <h3>Fixes</h3>
+            <ul>
+                <li>A device key or paired-devices file that can't be read is reported, never replaced by an empty one. <span class="refs">(#0017, #0018)</span></li>
+                <li>A working directory starting with <code>~</code> is expanded instead of refused. <span class="refs">(#0032)</span></li>
+                <li>A process that exits immediately is no longer missed. <span class="refs">(#0021)</span></li>
+            </ul>
+        </article>
+    </main>
+
+    <footer>
+        <div class="inner">
+            <nav aria-label="Footer">
+                <a href="index.html">Overview</a>
+                <a href="security.html">Security</a>
+                <a href="download.html">Download</a>
+                <a href="privacy.html">Privacy</a>
+                <a href="https://github.com/brennanMKE/Belfry">Source</a>
+                <a href="https://batty.sstools.co/">Batty</a>
+            </nav>
+            <p>&copy; 2026 Brennan Stehling</p>
+        </div>
+    </footer>
+</body>
+</html>
