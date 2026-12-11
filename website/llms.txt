@@ -1,8 +1,8 @@
 # Belfry
 
-> Belfry serves the terminals (PTYs) on a Mac over a secure, key-pinned HTTPS API, so Batty on another Mac can attach to them. It includes belfry-host (the server), Belfry.app (a menu bar app), a web UI behind Tailscale Serve and passkeys, and the `belfry` CLI for agents. macOS 15 or later. Belfry 0.1.0 is not released yet.
+> Belfry serves the terminals (PTYs) on a computer over a secure, key-pinned HTTPS API, so Batty on a Mac can attach to them. It includes belfry-host (the server), the `belfry` CLI for agents, a web UI behind Tailscale Serve and passkeys, and Belfry.app (a macOS menu bar app). The server runs on macOS 15 or later today; belfry-host and the CLI for Linux (first target: Raspberry Pi 5 on Debian 13, as a systemd user service, without the web UI) are in progress and not released. Belfry 0.1.0 for macOS is not released yet.
 
-Agents running in a shell that belfry-host started have `belfry` on their PATH and `BELFRY_SOCKET` set. Run `belfry capabilities`, then `belfry help <verb>`, to create, list, read, send input to, wait on and close terminals on that Mac.
+Agents running in a shell that belfry-host started have `belfry` on their PATH and `BELFRY_SOCKET` set. Run `belfry capabilities`, then `belfry help <verb>`, to create, list, read, send input to, wait on and close terminals on that machine.
 
 ## Docs
 
@@ -13,7 +13,7 @@ Agents running in a shell that belfry-host started have `belfry` on their PATH a
 
 ## Downloads
 
-- [Download page](https://belfry.sstools.co/download.html): Belfry 0.1.0 for macOS (coming soon)
+- [Download page](https://belfry.sstools.co/download.html): Belfry 0.1.0 for macOS (coming soon); Linux in progress, no download yet
 
 ## Optional
 

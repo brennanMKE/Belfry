@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Download: Belfry</title>
-    <meta name="description" content="Download Belfry for macOS 15 and later. Belfry 0.1.0 is coming soon.">
+    <meta name="description" content="Download Belfry for macOS 15 and later. Belfry 0.1.0 is coming soon; a Linux version of the server and CLI is in progress.">
     <link rel="canonical" href="https://belfry.sstools.co/download.html">
     <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
     <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -34,14 +34,18 @@
             <a class="button pending" href="downloads/Belfry-0.1.0.dmg">Belfry 0.1.0 (coming soon)</a>
         </p>
 
+        <div class="status">
+            <p><strong>Linux is in progress.</strong> belfry-host and the <code>belfry</code> CLI are being ported to Linux, with a Raspberry Pi 5 running Debian 13 as the first target. There is no Linux download yet; it will be listed here and in the <a href="changelog.html">changelog</a> when it ships.</p>
+        </div>
+
         <h2>What you need</h2>
         <table class="facts">
-            <tr><th scope="row">The server Mac</th><td>macOS 15 or later. Install Belfry on each Mac whose terminals you want to reach.</td></tr>
-            <tr><th scope="row">The client</th><td><a href="https://batty.sstools.co/">Batty</a> on your other Mac, in a version with remote terminals. Or a browser, for the web UI.</td></tr>
-            <tr><th scope="row">Tailscale</th><td>Needed for the web UI, and for Batty on a Mac that isn't on the same local network. Both Macs signed in as the same Tailscale user, with HTTPS certificates turned on for the tailnet.</td></tr>
+            <tr><th scope="row">The server</th><td>macOS 15 or later today; Linux is in progress. Install Belfry on each computer whose terminals you want to reach.</td></tr>
+            <tr><th scope="row">The client</th><td><a href="https://batty.sstools.co/">Batty</a> on a Mac, in a version with remote terminals. Or a browser, for the web UI of a macOS server.</td></tr>
+            <tr><th scope="row">Tailscale</th><td>Needed for the web UI, and for Batty when the server isn't on the same local network. The server and the client signed in as the same Tailscale user, with HTTPS certificates turned on for the tailnet.</td></tr>
         </table>
 
-        <h2>Setting it up</h2>
+        <h2>Setting it up on a Mac</h2>
         <ol>
             <li>Open the disk image and drag Belfry to Applications, then open it. It lives in the menu bar.</li>
             <li>In Belfry's Settings, turn on <strong>Run belfry-host at login</strong>, and allow it when macOS asks in Login Items.</li>
@@ -51,8 +55,11 @@
         </ol>
         <p>Belfry.app checks for updates with <a href="https://sparkle-project.org/">Sparkle</a>, from this site's <a href="appcast.xml">appcast</a>. Updating hands belfry-host off to the new version in place, so running shells keep going.</p>
 
+        <h2>On Linux, when it ships</h2>
+        <p>belfry-host will run as a systemd user service that keeps going after you log out, and you will pair and manage devices with the <code>belfry</code> CLI, starting with <code>belfry pair</code>. The first Linux version has no web UI, no menu bar app and no Bonjour, so Batty adds a Linux server by its address or tailnet name. Data services for remote views come to Linux later.</p>
+
         <h2>Building from source</h2>
-        <p>belfry-host and the <code>belfry</code> CLI build with Swift 6.2 on macOS 15. The repository's <a href="https://github.com/brennanMKE/Belfry#readme">README</a> covers running belfry-host by hand and installing it as a launchd agent without the app.</p>
+        <p>belfry-host and the <code>belfry</code> CLI build with Swift 6.2 on macOS 15; Linux build instructions will come with the Linux version. The repository's <a href="https://github.com/brennanMKE/Belfry#readme">README</a> covers running belfry-host by hand and installing it as a launchd agent without the app.</p>
 <pre><code>git clone https://github.com/brennanMKE/Belfry.git
 cd Belfry
 swift build -c release</code></pre>

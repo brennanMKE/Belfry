@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Privacy: Belfry</title>
-    <meta name="description" content="Belfry collects no telemetry. What it stores on your Mac and the network requests it makes.">
+    <meta name="description" content="Belfry collects no telemetry. What it stores on the computers it runs on and the network requests it makes.">
     <link rel="canonical" href="https://belfry.sstools.co/privacy.html">
     <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
     <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -24,30 +24,30 @@
 
     <main id="content" class="prose">
         <h1>Privacy</h1>
-        <p class="lede">Belfry collects no telemetry, no analytics and no crash reports. What it keeps stays on your Mac.</p>
+        <p class="lede">Belfry collects no telemetry, no analytics and no crash reports. What it keeps stays on the computers it runs on.</p>
 
         <h2>Network requests Belfry makes</h2>
         <ul>
-            <li><strong>Update checks.</strong> Belfry.app fetches <a href="appcast.xml">https://belfry.sstools.co/appcast.xml</a> with the Sparkle framework to learn whether a new version exists, and downloads the update when you choose to install it. The request carries the app's name and version in its user agent; Belfry doesn't turn on Sparkle's system profile.</li>
+            <li><strong>Update checks, macOS only.</strong> Belfry.app fetches <a href="appcast.xml">https://belfry.sstools.co/appcast.xml</a> with the Sparkle framework to learn whether a new version exists, and downloads the update when you choose to install it. The request carries the app's name and version in its user agent; Belfry doesn't turn on Sparkle's system profile.</li>
             <li><strong>Your OpenID Connect issuer, only if you set one.</strong> Account binding is off by default. If you turn it on, belfry-host fetches the public keys of the issuer you configured.</li>
         </ul>
-        <p>Everything else is traffic you set up between your own devices: Batty on your other Mac connecting to belfry-host, and your browser reaching the web UI through Tailscale Serve. belfry-host listens for those connections; it doesn't call out to anyone. On the local network it advertises its paired-device API over Bonjour, which you can turn off. To learn its tailnet name it asks the Tailscale app on the same Mac, not a server.</p>
+        <p>Everything else is traffic you set up between your own devices: Batty on your Mac connecting to belfry-host, and your browser reaching the web UI through Tailscale Serve. belfry-host listens for those connections; it doesn't call out to anyone. On macOS it advertises its paired-device API on the local network over Bonjour, which you can turn off; the first Linux version doesn't use Bonjour. To learn its tailnet name it asks Tailscale on the same machine, not a server.</p>
         <p>What runs inside a terminal is yours. A program you start in a Belfry shell can use the network like any other, and Belfry doesn't watch it.</p>
 
-        <h2>What Belfry stores on your Mac</h2>
-        <p>In its data folder, <code>~/Library/Application Support/co.sstools.Belfry/</code> for Belfry.app, or <code>~/Library/Application Support/Belfry/</code> for a belfry-host you installed yourself:</p>
+        <h2>What Belfry stores on the server</h2>
+        <p>In its data folder. On macOS that is <code>~/Library/Application Support/co.sstools.Belfry/</code> for Belfry.app, or <code>~/Library/Application Support/Belfry/</code> for a belfry-host you installed yourself. The Linux version, in progress, will use <code>~/.local/share/Belfry/</code>.</p>
         <table class="facts">
-            <tr><th scope="row"><code>device.key</code></th><td>This Mac's private key. Other Macs pin its public key when they pair.</td></tr>
+            <tr><th scope="row"><code>device.key</code></th><td>This server's private key. Clients pin its public key when they pair. On macOS it is protected by the Secure Enclave where the Mac has one; on Linux it will be a file only your user can read.</td></tr>
             <tr><th scope="row"><code>paired-devices.json</code></th><td>The devices allowed in: name, public-key hash and permissions.</td></tr>
             <tr><th scope="row"><code>passkeys.json</code></th><td>The public keys and names of the web UI's passkeys.</td></tr>
             <tr><th scope="row"><code>status.json</code></th><td>While belfry-host runs: each terminal's id, title, command, process id and start time. Never what was typed or printed. Removed when belfry-host exits.</td></tr>
             <tr><th scope="row"><code>account.json</code></th><td>Only with account binding: the account the server is bound to and the issuer's cached keys.</td></tr>
             <tr><th scope="row"><code>run/belfry.sock</code></th><td>The local socket for the <code>belfry</code> CLI and Belfry.app.</td></tr>
         </table>
-        <p>The files that matter are readable only by your user. Terminal scrollback is kept in belfry-host's memory and is gone when the terminal is forgotten or belfry-host stops. The one exception is a restart that keeps your shells: belfry-host hands its state, scrollback included, to the new binary in a file it deletes from the folder before writing, so no other program can open it by name. Web UI sessions also live only in memory. Belfry.app keeps a few preferences in macOS user defaults, such as which pairing requests it has already notified you about.</p>
+        <p>The files that matter are readable only by your user. Terminal scrollback is kept in belfry-host's memory and is gone when the terminal is forgotten or belfry-host stops. The one exception is a restart that keeps your shells: belfry-host hands its state, scrollback included, to the new binary in a file it deletes from the folder before writing, so no other program can open it by name. Web UI sessions also live only in memory. On macOS, Belfry.app keeps a few preferences in user defaults, such as which pairing requests it has already notified you about.</p>
 
         <h2>Logs</h2>
-        <p>belfry-host writes to the macOS unified log under the subsystem <code>co.sstools.Belfry</code>: pairing steps, connections, refusals, and terminals starting and ending. It never logs terminal input or output, pairing codes or secrets. The logs stay on your Mac unless you share them.</p>
+        <p>On macOS, belfry-host writes to the unified log under the subsystem <code>co.sstools.Belfry</code>. On Linux it will write to standard error, which the systemd journal keeps, with private values redacted. Either way it records pairing steps, connections, refusals, and terminals starting and ending, and never logs terminal input or output, pairing codes or secrets. The logs stay on the server unless you share them.</p>
 
         <h2>This website</h2>
         <p>Static pages with no cookies, analytics, trackers or third-party scripts. The web server keeps standard access logs (IP address, time, the page requested, status, size, referrer and browser user agent) for 14 days, then deletes them.</p>
