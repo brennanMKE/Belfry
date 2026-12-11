@@ -57,6 +57,9 @@ public enum ServerCapability {
     public static let streamGeometryFirst = "stream.geometryFirst"
     /// `logs/1` `show` honours `LogShowParams.until`. Listed only alongside a `logs/1` entry.
     public static let logsShowUntil = "logs.showUntil"
+    /// A `git/1` `status` subscription takes `GitService.Request.rescan`. Listed only alongside a
+    /// `git/1` entry.
+    public static let gitRescan = "git.rescan"
 }
 
 extension ServerInfo {

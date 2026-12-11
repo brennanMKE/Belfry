@@ -799,6 +799,37 @@ The window starts at `since`; `until` (optional) ends it, exclusive:
   that must not lose one can re-ask `[since, oldest + 1 µs)` and dedupe. On `showTooLarge` or
   `timedOut`, halve the window.
 
+## Git: asking for a rescan (issue 0090)
+
+A `git/1` `status` subscription (`GitService`) takes a `rescan` request (`GitService.Request.rescan`)
+with no params; it answers `{}` at once:
+
+```swift
+_ = try await subscription.request(DataRequest(name: GitService.Request.rescan))
+```
+
+- It asks the producer following the subscription's path to scan now: a status scan once the path
+  is in a repository, or the toplevel lookup again while it isn't (so `notARepository` and a
+  lookup that failed `gitUnavailable`, `timedOut` or `failed` are retried too).
+- The limits are unchanged: the scan starts no sooner than max(`minimumScanSpacingSeconds`, twice
+  the last scan) after the last one started, waits out a debounce already under way, and takes one
+  of the server's `maxConcurrentScans` slots. A rescan while a scan is running makes one more run
+  after it. Several rescans before the run starts make one run.
+- The result arrives as a normal `GitStatusUpdate`, and is sent even when it equals the last
+  state (a plain watcher-driven scan that finds nothing new sends nothing). Every subscription
+  sharing that repository's monitor gets it; the hub's one-snapshot-a-second pacing still
+  applies. There is no `loading` update in between.
+- On a protected path the subscription didn't `touch`, it fails `needsPermissionOnServer`, as
+  `diff` does; reopen with `touch` instead.
+- **Support check:** a server that has it lists `ServerCapability.gitRescan` (`"git.rescan"`) in
+  `ServerInfo.capabilities`, right after `git/1`, and only when it serves `git/1`
+  (`info.offers(ServerCapability.gitRescan)`). It is not in the data connection's `hello`. An
+  older server answers `rescan` with `unknownRequest`.
+- **Client flow (Batty #0933):** offer Try Again (after `scanFailed`: `timedOut`, `failed`,
+  `gitUnavailable`) and Refresh Now for a server only when it offers `git.rescan`, and send
+  `rescan` on the open subscription; keep showing the current state until the next update. Without
+  the capability, keep hiding them (or close and reopen the subscription).
+
 ## Limits
 
 Built and tested (issue 0020; agreed with Batty, its `docs/design/belfry-terminals-ux.md` Revision 3).
@@ -1303,6 +1334,14 @@ revision of https://github.com/brennanMKE/Belfry.
   `geometry` and draw the replay as it arrives; otherwise hold the replay until the `geometry`
   after `replayEnd` as now. A client that counts frames before `replayEnd`, or compares
   `ServerInfo.capabilities` as a whole list, sees the extra entry.
+
+- 2026-12-10 (#0090): `git/1` `rescan`, see "Git: asking for a rescan". BelfryProtocol:
+  `GitService.Request.rescan` (`"rescan"`), `ServerCapability.gitRescan` (`"git.rescan"`), listed
+  after `git/1`. BelfryServer: `GitDataService.features`; `ScanScheduler.rescan()`. Wire: one new
+  request on a `status` subscription, answering `{}`; nothing else changes. **Batty changes
+  (#0933):** when `info.offers(ServerCapability.gitRescan)`, show Try Again and Refresh Now for
+  servers and send `rescan`; the result comes as the next status update. A client comparing
+  `ServerInfo.capabilities` as a whole list sees the extra entry.
 
 ## Later: multiplexed connection
 

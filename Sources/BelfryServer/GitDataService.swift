@@ -27,6 +27,7 @@ public final class GitDataService: DataService {
     let scanner: GitScanner
     private let watchers: FolderWatcherFactory
     private let schedule: ScanSchedule
+    private let rescans = GitRescans()
 
     public convenience init(runner: any CommandRunner, home: String, clock: any DataClock = ContinuousDataClock(),
                             watchers: @escaping FolderWatcherFactory = FolderWatchers.system) {
@@ -54,6 +55,8 @@ public final class GitDataService: DataService {
         get async { await repositories.count }
     }
 
+    public var features: [String] { [ServerCapability.gitRescan] }
+
     /// Scans and toplevel lookups run so far, for tests.
     var scansStarted: Int { schedule.gate.started }
 
@@ -75,9 +78,29 @@ public final class GitDataService: DataService {
                                         interval: .seconds(1), updates: { Self.untouchedUpdates() })
         }
         let follower = GitPathFollower(path: path, scanner: scanner, watchers: watchers, schedule: schedule,
-                                       repositories: repositories)
+                                       repositories: repositories, rescans: rescans)
         return DataSubscriptionPlan(opened: DataOpened(service: name, version: version), source: "status \(path)",
                                     interval: .seconds(1), updates: { follower.updates() })
+    }
+
+    /// `rescan`: every producer following the subscription's path scans (or looks its toplevel
+    /// up) as soon as the schedule allows, and sends the result even if it is unchanged.
+    func rescan(on open: DataOpen) async throws(DataError) -> JSONValue {
+        guard let params = try? (open.params ?? .object([:])).decode(GitStatusParams.self),
+              let path = FilesService.expandedPath(params.path, home: home) else {
+            throw DataError(code: .badParams)
+        }
+        if await leftUntouched(path, params) {
+            throw DataError(code: .needsPermissionOnServer, message: Self.untouchedMessage)
+        }
+        for phase in rescans.phases(of: path) {
+            switch phase {
+            case .starting: break
+            case .resolving(let scheduler): await scheduler.rescan()
+            case .following(let toplevel): await repositories.rescan(toplevel)
+            }
+        }
+        return .object([:])
     }
 
     /// Whether `path` is in a protected location the subscription didn't ask to touch.
@@ -431,15 +454,17 @@ final class ScanGate: Sendable {
 /// started. Changes during a run cause one more run. Each run holds a `ScanGate` slot.
 actor ScanScheduler {
     private let schedule: ScanSchedule
-    private let work: @Sendable () async -> Void
+    private let work: @Sendable (_ asked: Bool) async -> Void
     private var pending = true
+    private var asked = false
     private var quietUntil: Duration?
     private var nextStart: Duration = .zero
     private var parked: CheckedContinuation<Void, Never>?
     private var loop: Task<Void, Never>?
     private var stopped = false
 
-    init(schedule: ScanSchedule, work: @escaping @Sendable () async -> Void) {
+    /// `work` is told whether a `rescan()` came since the last run started.
+    init(schedule: ScanSchedule, work: @escaping @Sendable (_ asked: Bool) async -> Void) {
         self.schedule = schedule
         self.work = work
     }
@@ -453,6 +478,15 @@ actor ScanScheduler {
         guard !stopped else { return }
         pending = true
         quietUntil = schedule.clock.now + schedule.debounce
+        parked?.resume()
+        parked = nil
+    }
+
+    /// Asks for a run as soon as the spacing (and any debounce under way) allows.
+    func rescan() {
+        guard !stopped else { return }
+        pending = true
+        asked = true
         parked?.resume()
         parked = nil
     }
@@ -478,9 +512,11 @@ actor ScanScheduler {
             }
             pending = false
             quietUntil = nil
+            let asked = self.asked
+            self.asked = false
             guard await schedule.gate.acquire() else { return }
             let started = clock.now
-            await work()
+            await work(asked)
             schedule.gate.release()
             nextStart = started + max(schedule.minimumSpacing, (clock.now - started) * 2)
         }
@@ -504,6 +540,10 @@ actor GitRepositories {
     }
 
     var count: Int { monitors.count }
+
+    func rescan(_ toplevel: String) async {
+        await monitors[toplevel]?.rescan()
+    }
 
     /// The toplevel's snapshots, the newest first; ending the stream leaves.
     func follow(_ toplevel: String) async -> AsyncStream<Data> {
@@ -576,6 +616,10 @@ actor GitRepositoryMonitor {
         }
     }
 
+    func rescan() async {
+        await scheduler?.rescan()
+    }
+
     func stop() {
         guard !isStopped else { return }
         isStopped = true
@@ -591,9 +635,9 @@ actor GitRepositoryMonitor {
     private func start() {
         let scanner = self.scanner
         let toplevel = self.toplevel
-        let scheduler = ScanScheduler(schedule: schedule) { [weak self] in
+        let scheduler = ScanScheduler(schedule: schedule) { [weak self] asked in
             guard let scan = await scanner.scan(toplevel) else { return }
-            await self?.publish(scan)
+            await self?.publish(scan, resend: asked)
         }
         self.scheduler = scheduler
         watcher = watch([toplevel], scheduler)
@@ -608,7 +652,8 @@ actor GitRepositoryMonitor {
         }
     }
 
-    private func publish(_ scan: GitScan) {
+    /// `resend` sends a state equal to the last one too, so a `rescan` is always answered.
+    private func publish(_ scan: GitScan, resend: Bool) {
         guard !isStopped else { return }
         if let found = scan.filter {
             filter.withLock { $0 = found }
@@ -624,7 +669,7 @@ actor GitRepositoryMonitor {
         comparable.status?.scannedAt = .distantPast
         if var previous = latest?.update {
             previous.status?.scannedAt = .distantPast
-            if previous == comparable { return }
+            if previous == comparable, !resend { return }
         }
         let data: Data
         do {
@@ -648,19 +693,28 @@ struct GitPathFollower: Sendable {
     let watchers: FolderWatcherFactory
     let schedule: ScanSchedule
     let repositories: GitRepositories
+    let rescans: GitRescans
 
     func updates() -> AsyncThrowingStream<Data, any Error> {
         let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let task = Task { await follow(continuation) }
-        continuation.onTermination = { _ in task.cancel() }
+        let phase = LockedValue<GitRescans.Phase>(.starting)
+        let id = rescans.add(path, phase)
+        let task = Task { await follow(continuation, phase) }
+        let rescans = self.rescans, path = self.path
+        continuation.onTermination = { _ in
+            task.cancel()
+            rescans.remove(path, id)
+        }
         return stream
     }
 
-    private func follow(_ continuation: AsyncThrowingStream<Data, any Error>.Continuation) async {
+    private func follow(_ continuation: AsyncThrowingStream<Data, any Error>.Continuation,
+                        _ phase: LockedValue<GitRescans.Phase>) async {
         let encoder = BelfryJSON.encoder()
         guard let loading = try? encoder.encode(GitStatusUpdate.loading) else { return }
         continuation.yield(loading)
-        guard let toplevel = await findToplevel(continuation) else { return }
+        guard let toplevel = await findToplevel(continuation, phase) else { return }
+        phase.withLock { $0 = .following(toplevel) }
         for await data in await repositories.follow(toplevel) {
             continuation.yield(data)
         }
@@ -669,12 +723,13 @@ struct GitPathFollower: Sendable {
 
     /// Looks the toplevel up, again each time the path changes, until there is one; sends what
     /// each failed lookup found. Nil when cancelled.
-    private func findToplevel(_ continuation: AsyncThrowingStream<Data, any Error>.Continuation) async -> String? {
+    private func findToplevel(_ continuation: AsyncThrowingStream<Data, any Error>.Continuation,
+                              _ phase: LockedValue<GitRescans.Phase>) async -> String? {
         let (found, foundContinuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let last = LockedValue<GitStatusUpdate?>(nil)
         let scanner = self.scanner
         let path = self.path
-        let scheduler = ScanScheduler(schedule: schedule) {
+        let scheduler = ScanScheduler(schedule: schedule) { asked in
             switch await scanner.resolve(path) {
             case nil: return
             case .toplevel(let toplevel):
@@ -685,10 +740,11 @@ struct GitPathFollower: Sendable {
                     defer { last = update }
                     return last != update
                 }
-                if changed, let data = try? BelfryJSON.encoder().encode(update) { continuation.yield(data) }
+                if changed || asked, let data = try? BelfryJSON.encoder().encode(update) { continuation.yield(data) }
             }
         }
         let watcher = watchers([path]) { _ in Task { await scheduler.changed() } }
+        phase.withLock { $0 = .resolving(scheduler) }
         await scheduler.start()
         var toplevel: String?
         for await value in found {
@@ -698,6 +754,35 @@ struct GitPathFollower: Sendable {
         await scheduler.stop()
         watcher?.stop()
         return toplevel
+    }
+}
+
+/// What each live path producer is doing, so a `rescan` request, which knows only its
+/// subscription's path, can reach the scheduler that path's updates come from.
+final class GitRescans: Sendable {
+    enum Phase: Sendable {
+        case starting
+        case resolving(ScanScheduler)
+        case following(String)
+    }
+
+    private let producers = Mutex<[String: [UUID: LockedValue<Phase>]]>([:])
+
+    func add(_ path: String, _ phase: LockedValue<Phase>) -> UUID {
+        let id = UUID()
+        producers.withLock { $0[path, default: [:]][id] = phase }
+        return id
+    }
+
+    func remove(_ path: String, _ id: UUID) {
+        producers.withLock { producers in
+            producers[path]?[id] = nil
+            if producers[path]?.isEmpty == true { producers[path] = nil }
+        }
+    }
+
+    func phases(of path: String) -> [Phase] {
+        producers.withLock { $0[path].map { Array($0.values) } ?? [] }.map { $0.withLock { $0 } }
     }
 }
 

@@ -6,9 +6,11 @@ import Foundation
 
 extension GitDataService {
     public func request(_ request: DataRequest, on open: DataOpen, for caller: Caller) async throws(DataError) -> JSONValue {
-        guard open.topic == GitService.statusTopic, request.name == GitService.Request.diff else {
-            throw DataError(code: .unknownRequest, message: "status requests: diff")
+        guard open.topic == GitService.statusTopic,
+              [GitService.Request.diff, GitService.Request.rescan].contains(request.name) else {
+            throw DataError(code: .unknownRequest, message: "status requests: diff, rescan")
         }
+        if request.name == GitService.Request.rescan { return try await rescan(on: open) }
         let params: GitDiffParams
         do {
             params = try (request.params ?? .object([:])).decode(GitDiffParams.self)

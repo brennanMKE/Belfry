@@ -376,7 +376,7 @@ final class ScriptedRunner: CommandRunner, @unchecked Sendable {
         let (events, sink) = AsyncStream<String>.makeStream()
         let workTime = LockedValue<Duration>(.zero)
         let schedule = ScanSchedule(clock: clock, gate: ScanGate(limit: 4), debounce: .milliseconds(400), minimumSpacing: .seconds(1))
-        let scheduler = ScanScheduler(schedule: schedule) {
+        let scheduler = ScanScheduler(schedule: schedule) { _ in
             sink.yield("start \(clock.now)")
             let took = workTime.withLock { $0 }
             if took > .zero { clock.advance(by: took) }
@@ -545,7 +545,7 @@ final class ManualWatchers: @unchecked Sendable {
         let book = try DeviceIdentity.ephemeral(name: "book")
         try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
             let client = server.client(book)
-            #expect(try await client.info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, "git/1"])
+            #expect(try await client.info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, "git/1", ServerCapability.gitRescan])
             let connection = try await client.dataConnection()
             #expect(connection.hello.capabilities == ["git/1"])
 
@@ -713,6 +713,9 @@ final class ManualWatchers: @unchecked Sendable {
                 #expect(try await updates.next()?.value == untouched)
                 #expect(await failure {
                     _ = try await subscription.request(GitService.Request.diff, params: GitDiffParams(file: "a.txt"), as: GitDiff.self)
+                } == .needsPermissionOnServer)
+                #expect(await failure {
+                    _ = try await subscription.request(DataRequest(name: GitService.Request.rescan))
                 } == .needsPermissionOnServer)
                 await subscription.close()
             }

@@ -23,7 +23,13 @@ import Foundation
 /// `maxListBytes` of path text; `totalCount` always counts every entry. Paths are relative to
 /// `GitRepositoryStatus.toplevel`.
 ///
-/// A `status` subscription carries one request, `diff` with `GitDiffParams`, answering `GitDiff`:
+/// A `status` subscription carries two requests. `rescan`, without params, answers `{}` and asks
+/// for a scan now (a toplevel lookup while the path isn't in a repository), still held to the
+/// spacing and the server's scan slots; its result is sent as an update even when it equals the
+/// last one. A server that has it lists `ServerCapability.gitRescan`; on a protected path left
+/// untouched it fails `needsPermissionOnServer`.
+///
+/// `diff` with `GitDiffParams` answers `GitDiff`:
 /// one file's unified diff, as `git diff` prints it, at most `maxDiffBytes`. The file is relative
 /// to the subscription's toplevel and must stay inside it (no `..`, no `.git`, no symlinked folder
 /// leading out). git runs with `--literal-pathspecs --no-ext-diff --no-textconv --no-color`, the
@@ -41,6 +47,8 @@ public enum GitService {
     public enum Request {
         /// `GitDiffParams`; answers `GitDiff`.
         public static let diff = "diff"
+        /// No params; answers `{}`. See `ServerCapability.gitRescan`.
+        public static let rescan = "rescan"
     }
 
     /// The most diff text a `diff` answer carries, in bytes; past it the text is cut at a line end
