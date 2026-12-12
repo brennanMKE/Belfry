@@ -107,8 +107,9 @@ annotate.
   for the person too. `server stop` sends the server SIGTERM, which ends every process; it is
   refused from inside an `agent` terminal (checked by the CLI against the server's running agent
   terminals), asks on a terminal when shells run, and needs `--yes` without one. `server start`
-  kickstarts the login item Belfry.app registered (it fails if there is none); `server restart`
-  is `handoff`. `app open` opens Belfry.app through its URL scheme; `--pairing` needs a terminal.
+  kickstarts the login item Belfry.app registered (it fails if there is none; on Linux it runs
+  `systemctl --user start belfry-host@<tag>` for an enabled unit); `server restart` is `handoff`
+  (refused on Linux for now: hand-off is off there). `app open` opens Belfry.app through its URL scheme; `--pairing` needs a terminal.
 - `web setup-code [--new]` (issue 0035) prints the web UI's one-time setup code for the first
   passkey (`--new` replaces it after it was used or locked by five wrong tries). It is an admin
   route like pairing: a person in a terminal, refused from agent processes, since the code grants
@@ -190,7 +191,8 @@ beta.
   it by hand. `--install` also writes the plist to `~/Library/LaunchAgents` and runs `launchctl
   bootstrap gui/<uid>` (Linux: the `belfry-host@.service` user template, `systemctl --user
   daemon-reload` and `enable --now belfry-host@<tag>`); `create <tag> --install` on an existing
-  instance installs it. `--host-executable` names the belfry-host (default: the one beside the
+  instance installs it. On Linux, where no app registers them, that includes prod and beta
+  (issue 0103). `--host-executable` names the belfry-host (default: the one beside the
   CLI). JSON: `{instance, service: {kind, label, file, contents, commands}, installed, reusedData,
   run, tailscaleServe?}`.
 - `instance remove <tag> [--delete-data]`: boots out and deletes its LaunchAgent (or disables the

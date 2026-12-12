@@ -1,0 +1,20 @@
+# belfry-host@.service: one Belfry host per instance tag, as a systemd user unit (issue 0103).
+# Install to ~/.config/systemd/user/, then: systemctl --user enable --now belfry-host@prod belfry-host@beta
+# `belfry instance create <tag> --install` writes the same template with the path it finds.
+[Unit]
+Description=Belfry host (instance %i)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/belfry-host --instance %i
+Restart=on-failure
+RestartSec=10
+UMask=0077
+# The unit's cgroup holds the host and every shell it serves, so these cap the shells too.
+# Raise them with `systemctl --user edit belfry-host@<tag>` on a machine with room.
+MemoryHigh=384M
+MemoryMax=512M
+TasksMax=512
+
+[Install]
+WantedBy=default.target
