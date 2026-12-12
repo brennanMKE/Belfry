@@ -40,7 +40,8 @@ let package = Package(
             dependencies: [
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "CryptoExtras", package: "swift-crypto"),
-            ]),
+            ],
+            swiftSettings: [.enableExperimentalFeature("CheckImplementationOnly")]),
         // Read-only host readers (CPU, memory, load, thermal); never spawns.
         .target(name: "BelfrySystem", dependencies: ["BelfryProtocol"]),
         .target(

@@ -4,7 +4,10 @@
 // importable because SwiftPM exposes the module maps of transitive C targets. This is the one file
 // that imports it, and only for BoringSSL's EC_POINT and BIGNUM API, so all curve arithmetic is
 // BoringSSL's. See docs/design/pairing-pin.md ("The choice") for the risk and the fallback.
-internal import CCryptoBoringSSL
+// Implementation-only, not `internal`: a debug or -enable-testing build makes clients load a module's
+// internal imports, and on Linux any client that also sees the system OpenSSL (PhotonHTTP's COpenSSL,
+// CNGTCP2) then fails on the clashing struct definitions. swift-crypto imports it the same way.
+@_implementationOnly import CCryptoBoringSSL
 import Crypto
 import Foundation
 
