@@ -29,6 +29,12 @@ public struct ClientIdentity: Sendable, Hashable {
         return localClient.map { .local(client: $0) }
     }
 
+    /// What a provider records as `TerminalInfo.client` (issue 0109): a local client's own name,
+    /// else the name a device declared at create.
+    public func appName(declared: String?) -> String? {
+        localClient ?? declared
+    }
+
     @available(*, deprecated, message: "Use creator")
     public var owner: TerminalOwner? {
         keyHash.map { TerminalOwner(deviceName: deviceName, keyHash: $0) }
@@ -78,20 +84,24 @@ public enum PTYProviderError: Error, Sendable, Equatable {
 
 /// A change to a terminal's annotations, already validated and authorized by the server
 /// (`ProcessAccess`). The provider stores it and tells attached clients: `.labels` in a
-/// `metadata` frame, `.attention` and `.status` in a `status` frame.
+/// `metadata` frame, `.attention` and `.status` in a `status` frame, `.tags` in a `metadata` frame
+/// (`TerminalMetadata.tags`).
 public enum TerminalAnnotation: Sendable, Equatable {
     /// The complete new label set.
     case labels([String: String])
     case attention(TerminalAttention)
     /// Nil clears it.
     case status(TerminalStatus?)
+    /// The complete new tag set, unique and sorted (issue 0109).
+    case tags([String])
 }
 
 /// The seam between Belfry and whatever owns the PTYs: Batty's BattyHost through a gateway, a
 /// test provider, or a standalone one later. Belfry never spawns processes itself.
 public protocol PTYProvider: Sendable {
     func terminals() async -> [TerminalInfo]
-    /// Records `client.creator`, the request's labels, kind and controller policy. Generates the
+    /// Records `client.creator`, `client.appName(declared: request.client)` as `TerminalInfo.client`,
+    /// the request's labels, tags (`TerminalTags.normalized`), kind and controller policy. Generates the
     /// process's secrets (`ProcessSecrets.generate()`), puts the ones in `exportSecrets` and
     /// `BELFRY_TERMINAL_ID` in its environment, keeps them for `secrets(for:)`, and returns them
     /// only here. Throws `conflict` for a kind it can't host. Never logs secrets.
@@ -191,6 +201,8 @@ public enum TerminalStatusLookup {
                 var record = records[id] ?? TerminalRecord(info)
                 record.title = info.title
                 record.labels = info.labels
+                record.client = info.client
+                record.tags = info.tags
                 switch info.state {
                 case .running:
                     record.state = .running

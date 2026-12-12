@@ -182,8 +182,9 @@ public actor ShellProvider: LocalPTYProvider {
         let info = TerminalInfo(id: id, title: request.command ?? shellName, workingDirectory: directory,
                                 command: request.command ?? shellName, pid: process.pid, createdAt: Date(),
                                 columns: Int(grid.columns), rows: Int(grid.rows), pixelWidth: Int(grid.pixelWidth),
-                                pixelHeight: Int(grid.pixelHeight), creator: client.creator, labels: request.labels,
-                                kind: request.kind, controllerPolicy: request.controllerPolicy,
+                                pixelHeight: Int(grid.pixelHeight), creator: client.creator,
+                                client: client.appName(declared: request.client), labels: request.labels,
+                                tags: TerminalTags.normalized(request.tags), kind: request.kind, controllerPolicy: request.controllerPolicy,
                                 purpose: request.purpose ?? .interactive, foregroundPid: process.pid)
         start(Session(info: info, process: process, secrets: secrets, grid: grid))
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
@@ -266,7 +267,8 @@ public actor ShellProvider: LocalPTYProvider {
         let info = TerminalInfo(id: id, title: display, workingDirectory: directory, command: display, pid: process.pid,
                                 createdAt: Date(), columns: Int(grid.columns), rows: Int(grid.rows),
                                 pixelWidth: Int(grid.pixelWidth), pixelHeight: Int(grid.pixelHeight),
-                                creator: client.creator, labels: request.labels, kind: request.kind,
+                                creator: client.creator, client: client.appName(declared: nil), labels: request.labels,
+                                tags: TerminalTags.normalized(request.tags), kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .agent,
                                 foregroundPid: process.pid)
         start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
@@ -304,10 +306,16 @@ public actor ShellProvider: LocalPTYProvider {
         case .status(let status):
             session.info.status = status
             frame = .status(session.info.statusReport)
+        case .tags(let tags):
+            session.info.tags = tags
+            frame = .metadata(TerminalMetadata(tags: tags))
         }
         send(frame, to: Array(session.attachments.keys), in: &session)
         sessions[id] = session
-        if case .labels = annotation { saveRecord(id) }
+        switch annotation {
+        case .labels, .tags: saveRecord(id)
+        case .attention, .status: break
+        }
         changed()
     }
 

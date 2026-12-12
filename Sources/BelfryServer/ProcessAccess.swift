@@ -8,6 +8,8 @@ import Foundation
 ///
 /// - Attention and status need the process's status or control secret.
 /// - Labels need its control secret.
+/// - Tags need what controlling it needs (`checkControl`); the device API also checks the device
+///   may control it (`Caller.check(.control)`).
 /// - On a `creatorOnly` process, controller attach, input and signals need the creator: a device
 ///   creator by its key, a local creator by its client name and the control secret.
 /// - Ending a process is not gated here: the server's user may end any process.
@@ -46,6 +48,21 @@ public struct ProcessAccess: Sendable {
         if let problem = TerminalLabels.problem(with: labels) { throw PTYProviderError.invalidRequest(problem) }
         try await provider.annotate(id, .labels(labels))
         return labels
+    }
+
+    /// Removes, then adds tags, after `checkControl`; returns the new set (issue 0109).
+    @discardableResult
+    public func updateTags(_ id: String, add: [String], remove: [String] = [], by client: ClientIdentity, secret: String?)
+        async throws -> [String] {
+        if let bad = (add + remove).first(where: { !TerminalTags.isValid($0) }) {
+            throw PTYProviderError.invalidRequest("tag \(bad.debugDescription) must be 1 to \(TerminalTags.maxBytes) bytes of [a-z0-9._-]")
+        }
+        let terminal = try await BelfryServer.terminal(id, in: provider)
+        try Self.checkControl(terminal, by: client, secret: secret, secrets: await provider.secrets(for: id))
+        let tags = TerminalTags.applying(add: add, remove: remove, to: terminal.tags)
+        if let problem = TerminalTags.problem(with: tags) { throw PTYProviderError.invalidRequest(problem) }
+        if tags != terminal.tags { try await provider.annotate(id, .tags(tags)) }
+        return tags
     }
 
     /// For controller attach, input and signals.

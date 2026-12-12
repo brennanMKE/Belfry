@@ -41,6 +41,14 @@ struct InProcessLocalTierClient: LocalTierClient {
         await tier.terminals(labels: labels)
     }
 
+    func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo] {
+        await tier.terminals(filter)
+    }
+
+    func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
+        try await Self.map { try await tier.updateTags(id, request, by: identity, secret: secret) }
+    }
+
     func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal {
         try await Self.map { try await tier.create(request, for: identity) }
     }

@@ -45,8 +45,13 @@
     <button id="add-passkey" class="quiet">Add a passkey</button>
     <button id="new-terminal" class="primary">New terminal</button>
   </div>
+  <div class="row">
+    <label for="tag-filter" class="inline">Tag</label>
+    <select id="tag-filter"><option value="">All tags</option></select>
+    <span id="tag-actions" hidden><button id="end-tagged" class="danger">End all with this tag</button></span>
+  </div>
   <table>
-    <thead><tr><th>Title</th><th>Folder</th><th>State</th><th>Clients</th><th>Started</th><th></th></tr></thead>
+    <thead><tr><th>Title</th><th>Folder</th><th>State</th><th>Clients</th><th>Tags</th><th>Started</th><th></th></tr></thead>
     <tbody id="terminals"></tbody>
   </table>
   <p id="empty" class="muted" hidden>No terminals. Start one with New terminal.</p>

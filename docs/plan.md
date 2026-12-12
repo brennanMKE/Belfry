@@ -138,7 +138,10 @@ With 4, `BelfryClient` can drop URLSession, which also removes the 403 quirk.
 Protocol v1 freezes only after the pairing endpoints and the owner/permission fields are in.
 Those (0008, 0009) and the agent-PTY items (0010: labels, `creator` replacing `owner`, `kind`,
 `creatorOnly`, attention and status, sequenced input with acks, per-process secrets) are built;
-frame kinds are only added after the freeze, and clients skip kinds they don't know.
+frame kinds are only added after the freeze, and clients skip kinds they don't know. Fields are
+only added too, each optional on decode: 0109 added `TerminalInfo.client` and `tags`, the create
+fields that set them, `PATCH /v1/terminals/{id}/tags` and the `tag`/`client` list filters
+(capabilities `terminals.tags`, `terminals.client`; see `docs/batty-integration.md`).
 
 ## Phases
 

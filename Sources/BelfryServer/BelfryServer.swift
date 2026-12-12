@@ -318,7 +318,8 @@ public struct BelfryServer: Sendable {
     static func features(of provider: any PTYProvider) -> [String] {
         (provider.attachesIfUncontrolled ? [ServerCapability.streamIfUncontrolled] : [])
             + (provider.tracksOutputOffsets ? [ServerCapability.streamReplayTruncation] : [])
-            + [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus]
+            + [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus,
+               ServerCapability.terminalTags, ServerCapability.terminalClient]
             + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
     }
 
@@ -346,13 +347,16 @@ public struct BelfryServer: Sendable {
                 }
             }
             GET(BelfryPaths.terminals) { request, context in
-                guard let filter = Self.labelFilter(request.string(of: request.query)) else {
-                    return try Self.json(ErrorBody(error: "label filters are key=value"), status: .badRequest)
+                let filter: TerminalFilter
+                do throws(TerminalFilter.FilterError) {
+                    filter = try Self.terminalFilter(request.string(of: request.query))
+                } catch {
+                    return try Self.json(ErrorBody(error: error.message), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
                     return try Self.json(await provider.terminals().filter {
-                        caller.canSee($0) && TerminalLabels.matches($0.labels, filter)
+                        caller.canSee($0) && filter.matches($0)
                     })
                 } catch {
                     return try Self.failure(error)
@@ -416,6 +420,23 @@ public struct BelfryServer: Sendable {
                     try caller.check(.observe, on: try await Self.terminal(id, in: provider))
                     let read = try TerminalOutputReader.request(fromQuery: request.string(of: request.query))
                     return try TerminalOutputReader.response(try await TerminalOutputReader.read(id, read, from: provider))
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
+            PATCH("\(BelfryPaths.terminals)/:id/tags") { request, context in
+                guard let id = context.params["id"] else {
+                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                }
+                guard let change: TerminalTagsRequest = try await Self.decode(request) else {
+                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
+                }
+                do {
+                    let caller = try caller(context)
+                    try caller.check(.control, on: try await Self.terminal(id, in: provider))
+                    let tags = try await ProcessAccess(provider: provider)
+                        .updateTags(id, add: change.add, remove: change.remove, by: caller.identity, secret: nil)
+                    return try Self.json(TerminalTagsResponse(tags: tags))
                 } catch {
                     return try Self.failure(error)
                 }
@@ -808,6 +829,12 @@ public struct BelfryServer: Sendable {
     /// Checks what a create request asks for before the provider sees it.
     public static func validate(_ request: CreateTerminalRequest) throws(PTYProviderError) {
         if let problem = TerminalLabels.problem(with: request.labels) { throw .invalidRequest(problem) }
+        if let problem = request.clientAndTagsProblem { throw .invalidRequest(problem) }
+    }
+
+    /// The `GET /v1/terminals` filters in a query (`TerminalFilter`).
+    static func terminalFilter(_ query: String) throws(TerminalFilter.FilterError) -> TerminalFilter {
+        try TerminalFilter.parse(queryPairs(query))
     }
 
     /// The `label=key=value` filters in a query, or nil when one is malformed.

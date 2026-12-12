@@ -35,6 +35,7 @@ struct Command {
         case "attention": try await attention()
         case "status": try await status()
         case "label": try await label()
+        case "tag": try await tag()
         case "signal": try await signal()
         case "close": try await simple { try await client.terminate($0) }
         case "forget": try await simple { try await client.forget($0) }
@@ -106,6 +107,13 @@ struct Command {
         return labels
     }
 
+    func tags(_ names: [String], flag: String) throws -> [String] {
+        if let bad = names.first(where: { !TerminalTags.isValid($0) }) {
+            throw UsageError("\(flag) needs 1 to \(TerminalTags.maxBytes) bytes of [a-z0-9._-]: \(bad)")
+        }
+        return names
+    }
+
     /// The secret for `scope`: `--secret-file`, else the env. For the status scope the control
     /// secret also works, so it is the fallback. Never from argv.
     func secret(_ scope: SecretScope) throws -> String? {
@@ -140,15 +148,17 @@ struct Command {
             return kind
         }
         let creator = parsed.value("creator")
-        let terminals = try await client.terminals(labels: filter).filter { terminal in
-            TerminalLabels.matches(terminal.labels, filter)
+        let terminalFilter = TerminalFilter(labels: filter, tags: try tags(parsed.all("tag"), flag: "--tag"),
+                                            client: parsed.value("client"))
+        let terminals = try await client.terminals(terminalFilter).filter { terminal in
+            terminalFilter.matches(terminal)
                 && (kind == nil || terminal.kind == kind)
                 && (creator == nil || Format.creatorName(terminal.creator) == creator)
         }
         if json { return try BelfryCLI.encode(terminals) }
         guard !terminals.isEmpty else { return "" }
         let now = context.now()
-        let rows = [["ID", "STATE", "KIND", "CREATOR", "ATTENTION", "IDLE", "TITLE", "LABELS"]]
+        let rows = [["ID", "STATE", "KIND", "CREATOR", "CLIENT", "ATTENTION", "IDLE", "TITLE", "LABELS", "TAGS"]]
             + terminals.map { Format.row($0, now: now) }
         return rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
     }
@@ -202,7 +212,8 @@ struct Command {
                                          workingDirectory: parsed.value("cwd"),
                                          displayName: parsed.value("display") ?? parsed.rest[0],
                                          labels: try labels(parsed.all("label"), flag: "--label"),
-                                         kind: kind, controllerPolicy: policy, exportSecrets: exports)
+                                         kind: kind, controllerPolicy: policy, exportSecrets: exports,
+                                         tags: try tags(parsed.all("tag"), flag: "--tag"))
         if let problem = request.problem { throw UsageError(problem) }
         let created = try await client.create(request)
         if let path = parsed.value("secrets-file") {
@@ -417,6 +428,22 @@ struct Command {
         let labels = try await client.updateLabels(id, LocalLabelsRequest(set: set, remove: remove), secret: try secret(.control))
         if json { return try BelfryCLI.encode(LocalLabelsResponse(labels: labels)) }
         return labels.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)\n" }.joined()
+    }
+
+    /// Any local client may tag; a creator-only process needs the control secret, sent when set.
+    func tag() async throws -> String {
+        try noExtraPositionals(1)
+        let id = try terminalID(parsed.positionals.first)
+        let add = try tags(parsed.all("add"), flag: "--add")
+        let remove = try tags(parsed.all("remove"), flag: "--remove")
+        let tags: [String]
+        if add.isEmpty && remove.isEmpty {
+            tags = try await fetch(id).tags
+        } else {
+            tags = try await client.updateTags(id, TerminalTagsRequest(add: add, remove: remove), secret: try secret(.control))
+        }
+        if json { return try BelfryCLI.encode(TerminalTagsResponse(tags: tags)) }
+        return tags.map { $0 + "\n" }.joined()
     }
 
     func signal() async throws -> String {

@@ -276,8 +276,8 @@ final class CLIFixture: Sendable {
         let review = try await fixture.create(client: "batty", labels: ["role": "review"])
 
         let all = await fixture.run(["list"], now: { build.createdAt.addingTimeInterval(125) })
-        #expect(all.stdout.hasPrefix("ID\tSTATE\tKIND\tCREATOR\tATTENTION\tIDLE\tTITLE\tLABELS\n"))
-        #expect(all.stdout.contains("\(build.id)\trunning\tterminal\tlocal:kolo\tnone\t2m\tclaude\trole=build,task=1\n"))
+        #expect(all.stdout.hasPrefix("ID\tSTATE\tKIND\tCREATOR\tCLIENT\tATTENTION\tIDLE\tTITLE\tLABELS\tTAGS\n"))
+        #expect(all.stdout.contains("\(build.id)\trunning\tterminal\tlocal:kolo\tkolo\tnone\t2m\tclaude\trole=build,task=1\t-\n"))
 
         let filtered = await fixture.run(["list", "--label", "role=build", "--label", "task=1", "--json"])
         let terminals = try BelfryJSON.decoder().decode([TerminalInfo].self, from: Data(filtered.stdout.utf8))

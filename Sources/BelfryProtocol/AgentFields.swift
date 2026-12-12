@@ -114,6 +114,43 @@ public enum TerminalLabels {
     }
 }
 
+/// Plain strings a client attaches to a terminal (issue 0109), separate from labels: set at create
+/// and added or removed later by anyone who may change the terminal. Each tag follows the label
+/// key rules (`[a-z0-9._-]`, 1 to 64 bytes); at most 32. A set: kept unique and sorted.
+public enum TerminalTags {
+    public static let maxCount = 32
+    public static let maxBytes = TerminalLabels.maxKeyBytes
+
+    public static func isValid(_ tag: String) -> Bool {
+        TerminalLabels.isValidKey(tag)
+    }
+
+    /// Why `tags` is invalid, or nil when it is valid. Repeats count once.
+    public static func problem(with tags: [String]) -> String? {
+        let unique = normalized(tags)
+        if unique.count > maxCount { return "at most \(maxCount) tags" }
+        if let bad = unique.first(where: { !isValid($0) }) {
+            return "tag \(bad.debugDescription) must be 1 to \(maxBytes) bytes of [a-z0-9._-]"
+        }
+        return nil
+    }
+
+    /// Unique and sorted.
+    public static func normalized(_ tags: some Sequence<String>) -> [String] {
+        Set(tags).sorted()
+    }
+
+    /// `tags` after removing `remove`, then adding `add`.
+    public static func applying(add: [String], remove: [String], to tags: [String]) -> [String] {
+        normalized(Set(tags).subtracting(remove).union(add))
+    }
+
+    /// Whether `tags` has every tag in `filter` (filters AND together).
+    public static func matches(_ tags: [String], _ filter: [String]) -> Bool {
+        Set(filter).isSubset(of: tags)
+    }
+}
+
 public enum AttentionLevel: String, Codable, Sendable, CaseIterable {
     case none, question, approval, review
 }

@@ -83,6 +83,10 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     let attached: AsyncStream<String>.Continuation
 
     func terminals(labels: [String: String]) async throws -> [TerminalInfo] { try await base.terminals(labels: labels) }
+    func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo] { try await base.terminals(filter) }
+    func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
+        try await base.updateTags(id, request, secret: secret)
+    }
     func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal { try await base.create(request) }
     func terminate(_ id: String) async throws { try await base.terminate(id) }
     func forget(_ id: String) async throws { try await base.forget(id) }

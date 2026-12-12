@@ -50,7 +50,8 @@ actor EchoProvider: LocalPTYProvider {
         let created = try await create(CreateTerminalRequest(workingDirectory: request.workingDirectory, command: request.displayName,
                                                       columns: request.columns, rows: request.rows, labels: request.labels,
                                                       kind: request.kind, controllerPolicy: request.controllerPolicy,
-                                                      exportSecrets: request.exportSecrets, purpose: request.purpose), for: client)
+                                                      exportSecrets: request.exportSecrets, purpose: request.purpose,
+                                                      tags: request.tags), for: client)
         metadata[created.id] = request.clientMetadata
         return created
     }
@@ -92,7 +93,8 @@ actor EchoProvider: LocalPTYProvider {
         let info = TerminalInfo(id: id, title: request.command ?? "echo", workingDirectory: request.workingDirectory,
                                 command: request.command, createdAt: Date(), columns: request.columns,
                                 rows: request.rows, pixelWidth: request.pixelWidth, pixelHeight: request.pixelHeight,
-                                creator: client.creator, labels: request.labels, kind: request.kind,
+                                creator: client.creator, client: client.appName(declared: request.client), labels: request.labels,
+                                tags: TerminalTags.normalized(request.tags), kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .interactive)
         let secrets = ProcessSecrets.generate()
         terminals[id] = Terminal(info: info, secrets: secrets)
@@ -113,6 +115,9 @@ actor EchoProvider: LocalPTYProvider {
         case .status(let status):
             terminal.info.status = status
             frame = .status(terminal.info.statusReport)
+        case .tags(let tags):
+            terminal.info.tags = tags
+            frame = .metadata(TerminalMetadata(tags: tags))
         }
         for attachment in terminal.attachments.values { attachment.continuation.yield(frame) }
         terminals[id] = terminal

@@ -31,7 +31,11 @@ public struct LocalTier: Sendable {
     }
 
     public func terminals(labels: [String: String] = [:]) async -> [TerminalInfo] {
-        await provider.terminals().filter { TerminalLabels.matches($0.labels, labels) }
+        await terminals(TerminalFilter(labels: labels))
+    }
+
+    public func terminals(_ filter: TerminalFilter) async -> [TerminalInfo] {
+        await provider.terminals().filter(filter.matches)
     }
 
     public func terminal(_ id: String) async throws(PTYProviderError) -> TerminalInfo {
@@ -95,6 +99,12 @@ public struct LocalTier: Sendable {
 
     public func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String] {
         try await access.updateLabels(id, set: request.set, remove: request.remove, secret: secret)
+    }
+
+    /// Any local client may tag a process; a `creatorOnly` one needs its creator and control secret.
+    public func updateTags(_ id: String, _ request: TerminalTagsRequest, by client: ClientIdentity, secret: String?)
+        async throws -> [String] {
+        try await access.updateTags(id, add: request.add, remove: request.remove, by: client, secret: secret)
     }
 
     /// The creator's metadata blob; only the creator (by local client name) may read or set it.

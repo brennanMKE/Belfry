@@ -251,10 +251,13 @@ public struct BelfryLocalServer: Sendable {
                 return try BelfryServer.json(await status())
             }
             GET(BelfryPaths.terminals) { request, _ in
-                guard let filter = BelfryServer.labelFilter(request.string(of: request.query)) else {
-                    return try BelfryServer.json(ErrorBody(error: "label filters are key=value"), status: .badRequest)
+                let filter: TerminalFilter
+                do throws(TerminalFilter.FilterError) {
+                    filter = try BelfryServer.terminalFilter(request.string(of: request.query))
+                } catch {
+                    return try BelfryServer.json(ErrorBody(error: error.message), status: .badRequest)
                 }
-                return try BelfryServer.json(await tier.terminals(labels: filter))
+                return try BelfryServer.json(await tier.terminals(filter))
             }
             POST(BelfryPaths.terminals) { request, _ in
                 try await Self.respond {
@@ -330,6 +333,14 @@ public struct BelfryLocalServer: Sendable {
                     let body: LocalLabelsRequest = try await Self.body(request)
                     let labels = try await tier.updateLabels(try Self.id(context), body, secret: Self.secret(request))
                     return try BelfryServer.json(LocalLabelsResponse(labels: labels))
+                }
+            }
+            PATCH("\(BelfryLocalPaths.terminals)/:id/tags") { request, context in
+                try await Self.respond {
+                    let body: TerminalTagsRequest = try await Self.body(request)
+                    let tags = try await tier.updateTags(try Self.id(context), body, by: try Self.client(request),
+                                                         secret: Self.secret(request))
+                    return try BelfryServer.json(TerminalTagsResponse(tags: tags))
                 }
             }
             GET("\(BelfryLocalPaths.terminals)/:id/metadata") { request, context in

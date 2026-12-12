@@ -47,3 +47,9 @@ td.path { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo,
 #term { flex: 1; min-height: 0; padding: 6px 8px; background: #000; display: flex; justify-content: center; align-items: flex-start; overflow: auto; }
 #term .xterm { height: 100%; }
 #term.observer .xterm { height: auto; }
+label.inline { display: inline; margin: 0; }
+select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+tr.group td { padding-top: 16px; border-bottom-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+td.tags { max-width: 220px; }
+.chip { display: inline-block; font-size: 12px; padding: 1px 8px; margin: 1px 4px 1px 0; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
+.chip:hover { color: var(--ink); border-color: var(--accent); }

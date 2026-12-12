@@ -35,13 +35,18 @@ enum Format {
         labels.isEmpty ? "-" : labels.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
     }
 
+    static func tags(_ tags: [String]) -> String {
+        tags.isEmpty ? "-" : tags.joined(separator: ",")
+    }
+
     static func oneLine(_ text: String) -> String {
         text.split(whereSeparator: \.isNewline).joined(separator: " ").replacingOccurrences(of: "\t", with: " ")
     }
 
     static func row(_ terminal: TerminalInfo, now: Date) -> [String] {
-        [terminal.id, state(terminal.state), terminal.kind.rawValue, creator(terminal.creator),
-         terminal.attention.level.rawValue, idle(terminal, now: now), oneLine(terminal.title), labels(terminal.labels)]
+        [terminal.id, state(terminal.state), terminal.kind.rawValue, creator(terminal.creator), terminal.client ?? "-",
+         terminal.attention.level.rawValue, idle(terminal, now: now), oneLine(terminal.title), labels(terminal.labels),
+         tags(terminal.tags)]
     }
 
     /// Time since the last input or output (or the start, when neither) of a running process,
@@ -65,10 +70,12 @@ enum Format {
             "state: \(state(terminal.state))",
             "kind: \(terminal.kind.rawValue)",
             "creator: \(creator(terminal.creator))",
+            "client: \(terminal.client ?? "-")",
             "controller: \(terminal.controller ?? "-") (policy \(terminal.controllerPolicy.rawValue), \(terminal.observerCount) observers)",
             "attention: \(oneLine(attention(terminal.attention)))",
             "status: \(terminal.status.map { "\($0.schema) (\($0.body.utf8.count) bytes)" } ?? "-")",
             "labels: \(labels(terminal.labels))",
+            "tags: \(tags(terminal.tags))",
             "grid: \(terminal.columns)x\(terminal.rows)",
         ]
         if let command = terminal.command { lines.append("command: \(oneLine(command))") }

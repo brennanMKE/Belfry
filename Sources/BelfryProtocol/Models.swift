@@ -17,7 +17,8 @@ public enum BelfryProtocolVersion {
 
 public enum BelfryPaths {
     public static let info = "/v1/info"
-    /// GET takes repeated `label=key=value` filters, ANDed.
+    /// GET takes repeated `label=key=value` and `tag=name` filters and one `client=name`, all
+    /// ANDed (`TerminalFilter`).
     public static let terminals = "/v1/terminals"
     /// WebSocket; query `terminal=<id>&role=controller|observer`, and `ifUncontrolled=1` with
     /// `role=controller` to take control only when nobody else holds it (else close 4002,
@@ -44,6 +45,10 @@ public enum BelfryPaths {
     public static func forget(_ id: String) -> String { "\(terminals)/\(id)/forget" }
     /// GET with `TerminalOutputRequest.query`: recent output without attaching.
     public static func output(_ id: String) -> String { "\(terminals)/\(id)/output" }
+    /// PATCH `TerminalTagsRequest`, answered with `TerminalTagsResponse` (issue 0109). Needs the
+    /// same permission as controlling the terminal: on the device API, the creating device with
+    /// `controlOwn`.
+    public static func tags(_ id: String) -> String { "\(terminals)/\(id)/tags" }
 }
 
 /// Feature entries in `ServerInfo.capabilities`. A server that predates one ignores the request
@@ -86,6 +91,15 @@ public enum ServerCapability {
     /// PIN pairing (`BelfryPaths.pairingPIN`, issue 0101). A server without it answers those
     /// routes 404.
     public static let pairingPIN = "pairing.pin"
+    /// Terminals carry `TerminalInfo.tags`: set at create (`CreateTerminalRequest.tags`), changed
+    /// with `PATCH /v1/terminals/{id}/tags` (`BelfryPaths.tags`), filtered with `?tag=`, sent in
+    /// `TerminalMetadata.tags` and kept in records (issue 0109). A server without it ignores
+    /// create tags and answers the PATCH 404.
+    public static let terminalTags = "terminals.tags"
+    /// Terminals carry `TerminalInfo.client`: the creating app's self-declared name
+    /// (`CreateTerminalRequest.client`, or a local creator's name), filtered with `?client=`
+    /// (issue 0109). A server without it ignores the create's `client`.
+    public static let terminalClient = "terminals.client"
 }
 
 extension ServerInfo {
@@ -212,7 +226,13 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var state: TerminalState
     /// Who created it; nil when unknown (the server's own user).
     public var creator: TerminalCreator?
+    /// The app that created it (`batty`, `agora`): a local creator's client name, or the name a
+    /// device declared at create (`CreateTerminalRequest.client`). Self-declared, so a label for
+    /// grouping, never a credential. Nil when none was given (or from older servers).
+    public var client: String?
     public var labels: [String: String]
+    /// Unique and sorted (`TerminalTags`); empty from older servers.
+    public var tags: [String]
     public var kind: TerminalKind
     public var controllerPolicy: ControllerPolicy
     public var attention: TerminalAttention
@@ -230,7 +250,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, controlledBy: TerminalCreator? = nil, observerCount: Int = 0, state: TerminalState = .running,
-                creator: TerminalCreator? = nil, labels: [String: String] = [:], kind: TerminalKind = .terminal,
+                creator: TerminalCreator? = nil, client: String? = nil, labels: [String: String] = [:], tags: [String] = [],
+                kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
                 foregroundPid: Int32? = nil) {
@@ -250,7 +271,9 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.observerCount = observerCount
         self.state = state
         self.creator = creator
+        self.client = client
         self.labels = labels
+        self.tags = tags
         self.kind = kind
         self.controllerPolicy = controllerPolicy
         self.attention = attention
@@ -289,7 +312,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
-        case lastInputAt, lastAttentionAt, foregroundPid
+        case lastInputAt, lastAttentionAt, foregroundPid, client, tags
     }
 
     public init(from decoder: any Decoder) throws {
@@ -314,7 +337,9 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         } else {
             creator = try c.decodeIfPresent(TerminalOwner.self, forKey: .owner).map { .device(name: $0.deviceName, keyHash: $0.keyHash) }
         }
+        client = try c.decodeIfPresent(String.self, forKey: .client)
         labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? [:]
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         kind = try c.decodeIfPresent(TerminalKind.self, forKey: .kind) ?? .terminal
         controllerPolicy = try c.decodeIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any
         attention = try c.decodeIfPresent(TerminalAttention.self, forKey: .attention) ?? .none
@@ -345,7 +370,9 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(creator, forKey: .creator)
         // Written for clients built before `creator`; device creators only.
         try c.encodeIfPresent(legacyOwner, forKey: .owner)
+        try c.encodeIfPresent(client, forKey: .client)
         try c.encode(labels, forKey: .labels)
+        try c.encode(tags, forKey: .tags)
         try c.encode(kind, forKey: .kind)
         try c.encode(controllerPolicy, forKey: .controllerPolicy)
         try c.encode(attention, forKey: .attention)
@@ -374,11 +401,19 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     /// Which limit the create counts against. Nil takes the server's default: `interactive` on
     /// the TLS API and in the browser, `agent` on the local tier.
     public var purpose: TerminalPurpose?
+    /// The creating app's name (`batty`, `agora`), shown as `TerminalInfo.client`; the local
+    /// client name rules (`TerminalCreator.isValidLocalClient`). Self-declared: a label, not a
+    /// credential. On the local tier the caller's `Belfry-Client` name is used instead.
+    public var client: String?
+    /// See `TerminalTags` for the rules; repeats are dropped.
+    public var tags: [String]
 
     public init(workingDirectory: String? = nil, command: String? = nil, columns: Int = 80, rows: Int = 24,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:], kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, exportSecrets: [SecretScope] = [.status],
-                purpose: TerminalPurpose? = nil) {
+                purpose: TerminalPurpose? = nil, client: String? = nil, tags: [String] = []) {
+        self.client = client
+        self.tags = tags
         self.workingDirectory = workingDirectory
         self.command = command
         self.columns = columns
@@ -394,6 +429,7 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case workingDirectory, command, columns, rows, pixelWidth, pixelHeight, labels, kind, controllerPolicy, exportSecrets, purpose
+        case client, tags
     }
 
     public init(from decoder: any Decoder) throws {
@@ -408,7 +444,100 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
                   kind: try c.decodeIfPresent(TerminalKind.self, forKey: .kind) ?? .terminal,
                   controllerPolicy: try c.decodeIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any,
                   exportSecrets: try c.decodeIfPresent([SecretScope].self, forKey: .exportSecrets) ?? [.status],
-                  purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose))
+                  purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
+                  client: try c.decodeIfPresent(String.self, forKey: .client),
+                  tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
+    }
+
+    /// Why the client and tags are invalid, or nil.
+    public var clientAndTagsProblem: String? {
+        if let client, !TerminalCreator.isValidLocalClient(client) {
+            return "client \(client.debugDescription) must be 1 to \(TerminalLabels.maxKeyBytes) bytes of [a-z0-9._-]"
+        }
+        return TerminalTags.problem(with: tags)
+    }
+}
+
+/// `PATCH /v1/terminals/{id}/tags` and the local tier's `PATCH /v1/local/terminals/{id}/tags`:
+/// removes, then adds; the result must still follow `TerminalTags`.
+public struct TerminalTagsRequest: Codable, Sendable, Equatable {
+    public var add: [String]
+    public var remove: [String]
+
+    public init(add: [String] = [], remove: [String] = []) {
+        self.add = add
+        self.remove = remove
+    }
+
+    private enum CodingKeys: String, CodingKey { case add, remove }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        add = try c.decodeIfPresent([String].self, forKey: .add) ?? []
+        remove = try c.decodeIfPresent([String].self, forKey: .remove) ?? []
+    }
+}
+
+/// The terminal's full tag set after a change.
+public struct TerminalTagsResponse: Codable, Sendable, Equatable {
+    public var tags: [String]
+
+    public init(tags: [String]) {
+        self.tags = tags
+    }
+}
+
+/// The filters `GET /v1/terminals` takes, ANDed: `label=key=value` (repeatable), `tag=name`
+/// (repeatable) and `client=name`.
+public struct TerminalFilter: Sendable, Equatable {
+    public var labels: [String: String]
+    public var tags: [String]
+    public var client: String?
+
+    public init(labels: [String: String] = [:], tags: [String] = [], client: String? = nil) {
+        self.labels = labels
+        self.tags = tags
+        self.client = client
+    }
+
+    public var isEmpty: Bool { labels.isEmpty && tags.isEmpty && client == nil }
+
+    public func matches(_ terminal: TerminalInfo) -> Bool {
+        TerminalLabels.matches(terminal.labels, labels) && TerminalTags.matches(terminal.tags, tags)
+            && (client == nil || terminal.client == client)
+    }
+
+    /// The query string's items, unescaped (`key`, `value`), in a stable order.
+    public var queryItems: [(name: String, value: String)] {
+        labels.sorted { $0.key < $1.key }.map { ("label", "\($0.key)=\($0.value)") }
+            + TerminalTags.normalized(tags).map { ("tag", $0) }
+            + (client.map { [("client", $0)] } ?? [])
+    }
+
+    /// Parses unescaped query items, ignoring names it doesn't know. Throws a message for a
+    /// malformed label or tag, or a repeated `client`.
+    public static func parse(_ items: [(String, String)]) throws(FilterError) -> TerminalFilter {
+        var filter = TerminalFilter()
+        for (name, value) in items {
+            switch name {
+            case "label":
+                guard let pair = TerminalLabels.parse(value) else { throw FilterError(message: "label filters are key=value") }
+                filter.labels[pair.key] = pair.value
+            case "tag":
+                guard TerminalTags.isValid(value) else { throw FilterError(message: "tag filters are 1 to 64 bytes of [a-z0-9._-]") }
+                filter.tags.append(value)
+            case "client":
+                guard filter.client == nil else { throw FilterError(message: "one client filter at most") }
+                filter.client = value
+            default:
+                continue
+            }
+        }
+        return filter
+    }
+
+    public struct FilterError: Error, Sendable, Equatable {
+        public var message: String
     }
 }
 

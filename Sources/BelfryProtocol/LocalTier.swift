@@ -24,6 +24,10 @@ public enum BelfryLocalPaths {
     public static func status(_ id: String) -> String { "\(terminal(id))/status" }
     /// PATCH `LocalLabelsRequest`, answered with `LocalLabelsResponse`; the control secret.
     public static func labels(_ id: String) -> String { "\(terminal(id))/labels" }
+    /// PATCH `TerminalTagsRequest`, answered with `TerminalTagsResponse` (issue 0109). Any local
+    /// client may tag; a `creatorOnly` process needs its creator with the control secret, as for
+    /// signals.
+    public static func tags(_ id: String) -> String { "\(terminal(id))/tags" }
     /// PUT `LocalMetadataRequest`: the creator's opaque blob (at most
     /// `LocalMetadataRequest.maxBytes`); GET answers with the same body. Creator only.
     public static func metadata(_ id: String) -> String { "\(terminal(id))/metadata" }
@@ -54,12 +58,16 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
     public var exportSecrets: [SecretScope]
     /// Nil is `agent` on the local tier.
     public var purpose: TerminalPurpose?
+    /// See `TerminalTags`; missing from older clients. The terminal's `client` is the caller's
+    /// `Belfry-Client` name.
+    public var tags: [String]
 
     public init(arguments: [String], environment: [String: String] = [:], workingDirectory: String? = nil,
                 displayName: String? = nil, id: String? = nil, clientMetadata: String? = nil, columns: Int = 80,
                 rows: Int = 24, pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:],
                 kind: TerminalKind = .terminal, controllerPolicy: ControllerPolicy = .any,
-                exportSecrets: [SecretScope] = [.status], purpose: TerminalPurpose? = nil) {
+                exportSecrets: [SecretScope] = [.status], purpose: TerminalPurpose? = nil, tags: [String] = []) {
+        self.tags = tags
         self.arguments = arguments
         self.environment = environment
         self.workingDirectory = workingDirectory
@@ -81,7 +89,30 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
     public var problem: String? {
         if arguments.isEmpty || arguments[0].isEmpty { return "arguments must name a program" }
         if columns < 1 || rows < 1 || columns > 4096 || rows > 4096 { return "grid out of range" }
-        return TerminalLabels.problem(with: labels)
+        return TerminalLabels.problem(with: labels) ?? TerminalTags.problem(with: tags)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case arguments, environment, workingDirectory, displayName, id, clientMetadata, columns, rows, pixelWidth, pixelHeight
+        case labels, kind, controllerPolicy, exportSecrets, purpose, tags
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(arguments: try c.decode([String].self, forKey: .arguments),
+                  environment: try c.decode([String: String].self, forKey: .environment),
+                  workingDirectory: try c.decodeIfPresent(String.self, forKey: .workingDirectory),
+                  displayName: try c.decodeIfPresent(String.self, forKey: .displayName),
+                  id: try c.decodeIfPresent(String.self, forKey: .id),
+                  clientMetadata: try c.decodeIfPresent(String.self, forKey: .clientMetadata),
+                  columns: try c.decode(Int.self, forKey: .columns), rows: try c.decode(Int.self, forKey: .rows),
+                  pixelWidth: try c.decode(Int.self, forKey: .pixelWidth), pixelHeight: try c.decode(Int.self, forKey: .pixelHeight),
+                  labels: try c.decode([String: String].self, forKey: .labels),
+                  kind: try c.decode(TerminalKind.self, forKey: .kind),
+                  controllerPolicy: try c.decode(ControllerPolicy.self, forKey: .controllerPolicy),
+                  exportSecrets: try c.decode([SecretScope].self, forKey: .exportSecrets),
+                  purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
+                  tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
     }
 
     public var description: String {

@@ -186,6 +186,108 @@ function button(label, className, action) {
   return element;
 }
 
+// The app that created a terminal: its declared client, else the pairing's device name.
+function appName(terminal) {
+  if (terminal.client) return terminal.client;
+  if (terminal.creator && terminal.creator.type === 'device') return terminal.creator.deviceName;
+  if (terminal.creator && terminal.creator.type === 'local') return terminal.creator.client;
+  return 'this Mac';
+}
+
+function chip(text) {
+  const element = document.createElement('span');
+  element.className = 'chip';
+  element.textContent = text;
+  element.title = `Show only terminals tagged ${text}`;
+  element.addEventListener('click', () => { $('tag-filter').value = text; loadTerminals(); });
+  return element;
+}
+
+// Ends every running terminal in `terminals` after one confirm, then reloads the list.
+async function endAll(terminals, what) {
+  const running = terminals.filter((terminal) => terminal.state.running !== undefined);
+  if (running.length === 0) return;
+  if (!confirm(`End ${running.length} running terminal${running.length === 1 ? '' : 's'} ${what}?`)) return;
+  const failures = [];
+  for (const terminal of running) {
+    await api(`/api/terminals/${encodeURIComponent(terminal.id)}`, { method: 'DELETE' }).catch((error) => failures.push(error.message));
+  }
+  $('list-error').textContent = failures.length ? `${failures.length} could not be ended: ${failures[0]}` : '';
+  loadTerminals();
+}
+
+function terminalRow(terminal) {
+  const running = terminal.state.running !== undefined;
+  const row = document.createElement('tr');
+  const cells = [
+    terminal.title,
+    terminal.workingDirectory || '',
+    running ? 'Running' : `Exited (${terminal.state.exited.code})`,
+    [terminal.controller ? 'controlled' : '', terminal.observerCount ? `${terminal.observerCount} watching` : ''].filter(Boolean).join(', ') || '-',
+    null,
+    since(terminal.createdAt),
+  ];
+  cells.forEach((text, index) => {
+    const cell = document.createElement('td');
+    if (index === 4) {
+      cell.className = 'tags';
+      for (const tag of terminal.tags || []) cell.append(chip(tag));
+    } else {
+      cell.textContent = text;
+    }
+    if (index === 1) cell.className = 'path';
+    if (index === 2 && running) cell.className = 'state-running';
+    row.append(cell);
+  });
+  const actions = document.createElement('td');
+  actions.className = 'actions';
+  if (running) {
+    actions.append(
+      button('Open', 'primary', () => { location.hash = `#/t/${terminal.id}/controller`; }),
+      button('Watch', '', () => { location.hash = `#/t/${terminal.id}/observer`; }),
+      button('End', 'danger', () => endTerminal(terminal.id)),
+    );
+  } else {
+    actions.append(button('Forget', '', async () => {
+      await api(`/api/terminals/${terminal.id}/forget`, { method: 'POST' }).catch((e) => { $('list-error').textContent = e.message; });
+      loadTerminals();
+    }));
+  }
+  row.append(actions);
+  return row;
+}
+
+function groupRow(name, terminals) {
+  const row = document.createElement('tr');
+  row.className = 'group';
+  const cell = document.createElement('td');
+  cell.colSpan = 6;
+  const title = document.createElement('strong');
+  title.textContent = name;
+  const count = document.createElement('span');
+  count.className = 'muted';
+  count.textContent = ` ${terminals.length} terminal${terminals.length === 1 ? '' : 's'}`;
+  cell.append(title, count);
+  const actions = document.createElement('td');
+  actions.className = 'actions';
+  if (terminals.some((terminal) => terminal.state.running !== undefined)) {
+    actions.append(button('End all', 'danger', () => endAll(terminals, `from ${name}`)));
+  }
+  row.append(cell, actions);
+  return row;
+}
+
+function updateTagFilter(terminals) {
+  const select = $('tag-filter');
+  const chosen = select.value;
+  const tags = [...new Set(terminals.flatMap((terminal) => terminal.tags || []))].sort();
+  if (chosen && !tags.includes(chosen)) tags.push(chosen);
+  const options = [new Option('All tags', '')].concat(tags.map((tag) => new Option(tag, tag)));
+  select.replaceChildren(...options);
+  select.value = chosen;
+  $('tag-actions').hidden = !chosen;
+}
+
 async function loadTerminals() {
   let terminals;
   try {
@@ -196,42 +298,23 @@ async function loadTerminals() {
     $('list-error').textContent = error.message;
     return;
   }
+  updateTagFilter(terminals);
+  const tag = $('tag-filter').value;
+  const shown = tag ? terminals.filter((terminal) => (terminal.tags || []).includes(tag)) : terminals;
+  const groups = new Map();
+  for (const terminal of shown) {
+    const name = appName(terminal);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(terminal);
+  }
   const body = $('terminals');
   body.replaceChildren();
-  $('empty').hidden = terminals.length > 0;
-  for (const terminal of terminals) {
-    const running = terminal.state.running !== undefined;
-    const row = document.createElement('tr');
-    const cells = [
-      terminal.title,
-      terminal.workingDirectory || '',
-      running ? 'Running' : `Exited (${terminal.state.exited.code})`,
-      [terminal.controller ? 'controlled' : '', terminal.observerCount ? `${terminal.observerCount} watching` : ''].filter(Boolean).join(', ') || '-',
-      since(terminal.createdAt),
-    ];
-    cells.forEach((text, index) => {
-      const cell = document.createElement('td');
-      cell.textContent = text;
-      if (index === 1) cell.className = 'path';
-      if (index === 2 && running) cell.className = 'state-running';
-      row.append(cell);
-    });
-    const actions = document.createElement('td');
-    actions.className = 'actions';
-    if (running) {
-      actions.append(
-        button('Open', 'primary', () => { location.hash = `#/t/${terminal.id}/controller`; }),
-        button('Watch', '', () => { location.hash = `#/t/${terminal.id}/observer`; }),
-        button('End', 'danger', () => endTerminal(terminal.id)),
-      );
-    } else {
-      actions.append(button('Forget', '', async () => {
-        await api(`/api/terminals/${terminal.id}/forget`, { method: 'POST' }).catch((e) => { $('list-error').textContent = e.message; });
-        loadTerminals();
-      }));
-    }
-    row.append(actions);
-    body.append(row);
+  $('empty').hidden = shown.length > 0;
+  $('empty').textContent = tag ? `No terminals tagged ${tag}.` : 'No terminals. Start one with New terminal.';
+  for (const name of [...groups.keys()].sort((a, b) => a.localeCompare(b))) {
+    const members = groups.get(name);
+    body.append(groupRow(name, members));
+    for (const terminal of members) body.append(terminalRow(terminal));
   }
 }
 
@@ -411,6 +494,17 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('add-passkey').addEventListener('click', () => addPasskey(null, prompt('Name for the new passkey', 'Passkey') || '', $('list-error')));
   $('new-terminal').addEventListener('click', newTerminal);
+  $('tag-filter').addEventListener('change', loadTerminals);
+  $('end-tagged').addEventListener('click', async () => {
+    const tag = $('tag-filter').value;
+    if (!tag) return;
+    try {
+      const terminals = await api('/api/terminals');
+      await endAll(terminals.filter((terminal) => (terminal.tags || []).includes(tag)), `tagged ${tag}`);
+    } catch (error) {
+      $('list-error').textContent = error.message;
+    }
+  });
   $('signout').addEventListener('click', async () => {
     await api('/api/signout', { method: 'POST' }).catch(() => {});
     location.hash = '#/';

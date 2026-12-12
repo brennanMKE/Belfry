@@ -27,9 +27,12 @@ public struct TerminalMetadata: Sendable, Hashable, Codable {
     public var labels: [String: String]?
     /// The PTY's foreground process group (its leader's pid).
     public var foregroundPid: Int32?
+    /// The full new tag set, when tags changed (issue 0109).
+    public var tags: [String]?
 
     public init(title: String? = nil, workingDirectory: String? = nil, labels: [String: String]? = nil,
-                foregroundPid: Int32? = nil) {
+                foregroundPid: Int32? = nil, tags: [String]? = nil) {
+        self.tags = tags
         self.title = title
         self.workingDirectory = workingDirectory
         self.labels = labels

@@ -46,6 +46,18 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         return try Self.decode(try await send(.get, path))
     }
 
+    public func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo] {
+        let query = filter.queryItems.map { "\($0.name)=" + Self.escape($0.value) }
+        let path = BelfryPaths.terminals + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
+        return try Self.decode(try await send(.get, path))
+    }
+
+    public func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
+        let response: TerminalTagsResponse = try Self.decode(
+            try await send(.patch, BelfryLocalPaths.tags(Self.escape(id)), body: request, secret: secret, id: id))
+        return response.tags
+    }
+
     public func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal {
         try Self.decode(try await send(.post, BelfryLocalPaths.terminals, body: request))
     }

@@ -15,6 +15,10 @@ public protocol LocalTierClient: Sendable {
     func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws
     func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String]
+    /// `GET /v1/terminals` with every filter (issue 0109).
+    func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo]
+    /// `PATCH /v1/local/terminals/{id}/tags` (issue 0109): the new tag set.
+    func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String]
     /// `GET /v1/terminals/{id}/output`: recent output without attaching.
     func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult
     /// Frames in the order of `/v1/stream`: replay, `replayEnd`, geometry, status if set, live.
@@ -49,6 +53,14 @@ extension LocalTierClient {
     public func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse { throw Self.unsupported }
     public func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode { throw Self.unsupported }
     public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] { throw Self.unsupported }
+    public func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
+        throw Self.unsupported
+    }
+
+    /// Filters by labels on the server, the rest here.
+    public func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo] {
+        try await terminals(labels: filter.labels).filter(filter.matches)
+    }
 
     private static var unsupported: LocalTierError { .failed("this client can't do that") }
 }

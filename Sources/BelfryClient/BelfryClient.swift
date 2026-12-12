@@ -78,14 +78,32 @@ public final class BelfryClient: Sendable {
     }
 
     /// The terminals this device may see: its own, and others' as its permissions allow. With
-    /// `labels`, only those carrying every pair.
-    public func terminals(labels: [String: String] = [:]) async throws -> [TerminalInfo] {
-        guard !labels.isEmpty else { return try await get(BelfryPaths.terminals) }
+    /// `labels`, only those carrying every pair; with `tags`, every tag; with `client`, only
+    /// those that app created (issue 0109; check `ServerCapability.terminalTags` and
+    /// `terminalClient`: an older server ignores those two filters).
+    public func terminals(labels: [String: String] = [:], tags: [String] = [], client: String? = nil) async throws
+        -> [TerminalInfo] {
+        try await terminals(TerminalFilter(labels: labels, tags: tags, client: client))
+    }
+
+    public func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo] {
+        guard !filter.isEmpty else { return try await get(BelfryPaths.terminals) }
         var components = URLComponents(url: url(BelfryPaths.terminals), resolvingAgainstBaseURL: false)!
-        components.percentEncodedQuery = labels.sorted { $0.key < $1.key }.map { key, value in
-            "label=" + Self.queryEncoded("\(key)=\(value)")
-        }.joined(separator: "&")
+        components.percentEncodedQuery = filter.queryItems.map { "\($0.name)=" + Self.queryEncoded($0.value) }
+            .joined(separator: "&")
         return try await send(URLRequest(url: components.url!), need: .signedIn)
+    }
+
+    /// Removes `remove`, then adds `add` to a terminal this device created (`controlOwn`), and
+    /// returns its full tag set. Observers get it in a `metadata` frame (issue 0109;
+    /// `ServerCapability.terminalTags`).
+    public func updateTags(_ id: String, add: [String] = [], remove: [String] = []) async throws -> [String] {
+        var urlRequest = URLRequest(url: url(BelfryPaths.tags(id)))
+        urlRequest.httpMethod = "PATCH"
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.httpBody = try BelfryJSON.encoder().encode(TerminalTagsRequest(add: add, remove: remove))
+        let response: TerminalTagsResponse = try await send(urlRequest, need: .recentSignIn(maxAge: nil))
+        return response.tags
     }
 
     /// One terminal's status by id (issue 0097; `ServerCapability.terminalStatus`): `running`,
