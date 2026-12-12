@@ -2,7 +2,12 @@
 
 import BelfryProtocol
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(os)
 import os
+#endif
 
 /// An issuer's signing keys, fetched once and then served from memory, so verifying a token
 /// needs no network. A token naming a key the cache doesn't have triggers a refetch (the issuer

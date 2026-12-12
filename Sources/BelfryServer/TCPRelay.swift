@@ -1,10 +1,13 @@
 // TCPRelay.swift
 
+#if canImport(Network)
 import BelfryProtocol
 import Darwin
 import HTTPCore
 import NetworkTransport
+#if canImport(os)
 import os
+#endif
 import Synchronization
 
 /// Accepts on a BSD socket and copies bytes both ways to a listener on loopback.
@@ -175,3 +178,4 @@ final class TCPRelay: Sendable {
         }
     }
 }
+#endif

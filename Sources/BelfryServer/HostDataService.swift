@@ -3,7 +3,9 @@
 import BelfryProtocol
 import BelfrySystem
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// `host/1` (see `HostService`): one shared producer for the whole host, sampled in-process by a
 /// `HostReader`. Offered to controlOwn and to observers, since a snapshot holds only host-wide

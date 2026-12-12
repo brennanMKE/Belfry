@@ -9,7 +9,9 @@ import HTTPServer
 import NetworkTransport
 import Router
 import WebSockets
+#if canImport(os)
 import os
+#endif
 
 /// The browser UI: static pages, a JSON API and the binary terminal stream, on a cleartext
 /// listener that only binds to loopback. Tailscale Serve terminates HTTPS in front of it and

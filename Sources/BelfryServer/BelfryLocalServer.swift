@@ -1,13 +1,21 @@
 // BelfryLocalServer.swift
 
 import BelfryProtocol
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 import HTTP1
 import HTTPCore
 import HTTPServer
 import NetworkTransport
+#if canImport(os)
 import os
+#endif
 import Router
 import WebSockets
 

@@ -1,9 +1,12 @@
 // BelfryAdvertiser.swift
 
+#if canImport(dnssd)
 import BelfryProtocol
 import dnssd
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// Advertises a running Belfry server as `_belfry._tcp` on its port, with the protocol range
 /// key-hash prefix and variant in TXT (`BelfryServiceTXT`). Registration only; it opens no socket.
@@ -123,3 +126,4 @@ private final class AdvertiserState: @unchecked Sendable {
         retained = nil
     }
 }
+#endif

@@ -3,7 +3,9 @@
 import BelfryProtocol
 import BelfrySystem
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Synchronization
 
 /// `git/1` (see `GitService`): a `status` subscription per path, pushed as the repository

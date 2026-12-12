@@ -3,7 +3,9 @@
 import BelfryIdentity
 import BelfryProtocol
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// One data connection: its channels, and what waits to be sent. Control frames (`hello`,
 /// `opened`, `refused`, `ended`, `response`) go out in order, before snapshots and events; each

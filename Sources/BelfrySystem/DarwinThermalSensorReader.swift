@@ -4,7 +4,9 @@
 import Darwin
 import Foundation
 import IOKit
+#if canImport(os)
 import os
+#endif
 import BelfryProtocol
 import Synchronization
 

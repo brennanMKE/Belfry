@@ -3,7 +3,9 @@
 import BelfryIdentity
 import BelfryProtocol
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Security
 import Synchronization
 

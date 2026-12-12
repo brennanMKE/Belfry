@@ -4,7 +4,9 @@ import BelfryProtocol
 import BelfryServer
 import Darwin
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// A `PTYProvider` that runs real processes on PTYs, as the user running it: their login shell,
 /// or a command through that shell. The one provider in this package that spawns processes;

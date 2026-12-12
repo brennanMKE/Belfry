@@ -4,7 +4,9 @@ import BelfryIdentity
 import BelfryProtocol
 import Foundation
 import HTTPCore
+#if canImport(os)
 import os
+#endif
 
 public enum AccountError: Error, Sendable, Equatable {
     case missingToken

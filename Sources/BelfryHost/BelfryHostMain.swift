@@ -1,6 +1,5 @@
 // BelfryHostMain.swift
 
-import BelfryClient
 import BelfryProtocol
 import BelfryServer
 import BelfryShell

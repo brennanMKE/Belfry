@@ -3,7 +3,9 @@
 import BelfryIdentity
 import BelfryProtocol
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// A server's terminal records (issue 0097): one JSON file in its data folder, 0600 in a 0700
 /// folder, replaced atomically on every change and loaded once. Records of terminals that ended

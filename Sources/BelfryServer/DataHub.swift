@@ -3,7 +3,9 @@
 import BelfryIdentity
 import BelfryProtocol
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// Sends a data connection's frames and closes it; a WebSocket on `/v1/connect`, or an
 /// in-process pipe in tests.

@@ -1,7 +1,9 @@
 #!/bin/zsh
-# linux-compile-check.sh: checks that BelfryProtocol and BelfrySystem compile for aarch64 Linux (static musl SDK).
+# linux-compile-check.sh: checks that BelfryProtocol, BelfrySystem and BelfryIdentity compile for aarch64 Linux (static musl SDK).
 # A compile check only; nothing runs on Linux. Builds in its own scratch path so the Xcode
-# toolchain's .build is left alone.
+# toolchain's .build is left alone. BelfryServer and the targets above it aren't checked yet: PhotonHTTP
+# 0.0.3's HTTPCore doesn't build for musl (pthread_t in SharedTimer), and BelfryServer.run needs
+# mutual TLS on PhotonHTTP's Linux listener (0.0.4) and TLSSocketListener in place of TCPListener.
 set -euo pipefail
 
 toolchain="${BELFRY_LINUX_TOOLCHAIN:-$HOME/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain}"
@@ -15,7 +17,7 @@ if [[ ! -x "$toolchain/usr/bin/swift" ]]; then
 fi
 
 cd "$root"
-for target in BelfryProtocol BelfrySystem; do
+for target in BelfryProtocol BelfrySystem BelfryIdentity; do
   "$toolchain/usr/bin/swift" build --swift-sdk "$sdk" --target "$target" --scratch-path "$scratch" "$@"
   echo "linux-compile-check: $target builds for $sdk"
 done

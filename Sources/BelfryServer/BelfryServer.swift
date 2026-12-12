@@ -7,7 +7,9 @@ import HTTP1
 import HTTPCore
 import HTTPServer
 import NetworkTransport
+#if canImport(os)
 import os
+#endif
 import Router
 import WebSockets
 
@@ -50,8 +52,13 @@ public struct BelfryServer: Sendable {
         public init(host: String = "127.0.0.1", port: UInt16 = 0, identity: DeviceIdentity, info: ServerInfo,
                     streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
                     limits: TerminalLimits = TerminalLimits()) throws {
-            self.init(host: host, port: port, identity: try TLSIdentity(secIdentity: identity.secIdentity), info: info,
-                      streamKeepalive: streamKeepalive, limits: limits)
+            #if canImport(Security)
+            let tls = try TLSIdentity(secIdentity: identity.secIdentity)
+            #else
+            guard let key = identity.privateKeyPKCS8DER else { throw DeviceIdentity.Error.keyCreationFailed("the key can't be used for TLS") }
+            let tls = try TLSIdentity(privateKeyDER: [UInt8](key), chainDER: [[UInt8](identity.certificateDER)])
+            #endif
+            self.init(host: host, port: port, identity: tls, info: info, streamKeepalive: streamKeepalive, limits: limits)
         }
     }
 

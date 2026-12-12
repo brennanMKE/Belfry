@@ -4,7 +4,9 @@ import BelfryIdentity
 import BelfryProtocol
 import dnssd
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// A place a Belfry server might be listening. Discovery is never trust: connect with the
 /// `KeyPin` of a server you paired with (or pair with it), and the TLS handshake decides.

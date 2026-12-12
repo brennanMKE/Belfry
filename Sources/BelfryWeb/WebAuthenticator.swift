@@ -3,7 +3,9 @@
 import CryptoKit
 import BelfryProtocol
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 public struct PasskeyCredential: Codable, Sendable, Equatable {
     /// Base64url credential id.

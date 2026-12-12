@@ -2,6 +2,8 @@
 
 #if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
 #endif
 import Foundation
 
@@ -204,8 +206,6 @@ public struct ProcessSecret: Sendable, Hashable, Codable, CustomStringConvertibl
         try container.encode(value)
     }
 
-    // Generating and checking secrets needs CryptoKit; on Linux that waits for swift-crypto.
-    #if canImport(CryptoKit)
     /// 32 random bytes, base64url without padding.
     public static func generate() -> ProcessSecret {
         let bytes = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
@@ -224,7 +224,6 @@ public struct ProcessSecret: Sendable, Hashable, Codable, CustomStringConvertibl
         for (x, y) in zip(a, b) { difference |= x ^ y }
         return difference == 0
     }
-    #endif
 
     public var description: String { "<redacted>" }
     public var debugDescription: String { "<redacted>" }
@@ -241,7 +240,6 @@ public struct ProcessSecrets: Sendable, Hashable, Codable {
         self.status = status
     }
 
-    #if canImport(CryptoKit)
     public static func generate() -> ProcessSecrets {
         ProcessSecrets(control: .generate(), status: .generate())
     }
@@ -252,7 +250,6 @@ public struct ProcessSecrets: Sendable, Hashable, Codable {
         let status = status.matches(candidate)
         return control ? .control : status ? .status : nil
     }
-    #endif
 
     public func secret(_ scope: SecretScope) -> ProcessSecret {
         scope == .control ? control : status

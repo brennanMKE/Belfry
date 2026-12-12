@@ -7,7 +7,9 @@ import BelfryShell
 import BelfrySystem
 import BelfryWeb
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Synchronization
 
 /// What one host serves, already resolved from its variant and options.

@@ -6,7 +6,9 @@ import BelfryPTYShim
 import BelfryServer
 import Darwin
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Synchronization
 
 /// The `CommandRunner` belfry-host gives its data services: `posix_spawn` without a PTY through
