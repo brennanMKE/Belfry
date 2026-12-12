@@ -388,6 +388,32 @@ struct StubTLSServer {
         }
     }
 
+    /// Only a refusal after this device sent its certificate reads as "pairing isn't open"; a
+    /// failure before that is thrown as the URLError, so the real cause shows.
+    @Test func aFailureBeforeTheCertificateIsSentIsNotNotOpen() async throws {
+        #expect(BelfryPINPairing.isHandshakeRefusal(URLError(.secureConnectionFailed), presentedCertificate: true))
+        #expect(!BelfryPINPairing.isHandshakeRefusal(URLError(.secureConnectionFailed), presentedCertificate: false))
+        #expect(!BelfryPINPairing.isHandshakeRefusal(URLError(.clientCertificateRequired), presentedCertificate: true))
+        #expect(!BelfryPINPairing.isHandshakeRefusal(URLError(.cannotConnectToHost), presentedCertificate: true))
+        let closed = try Self.unusedLoopbackPort()
+        await #expect(throws: URLError.self) {
+            _ = try await BelfryPINPairing.start(baseURL: URL(string: "https://127.0.0.1:\(closed)")!,
+                                                 identity: clientIdentity, deviceName: "MacBook")
+        }
+    }
+
+    static func unusedLoopbackPort() throws -> UInt16 {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, length) } }
+        _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
+        return UInt16(bigEndian: address.sin_port)
+    }
+
     @Test func aSecondDeviceIsBusy() async throws {
         let devices = InMemoryPairedDeviceStore()
         let coordinator = coordinator(devices)

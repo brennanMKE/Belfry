@@ -217,15 +217,18 @@ public final class BelfryPINPairing: Sendable {
             return try await session.data(for: request)
         } catch let error as URLError {
             if delegate.sawKeyChange { throw BelfryPINPairingError.serverKeyMismatch }
-            if isHandshakeRefusal(error) { throw handshakeRefusal }
+            if isHandshakeRefusal(error, presentedCertificate: delegate.presentedCertificate) { throw handshakeRefusal }
             throw error
         }
     }
 
-    /// The server refused this device's certificate: an unknown key while pairing is closed.
-    static func isHandshakeRefusal(_ error: URLError) -> Bool {
-        [.secureConnectionFailed, .clientCertificateRejected, .clientCertificateRequired, .networkConnectionLost]
-            .contains(error.code)
+    /// The server refused this device's certificate: an unknown key while pairing is closed. Only
+    /// once this device has sent its certificate; a failure before that (no route, the server's
+    /// own certificate, no client certificate asked for) is this side's or the network's, and is
+    /// thrown as the `URLError` so it isn't mistaken for "pairing isn't open".
+    static func isHandshakeRefusal(_ error: URLError, presentedCertificate: Bool) -> Bool {
+        guard presentedCertificate else { return false }
+        return [.secureConnectionFailed, .clientCertificateRejected, .networkConnectionLost].contains(error.code)
     }
 
     /// The decoded body of a 2xx answer, or the refusal as an error. `notFound` replaces a 404 or
@@ -269,6 +272,7 @@ final class PairingTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDe
     private let observed = Mutex<KeyPin?>(nil)
     private let observedBytes = Mutex<Data?>(nil)
     private let refusedChange = Mutex(false)
+    private let presented = Mutex(false)
 
     init(identity: SecIdentity) {
         self.identity = identity
@@ -279,6 +283,8 @@ final class PairingTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDe
     var observedKey: Data? { observedBytes.withLock { $0 } }
     /// A later handshake presented a different key, and was cancelled.
     var sawKeyChange: Bool { refusedChange.withLock { $0 } }
+    /// The server asked for this device's certificate and was given it.
+    var presentedCertificate: Bool { presented.withLock { $0 } }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
         -> (URLSession.AuthChallengeDisposition, URLCredential?) {
@@ -313,6 +319,7 @@ final class PairingTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDe
             }
             return (.useCredential, URLCredential(trust: trust))
         case NSURLAuthenticationMethodClientCertificate:
+            presented.withLock { $0 = true }
             return (.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
         default:
             return (.performDefaultHandling, nil)
