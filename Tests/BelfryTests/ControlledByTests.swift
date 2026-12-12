@@ -1,5 +1,6 @@
 // ControlledByTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -206,3 +207,4 @@ struct ControlledByTests {
         }
     }
 }
+#endif

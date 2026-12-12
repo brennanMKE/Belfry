@@ -1,11 +1,19 @@
 // HandoffTests.swift
 
+// Exec hand-off is off on Linux for now (issue 0103).
+#if os(macOS)
 import BelfryCLIKit
 @testable import BelfryHost
 import BelfryProtocol
 import BelfryServer
 @testable import BelfryShell
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 import Synchronization
 import Testing
@@ -645,3 +653,4 @@ struct HostHandoffTests {
         try await host.lines.wait("stopping line") { $0.contains { $0.contains("stopping, ending 1 shell") } }
     }
 }
+#endif

@@ -1,5 +1,6 @@
 // LimitsTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 @testable import BelfryCLIKit
 import BelfryIdentity
@@ -458,3 +459,4 @@ extension WebServerTests {
         try await server.task.value
     }
 }
+#endif

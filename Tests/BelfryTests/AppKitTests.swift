@@ -1,5 +1,6 @@
 // AppKitTests.swift
 
+#if os(macOS)
 @testable import BelfryAppKit
 import BelfryCLIKit
 import BelfryProtocol
@@ -61,13 +62,7 @@ import Testing
 @Suite struct HostStatusTests {
     static func report(variant: String = "prod", api: UInt16? = 7622, running: Int = 3, origin: String? = "https://mini.tail.ts.net:7620",
                        waiting: Int = 0) -> BelfryStatusReport {
-        BelfryStatusReport(
-            variant: variant, name: "mini", pid: 42, startedAt: Date(timeIntervalSince1970: 0), uptimeSeconds: 5,
-            ports: .init(web: 7621, tailnet: 7620, api: api, socket: "/tmp/s"), key: nil,
-            terminals: .init(running: running, ended: 1, runningByPurpose: ["user": running]),
-            limits: .init(server: ServerUsage(active: running, limit: 128), activePerCreator: 32, agentPerCreator: 16,
-                          createsPerMinute: 30, serverCreatesPerMinute: 120, observersPerTerminal: 8),
-            devices: nil, pairing: .init(open: waiting > 0, waiting: waiting), account: .init(enabled: false), origin: origin)
+        StatusFixtures.report(variant: variant, api: api, running: running, origin: origin, waiting: waiting)
     }
 
     @Test func summarizesARunningHost() {
@@ -317,3 +312,4 @@ final class HandoffOnlyClient: LocalTierClient {
         #expect(store.lastBuild == "5" && client.calls.withLock { $0 } == 0)
     }
 }
+#endif

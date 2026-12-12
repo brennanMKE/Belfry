@@ -1,5 +1,6 @@
 // LogsStreamTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 @testable import BelfryHost
 import BelfryIdentity
@@ -694,3 +695,4 @@ struct RealLogStreamTests {
         #expect(runner.runningCount == 0)
     }
 }
+#endif

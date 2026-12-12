@@ -1,5 +1,7 @@
 // ThermalSensorTests.swift
 
+// The Darwin readers: macOS only.
+#if canImport(Darwin)
 import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
@@ -196,3 +198,4 @@ struct FakeThermalSensorReader: ThermalSensorReader {
         #expect(HwmonThermalReader(root: root.path + "/missing").read() == .unavailable)
     }
 }
+#endif

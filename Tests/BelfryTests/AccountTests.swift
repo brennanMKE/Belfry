@@ -1,10 +1,15 @@
 // AccountTests.swift
 
+#if os(macOS)
 import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import Security
 import Synchronization
@@ -540,3 +545,4 @@ final class TokenSource: Sendable {
         }
     }
 }
+#endif

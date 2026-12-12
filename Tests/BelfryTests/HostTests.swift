@@ -1,5 +1,6 @@
 // HostTests.swift
 
+#if os(macOS)
 import BelfryCLIKit
 import BelfryClient
 @testable import BelfryHost
@@ -8,7 +9,13 @@ import BelfryProtocol
 import BelfryServer
 import BelfryShell
 import BelfryWeb
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 import Testing
 
@@ -112,74 +119,6 @@ import Testing
     }
 }
 
-/// belfry-host's servers in-process: temporary data, loopback, ephemeral ports, a real shell.
-struct RunningHost {
-    let host: BelfryHost
-    let ready: BelfryHost.Ready
-    let folder: String
-    private let stop: AsyncStream<Void>.Continuation
-    private let task: Task<Void, any Error>
-
-    static func makeFolder() throws -> String {
-        let folder = NSTemporaryDirectory() + "bh-" + UUID().uuidString.prefix(8)
-        guard mkdir(folder, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        return folder
-    }
-
-    static func configuration(folder: String, limits: TerminalLimits = TerminalLimits()) -> HostConfiguration {
-        HostConfiguration(
-            variant: .prod, serverName: "mini", data: URL(fileURLWithPath: folder), webPort: 0,
-            relyingParty: WebAuthnRelyingParty(id: "localhost", origin: "http://localhost"), owner: nil,
-            api: .init(host: "127.0.0.1", port: 0, keyProtection: .software, advertise: false),
-            limits: limits,
-            shell: .init(shell: "/bin/sh", loginShell: false, environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"],
-                         homeDirectory: NSTemporaryDirectory(), terminateGrace: .milliseconds(200)))
-    }
-
-    static func start(_ configuration: HostConfiguration, folder: String) async throws -> RunningHost {
-        let host = try BelfryHost(configuration: configuration)
-        let (events, ready) = AsyncStream<BelfryHost.Ready>.makeStream()
-        let (stopped, stop) = AsyncStream<Void>.makeStream()
-        let task = Task {
-            defer { ready.finish() }
-            try await host.run(onEvent: { event in
-                if case .ready(let value) = event { ready.yield(value) }
-            }, until: {
-                for await _ in stopped { return }
-            })
-        }
-        var iterator = events.makeAsyncIterator()
-        guard let value = await iterator.next() else {
-            try await task.value
-            throw LoopbackError.notListening
-        }
-        return RunningHost(host: host, ready: value, folder: folder, stop: stop, task: task)
-    }
-
-    static func with(limits: TerminalLimits = TerminalLimits(), prepare: (String) throws -> Void = { _ in },
-                     _ body: (RunningHost) async throws -> Void) async throws {
-        let folder = try makeFolder()
-        defer { try? FileManager.default.removeItem(atPath: folder) }
-        try prepare(folder)
-        let running = try await start(configuration(folder: folder, limits: limits), folder: folder)
-        do {
-            try await body(running)
-            try await running.shutdown()
-        } catch {
-            try? await running.shutdown()
-            throw error
-        }
-    }
-
-    var apiURL: URL { URL(string: "https://127.0.0.1:\(ready.apiPort!)")! }
-
-    func shutdown() async throws {
-        stop.yield()
-        stop.finish()
-        try await task.value
-    }
-}
-
 @Suite(.timeLimit(.minutes(1))) struct HostTests {
     /// What belfry-host serves; `logs/1` only when this user may read the log.
     static let hostCapabilities = ["host/1", ServerCapability.hostThermalSensors, "processes/1", ServerCapability.processesWorkingDirectory, "files/1", "git/1", ServerCapability.gitRescan]
@@ -193,7 +132,7 @@ struct RunningHost {
         #expect(first.identity?.pin == second.identity?.pin)
         #expect(first.keyProtection == .software)
         #expect(first.api?.configuration.info.keyHash == first.identity?.pin.hex)
-        #expect(first.api?.limiter === first.limiter && first.web.limiter === first.limiter)
+        #expect(first.api?.limiter === first.limiter && first.web?.limiter === first.limiter)
         #expect(first.api?.dataHub.capabilities == Self.hostCapabilities)
         #expect(FileManager.default.fileExists(atPath: folder + "/device.key"))
 
@@ -321,3 +260,4 @@ struct RunningHost {
         }
     }
 }
+#endif

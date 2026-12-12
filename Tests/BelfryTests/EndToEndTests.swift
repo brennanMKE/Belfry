@@ -1,5 +1,6 @@
 // EndToEndTests.swift
 
+#if os(macOS)
 import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -89,11 +90,6 @@ struct LoopbackServer {
         stop.finish()
         try await task.value
     }
-}
-
-enum LoopbackError: Error {
-    case notListening
-    case streamEnded
 }
 
 /// Reads one stream's frames in order.
@@ -353,3 +349,4 @@ final class FrameReader {
         }
     }
 }
+#endif

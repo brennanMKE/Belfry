@@ -3,7 +3,13 @@
 import BelfryPTYShim
 import BelfryServer
 @testable import BelfryShell
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 import Synchronization
 import Testing
@@ -12,15 +18,15 @@ import Testing
 struct CommandRunnerTests {
     static func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self) }
 
-    /// Whether `pid` (any process, not only a child) has exited, awaiting its NOTE_EXIT with a
-    /// hang guard.
+    /// Whether `pid` (any process, not only a child) has exited, awaiting its exit watch (NOTE_EXIT
+    /// or a pidfd) with a hang guard.
     static func exits(_ pid: pid_t) -> Bool {
         var queue: Int32 = -1
         guard belfry_pty_watch_exit(pid, &queue) == 0 else { return true }
         defer { close(queue) }
-        var event = kevent()
-        var guardTime = timespec(tv_sec: 10, tv_nsec: 0)
-        return kevent(queue, nil, 0, &event, 1, &guardTime) == 1
+        var entry = pollfd(fd: queue, events: Int16(POLLIN), revents: 0)
+        guard poll(&entry, 1, 10_000) == 1 else { return false }
+        return belfry_exit_watch_fired(queue) == 1
     }
 
     /// Whether our child `pid` was reaped (no zombie left).
@@ -76,7 +82,7 @@ struct CommandRunnerTests {
     @Test func givesTheChildNoInputNoTerminalAndNoInheritedDescriptors() async throws {
         let runner = ProcessCommandRunner()
         // A socket the host holds without close-on-exec, as a listener might.
-        let leaky = socket(AF_INET, SOCK_STREAM, 0)
+        let leaky = socket(AF_INET, streamSocketType, 0)
         #expect(leaky > 2)
         #expect(fcntl(leaky, F_GETFD) & FD_CLOEXEC == 0)
         defer { close(leaky) }

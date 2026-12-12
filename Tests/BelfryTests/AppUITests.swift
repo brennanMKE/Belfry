@@ -1,5 +1,6 @@
 // AppUITests.swift
 
+#if os(macOS)
 @testable import BelfryAppKit
 import BelfryCLIKit
 import BelfryProtocol
@@ -214,3 +215,4 @@ final class FakeServer: ServerStopper, ServerProbe, @unchecked Sendable {
         #expect(UICheck.Result(active: false, key: true, front: false).exitStatus == 1)
     }
 }
+#endif

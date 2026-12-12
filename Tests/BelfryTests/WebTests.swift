@@ -1,54 +1,17 @@
 // WebTests.swift
 
+// The browser UI isn't served on Linux yet (issue 0103), and these drive it with URLSession.
+#if os(macOS)
 import BelfryProtocol
 import BelfryServer
 @testable import BelfryWeb
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import Testing
-
-/// A software passkey: builds what a browser would send for one credential.
-struct FakeAuthenticator {
-    let key = P256.Signing.PrivateKey()
-    let credentialID = Data((0..<16).map { UInt8($0) })
-    let rpID: String
-    let origin: String
-
-    func clientData(_ type: String, challenge: String, origin: String? = nil) -> Data {
-        Data(#"{"type":"\#(type)","challenge":"\#(challenge)","origin":"\#(origin ?? self.origin)","crossOrigin":false}"#.utf8)
-    }
-
-    func authenticatorData(flags: UInt8, count: UInt32 = 0, attested: Bool, rpID: String? = nil) -> Data {
-        var data = Data(SHA256.hash(data: Data((rpID ?? self.rpID).utf8)))
-        data.append(flags | (attested ? 0x40 : 0))
-        data.append(contentsOf: withUnsafeBytes(of: count.bigEndian) { Array($0) })
-        if attested {
-            data.append(Data(count: 16))
-            data.append(contentsOf: [UInt8(credentialID.count >> 8), UInt8(credentialID.count & 0xff)])
-            data.append(credentialID)
-            data.append(contentsOf: [0xa5, 0x01, 0x02])
-        }
-        return data
-    }
-
-    func registration(_ options: WebAuthenticator.RegistrationOptions) -> WebAuthenticator.Registration {
-        WebAuthenticator.Registration(
-            challengeId: options.challengeId, credentialId: Base64URL.encode(credentialID),
-            clientDataJSON: Base64URL.encode(clientData("webauthn.create", challenge: options.challenge)),
-            authenticatorData: Base64URL.encode(authenticatorData(flags: 0x05, attested: true)),
-            publicKey: Base64URL.encode(key.publicKey.derRepresentation), algorithm: -7, name: "Test")
-    }
-
-    func assertion(_ options: WebAuthenticator.SignInOptions) throws -> WebAuthenticator.Assertion {
-        let client = clientData("webauthn.get", challenge: options.challenge)
-        let authData = authenticatorData(flags: 0x05, attested: false)
-        let signature = try key.signature(for: authData + Data(SHA256.hash(data: client)))
-        return WebAuthenticator.Assertion(
-            challengeId: options.challengeId, credentialId: Base64URL.encode(credentialID),
-            clientDataJSON: Base64URL.encode(client), authenticatorData: Base64URL.encode(authData),
-            signature: Base64URL.encode(signature.derRepresentation))
-    }
-}
 
 @Suite struct WebAuthnTests {
     let rp = WebAuthnRelyingParty(id: "mini.example.ts.net", origin: "https://mini.example.ts.net:8446")
@@ -371,3 +334,4 @@ struct WebServerTests {
         try await server.task.value
     }
 }
+#endif

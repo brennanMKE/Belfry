@@ -1,5 +1,6 @@
 // AgentFieldsTests.swift
 
+#if os(macOS)
 import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -297,3 +298,4 @@ import Testing
         }
     }
 }
+#endif

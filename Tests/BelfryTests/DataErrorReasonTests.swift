@@ -1,5 +1,6 @@
 // DataErrorReasonTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -159,3 +160,4 @@ import Testing
         #expect(fixture.runner.commands.count == 3)
     }
 }
+#endif

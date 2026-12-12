@@ -1,41 +1,22 @@
 // AdminTests.swift
 
+#if os(macOS)
 @testable import BelfryCLIKit
 import BelfryClient
 @testable import BelfryHost
 import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 import Synchronization
 import Testing
-
-final class Transcript: Sendable {
-    private let text = Mutex("")
-    func append(_ more: String) { text.withLock { $0 += more } }
-    var value: String { text.withLock { $0 } }
-}
-
-/// The CLI over a host's real socket, as a person at a terminal (or not).
-struct AdminCLI {
-    let socket: String
-    var interactive = true
-    var answers: [String] = []
-
-    func run(_ arguments: [String], written: Transcript? = nil,
-             onWrite: @escaping @Sendable (String) -> Void = { _ in }) async -> CLIOutput {
-        let lines = Mutex(answers)
-        let interactive = self.interactive
-        let context = CLIContext(environment: ["BELFRY_SOCKET": socket], isInteractive: { interactive },
-                                 write: { text in
-                                     written?.append(text)
-                                     onWrite(text)
-                                 },
-                                 readLine: { lines.withLock { $0.isEmpty ? nil : $0.removeFirst() } })
-        return await BelfryCLI.run(arguments, context: context)
-    }
-}
 
 @Suite(.timeLimit(.minutes(1))) struct AdminTests {
     @Test func theCLIOpensPairsByPINAndManagesDevices() async throws {
@@ -247,3 +228,4 @@ struct AdminCLI {
         }
     }
 }
+#endif

@@ -1,10 +1,18 @@
 // ProcessWorkingDirectoryTests.swift
 
+// The Darwin readers: macOS only.
+#if canImport(Darwin)
 import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
 @testable import BelfrySystem
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 import Testing
 
@@ -117,3 +125,4 @@ import Testing
         #expect(ForegroundProcess.workingDirectory(of: 1) == nil)
     }
 }
+#endif

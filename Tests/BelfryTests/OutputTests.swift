@@ -1,5 +1,6 @@
 // OutputTests.swift
 
+#if os(macOS)
 import BelfryClient
 import BelfryCLIKit
 import BelfryIdentity
@@ -383,3 +384,4 @@ let sampleOutput = Data(("\u{1B}]0;build\u{07}\u{1B}[1;32mok\u{1B}[0m caf\u{E9}\
         #expect(terminals.first?.lastOutputAt != nil)
     }
 }
+#endif

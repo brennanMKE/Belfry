@@ -1,5 +1,6 @@
 // DataClientTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -457,3 +458,4 @@ final class FakeDataSocket: BelfryDataSocket, @unchecked Sendable {
         #expect(BelfryDataConnectionEnd.failed(code: 1011, reason: "").shouldReconnect)
     }
 }
+#endif

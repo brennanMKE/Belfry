@@ -1,6 +1,8 @@
 // ServerControlTests.swift
 
+#if os(macOS)
 @testable import BelfryAppKit
+#endif
 import BelfryCLIKit
 import BelfryProtocol
 import Foundation
@@ -37,7 +39,7 @@ final class FakeHost: LocalTierClient, ServerStopper, LaunchdControl, AppOpener,
     func serverStatus() async throws -> BelfryStatusReport {
         let (pid, running) = state.withLock { ($0.pid, $0.running) }
         guard let pid else { throw LocalTierError.unavailable("nothing answers") }
-        var report = HostStatusTests.report(variant: "beta", running: running)
+        var report = StatusFixtures.report(variant: "beta", running: running)
         report.pid = pid
         return report
     }
@@ -284,11 +286,14 @@ final class FakeHost: LocalTierClient, ServerStopper, LaunchdControl, AppOpener,
         #expect(ServerControl.startPlan(answeringPID: nil, job: .loaded(pid: 9)) == .kickstart)
         #expect(ServerControl.startPlan(answeringPID: nil, job: .notLoaded) == .notRegistered)
         #expect(ServerControl.startPlan(answeringPID: nil, job: .unknown) == .unknown)
+        #if os(macOS)
         #expect(StartServerMessage.text(for: .notRegistered, registration: .requiresApproval)?.contains("Login Items") == true)
         #expect(StartServerMessage.text(for: .notRegistered, registration: .notRegistered)?.contains("Run belfry-host at login") == true)
         #expect(StartServerMessage.text(for: .kickstart, registration: .enabled) == nil)
+        #endif
     }
 
+    #if os(macOS)
     @Test func plansAStopInTheApp() {
         #expect(StopServerPlan.decide(pid: 5, runningShells: 0, origin: .loginItem, loginItemRegistered: true, variant: .beta) == .stopNow)
         guard case .confirm(let title, let message, _) = StopServerPlan.decide(
@@ -310,6 +315,7 @@ final class FakeHost: LocalTierClient, ServerStopper, LaunchdControl, AppOpener,
             return
         }
     }
+    #endif
 
     @Test func findsTheAgentTerminalTheCallerIsIn() {
         let agent = FakeHost.agent(id: "t1", pid: 50)
@@ -320,6 +326,8 @@ final class FakeHost: LocalTierClient, ServerStopper, LaunchdControl, AppOpener,
     }
 }
 
+// Belfry.app's pieces (BelfryAppKit): macOS only.
+#if os(macOS)
 /// Records what the notifier asks of Notification Center; never posts anything.
 @MainActor
 final class FakeNotificationCenter: PairingNotificationCenter {
@@ -455,3 +463,4 @@ final class MemoryLaunchStore: LaunchStateStore, @unchecked Sendable {
         #expect(service.calls.isEmpty && !manager.isInstalled)
     }
 }
+#endif

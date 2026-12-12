@@ -1,5 +1,6 @@
 // DataHubTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -7,74 +8,6 @@ import BelfryProtocol
 import Foundation
 import HTTPCore
 import Testing
-
-/// A clock tests move by hand. `sleepers()` waits until something sleeps on it, so a test knows
-/// a producer has finished a round and when it will next sample.
-final class ManualDataClock: DataClock, @unchecked Sendable {
-    private let lock = NSLock()
-    private var current: Duration = .zero
-    private var sleepers: [UUID: (deadline: Duration, continuation: CheckedContinuation<Void, any Error>)] = [:]
-    private var watchers: [(predicate: ([Duration]) -> Bool, continuation: CheckedContinuation<[Duration], Never>)] = []
-
-    var now: Duration { lock.withLock { current } }
-
-    func sleep(until deadline: Duration) async throws {
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let outcome: Result<Void, any Error>? = lock.withLock {
-                    if Task.isCancelled { return .failure(CancellationError()) }
-                    if deadline <= current { return .success(()) }
-                    sleepers[id] = (deadline, continuation)
-                    return nil
-                }
-                if let outcome { continuation.resume(with: outcome) } else { notify() }
-            }
-        } onCancel: {
-            let sleeper = lock.withLock { sleepers.removeValue(forKey: id) }
-            sleeper?.continuation.resume(throwing: CancellationError())
-            notify()
-        }
-    }
-
-    func advance(by duration: Duration) {
-        let due = lock.withLock {
-            current += duration
-            let due = sleepers.filter { $0.value.deadline <= current }
-            for id in due.keys { sleepers[id] = nil }
-            return due.values.map(\.continuation)
-        }
-        for continuation in due { continuation.resume() }
-        notify()
-    }
-
-    /// The sleepers' deadlines, sorted, once `predicate` holds for them.
-    func sleepers(where predicate: @escaping ([Duration]) -> Bool = { !$0.isEmpty }) async -> [Duration] {
-        await withCheckedContinuation { continuation in
-            let ready: [Duration]? = lock.withLock {
-                let deadlines = sleepers.values.map(\.deadline).sorted()
-                if predicate(deadlines) { return deadlines }
-                watchers.append((predicate, continuation))
-                return nil
-            }
-            if let ready { continuation.resume(returning: ready) }
-        }
-    }
-
-    private func notify() {
-        let ready = lock.withLock { () -> [(CheckedContinuation<[Duration], Never>, [Duration])] in
-            let deadlines = sleepers.values.map(\.deadline).sorted()
-            var ready: [(CheckedContinuation<[Duration], Never>, [Duration])] = []
-            watchers.removeAll { watcher in
-                guard watcher.predicate(deadlines) else { return false }
-                ready.append((watcher.continuation, deadlines))
-                return true
-            }
-            return ready
-        }
-        for (continuation, deadlines) in ready { continuation.resume(returning: deadlines) }
-    }
-}
 
 /// The fake service: topic `state` with params `{source, interval, size?}`, sampled as
 /// `{"n": count}` per source, a source named `fail` or `gone` that fails, an `echo` request, and a
@@ -986,3 +919,4 @@ enum DataTestError: Error {
         }
     }
 }
+#endif

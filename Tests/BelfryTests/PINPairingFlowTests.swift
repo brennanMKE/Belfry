@@ -1,5 +1,6 @@
 // PINPairingFlowTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryPAKE
@@ -572,3 +573,4 @@ struct StubTLSServer {
         }
     }
 }
+#endif

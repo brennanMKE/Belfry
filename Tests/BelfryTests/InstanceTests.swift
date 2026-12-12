@@ -1,6 +1,8 @@
 // InstanceTests.swift
 
+#if os(macOS)
 @testable import BelfryAppKit
+#endif
 @testable import BelfryCLIKit
 @testable import BelfryHost
 import BelfryProtocol
@@ -123,7 +125,10 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
         // Once Belfry.app has migrated prod's data, prod is its folder.
         let migrated = support.appendingPathComponent("co.sstools.Belfry")
         try FileManager.default.createDirectory(at: migrated, withIntermediateDirectories: true)
-        try Data().write(to: migrated.appendingPathComponent(DataMigration.marker))
+        #if os(macOS)
+        #expect(DataMigration.marker == ".migrated-from-legacy")
+        #endif
+        try Data().write(to: migrated.appendingPathComponent(".migrated-from-legacy"))
         #expect(try registry.instance("prod")?.dataFolder.path == migrated.path)
         try FileManager.default.createDirectory(at: support.appendingPathComponent("co.sstools.Belfry.beta"), withIntermediateDirectories: true)
         #expect(registry.all().map(\.tag) == ["prod", "beta"])
@@ -262,7 +267,7 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
         #expect(decoded.instance == "beta" && decoded.instanceID == "i-1")
         #expect(ServerCapability.serverInstance == "server.instance")
 
-        let report = HostStatusTests.report()
+        let report = StatusFixtures.report()
         let json = try BelfryJSON.encoder().encode(report)
         #expect(try BelfryJSON.decoder().decode(BelfryStatusReport.self, from: json).instance == nil)
         var tagged = report
@@ -282,13 +287,15 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
         #expect(BelfryServiceTXT(pairs: ["pmin": "1", "pmax": "1", "kh": "ab", "instance": "../x"])?.instance == nil)
     }
 
+    #if os(macOS)
     @Test func theAppAcceptsItsInstanceOrAnOlderServersVariant() {
-        var report = HostStatusTests.report(variant: "prod")
+        var report = StatusFixtures.report(variant: "prod")
         report.instance = "beta"
         #expect(HostStatus(.success(report), variant: .beta) == .running(report))
         #expect(HostStatus(.success(report), variant: .prod) == .failed("the socket is served by beta, not prod"))
-        #expect(HostStatus(.success(HostStatusTests.report(variant: "beta")), variant: .beta) == .running(HostStatusTests.report(variant: "beta")))
+        #expect(HostStatus(.success(StatusFixtures.report(variant: "beta")), variant: .beta) == .running(StatusFixtures.report(variant: "beta")))
     }
+    #endif
 
     // MARK: - belfry-host
 
@@ -447,7 +454,7 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
 @Suite(.timeLimit(.minutes(1))) struct InstanceCLITests {
     static func report(instance: String?, pid: Int32 = 42, tailnet: UInt16? = 7620, web: UInt16 = 7621,
                        api: UInt16? = 7622, origin: String? = nil) -> BelfryStatusReport {
-        var report = HostStatusTests.report(api: api, running: 2, origin: origin)
+        var report = StatusFixtures.report(api: api, running: 2, origin: origin)
         report.pid = pid
         report.ports = .init(web: web, tailnet: tailnet, api: api, socket: "/s")
         report.instance = instance
@@ -635,6 +642,24 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
         #expect(await setup.run(["instance", "list"]).exitCode == .usage)
     }
 
+    /// No app registers prod and beta on Linux, so `create <built-in> --install` installs them there.
+    @Test func linuxInstallsTheBuiltInsAndTheMacLeavesThemToTheApp() async throws {
+        let mac = try Self.setup()
+        defer { InstanceTests.cleanUp(mac.registry) }
+        #expect(await mac.run(["instance", "create", "beta", "--install", "--yes"]).stderr.contains("built in"))
+
+        let registry = InstanceTests.registry(layout: .linux)
+        defer { InstanceTests.cleanUp(registry) }
+        let services = RecordingServices()
+        var linux = Setup(registry: registry, sockets: [:])
+        linux.services = services
+        let installed = await linux.run(["instance", "create", "beta", "--install", "--yes"])
+        #expect(installed.exitCode == .ok && installed.stdout.hasPrefix("beta exists"))
+        #expect(services.installed.withLock { $0.count } == 1)
+        #expect(try registry.instance("beta")?.configured == false)
+        #expect(await linux.run(["instance", "create", "beta"]).stderr.contains("built in"))
+    }
+
     @Test func installNeedsAPersonOrYesAndNeverAnAgent() async throws {
         var setup = try Self.setup()
         defer { InstanceTests.cleanUp(setup.registry) }
@@ -711,7 +736,11 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
         let setup = try Self.setup()
         defer { InstanceTests.cleanUp(setup.registry) }
         let result = await setup.run(["server", "start", "--instance", "alpha"])
+        #if os(macOS)
         #expect(result.stderr.contains("can't ask launchd about co.sstools.Belfry.host.alpha"))
+        #else
+        #expect(result.stderr.contains("can't ask systemd about belfry-host@alpha.service"))
+        #endif
     }
 
     @Test func theVerbsAreDocumented() async throws {

@@ -1,5 +1,6 @@
 // AttachIfUncontrolledTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -227,3 +228,4 @@ struct AttachIfUncontrolledTests {
         }
     }
 }
+#endif

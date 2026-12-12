@@ -2,7 +2,11 @@
 
 import BelfryIdentity
 import BelfryProtocol
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import Testing
 
@@ -21,10 +25,10 @@ import Testing
         let firstKey = try store.loadOrCreate()
         #expect(firstKey.protection == expected)
         #expect(firstKey.fallbackReason == nil)
-        let first = try DeviceIdentity(privateKey: firstKey.privateKey, name: "mac")
+        let first = try DeviceIdentity(key: firstKey, name: "mac")
         let secondKey = try store.loadOrCreate()
         #expect(secondKey.protection == expected)
-        let second = try DeviceIdentity(privateKey: secondKey.privateKey, name: "mac")
+        let second = try DeviceIdentity(key: secondKey, name: "mac")
         #expect(first.pin == second.pin)
 
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -33,7 +37,7 @@ import Testing
         #expect((folder[.posixPermissions] as? Int) == 0o700)
 
         try store.delete()
-        let replaced = try DeviceIdentity(privateKey: store.loadOrCreate().privateKey, name: "mac")
+        let replaced = try DeviceIdentity(key: store.loadOrCreate(), name: "mac")
         #expect(replaced.pin != first.pin)
     }
 
@@ -41,10 +45,19 @@ import Testing
         try roundTrip(.software, expecting: .software)
     }
 
+    #if canImport(Security)
     @Test(.enabled(if: SecureEnclave.isAvailable)) func secureEnclaveKeyPersists() throws {
         try roundTrip(.secureEnclave, expecting: .secureEnclave)
         try roundTrip(.preferSecureEnclave, expecting: .secureEnclave)
     }
+    #else
+    @Test func noSecureEnclaveOffApplePlatforms() throws {
+        try roundTrip(.preferSecureEnclave, expecting: .software)
+        let url = Self.temporaryKeyURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        #expect(throws: DeviceIdentity.Error.self) { try FileDeviceKeyStore(url: url, protection: .secureEnclave).loadOrCreate() }
+    }
+    #endif
 
     @Test func unreadableKeyFileIsNeverReplaced() throws {
         let url = Self.temporaryKeyURL()
@@ -88,6 +101,7 @@ import Testing
         #expect(throws: DeviceIdentity.Error.self) { try FileDeviceKeyStore(url: url, protection: .software).loadOrCreate() }
     }
 
+    #if os(macOS)
     @Test(.enabled(if: SecureEnclave.isAvailable)) func secureEnclaveIdentityServesMutualTLS() async throws {
         let url = Self.temporaryKeyURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -101,4 +115,5 @@ import Testing
             #expect(info.keyHash == server.serverIdentity.pin.hex)
         }
     }
+    #endif
 }

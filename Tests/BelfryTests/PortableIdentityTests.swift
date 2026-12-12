@@ -2,12 +2,20 @@
 
 @testable import BelfryIdentity
 import BelfryProtocol
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 import Synchronization
 import Testing
 
+// Compares the Security and software back ends: Apple platforms only.
+#if canImport(Security)
 @Suite(.timeLimit(.minutes(1))) struct PortableIdentityTests {
     /// A software key file as `FileDeviceKeyStore` has always written it: 0x01, then the X9.63
     /// private key. Made with openssl for this test; its pin was computed with openssl too
@@ -133,6 +141,7 @@ import Testing
         return (Data(bytes[outer.start..<tbs.end]), Data(bytes[(bits.start + 1)..<bits.end]))
     }
 }
+#endif
 
 @Suite struct BelfryLoggerTests {
     @Test func redactsLikeOSLog() {

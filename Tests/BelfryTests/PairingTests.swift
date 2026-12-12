@@ -1,5 +1,6 @@
 // PairingTests.swift
 
+#if os(macOS)
 import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -270,3 +271,4 @@ struct PairingServer {
         }
     }
 }
+#endif

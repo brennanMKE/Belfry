@@ -4,7 +4,13 @@
 import BelfryProtocol
 @testable import BelfryServer
 @testable import BelfryShell
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 import HTTPClient
 import HTTPCore
@@ -222,7 +228,7 @@ func rawRequest(_ path: String, _ method: HTTPMethod, _ target: String, client: 
         let path = folder + "/b.sock"
 
         // A socket file nobody accepts on, as a crashed server leaves behind.
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = socket(AF_UNIX, streamSocketType, 0)
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { buffer in
@@ -246,7 +252,7 @@ func rawRequest(_ path: String, _ method: HTTPMethod, _ target: String, client: 
         #expect(!FileManager.default.fileExists(atPath: path))
 
         // A regular file, or a link, is never replaced.
-        FileManager.default.createFile(atPath: path, contents: Data("keep".utf8))
+        _ = FileManager.default.createFile(atPath: path, contents: Data("keep".utf8))
         await #expect(throws: BelfryLocalServerError.socketInUse(path)) {
             _ = try await LocalSocketServer.start(provider: EchoProvider(), folder: folder, ownsFolder: false)
         }

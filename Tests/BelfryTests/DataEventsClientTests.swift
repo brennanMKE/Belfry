@@ -1,5 +1,6 @@
 // DataEventsClientTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryProtocol
 import Foundation
@@ -287,3 +288,4 @@ import Testing
         connection.close()
     }
 }
+#endif

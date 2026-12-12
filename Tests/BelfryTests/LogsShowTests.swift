@@ -1,5 +1,6 @@
 // LogsShowTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 @testable import BelfryHost
 import BelfryIdentity
@@ -473,3 +474,4 @@ struct RealLogShowTests {
         await pipe.disconnect()
     }
 }
+#endif

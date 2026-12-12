@@ -1,5 +1,6 @@
 // DiagnosticsTests.swift
 
+#if os(macOS)
 @testable import BelfryCLIKit
 import BelfryClient
 @testable import BelfryHost
@@ -207,3 +208,4 @@ import Testing
         }
     }
 }
+#endif

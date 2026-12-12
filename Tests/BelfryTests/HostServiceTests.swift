@@ -1,5 +1,6 @@
 // HostServiceTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryHost
@@ -300,3 +301,4 @@ final class FakeHostReader: HostReader {
         return nil
     }
 }
+#endif

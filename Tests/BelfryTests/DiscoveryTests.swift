@@ -1,5 +1,6 @@
 // DiscoveryTests.swift
 
+#if os(macOS)
 import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -189,3 +190,4 @@ import Testing
         advertiser.stop()
     }
 }
+#endif

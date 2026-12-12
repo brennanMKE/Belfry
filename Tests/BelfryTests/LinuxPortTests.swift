@@ -1,0 +1,121 @@
+// LinuxPortTests.swift
+
+import BelfryHost
+import BelfryIdentity
+import BelfryProtocol
+import BelfryServer
+@testable import BelfryShell
+import Foundation
+import HTTPCore
+import Testing
+
+/// The pieces issue 0103 added for Linux hosts. They run on both platforms; the ones that only
+/// make sense on one say so.
+@Suite(.timeLimit(.minutes(1))) struct LinuxPortTests {
+    @Test func systemctlShowMapsToALaunchdJob() {
+        func job(_ lines: String...) -> LaunchdJob { SystemctlControl.job(showOutput: lines.joined(separator: "\n")) }
+        #expect(job("LoadState=loaded", "ActiveState=active", "UnitFileState=enabled", "MainPID=4242") == .loaded(pid: 4242))
+        #expect(job("LoadState=loaded", "ActiveState=inactive", "UnitFileState=enabled", "MainPID=0") == .loaded(pid: nil))
+        // Loaded from the template but never enabled: not registered.
+        #expect(job("LoadState=loaded", "ActiveState=inactive", "UnitFileState=disabled", "MainPID=0") == .notLoaded)
+        #expect(job("LoadState=not-found", "ActiveState=inactive", "UnitFileState=", "MainPID=0") == .notLoaded)
+        #expect(job("ActiveState=active") == .unknown)
+        // Started by hand with `systemctl --user start`, not enabled: running is what counts.
+        #expect(job("LoadState=loaded", "ActiveState=active", "UnitFileState=disabled", "MainPID=7") == .loaded(pid: 7))
+    }
+
+    @Test func systemctlControlAsksAndStartsTheUserUnit() async throws {
+        let commands = InstanceTests.Commands { call in
+            call[2] == "show" ? (0, "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\nMainPID=0\n") : (0, "")
+        }
+        let control = SystemctlControl(systemctl: "/usr/bin/systemctl", run: commands.runner)
+        #expect(await control.job(label: "belfry-host@beta.service") == .loaded(pid: nil))
+        try await control.kickstart(label: "belfry-host@beta.service")
+        // A launchd label (prod's legacy agent check) is never asked about.
+        #expect(await control.job(label: "co.sstools.Belfry.host") == .notLoaded)
+        let calls = commands.calls.withLock { $0 }
+        #expect(calls == [
+            ["/usr/bin/systemctl", "--user", "show", "--property=LoadState,ActiveState,UnitFileState,MainPID", "belfry-host@beta.service"],
+            ["/usr/bin/systemctl", "--user", "start", "belfry-host@beta.service"],
+        ])
+
+        let failing = SystemctlControl(systemctl: "/usr/bin/systemctl", run: InstanceTests.Commands { _ in (5, "Unit not found.\n") }.runner)
+        #expect(await failing.job(label: "belfry-host@x.service") == .unknown)
+        await #expect(throws: LaunchdError.self) { try await failing.kickstart(label: "belfry-host@x.service") }
+    }
+
+    @Test func theUnitTemplateIsLeanAndRestartsOnlyOnFailure() {
+        let unit = BelfryServiceDefinition.systemdTemplate(hostExecutable: "/home/pi/.local/bin/belfry-host")
+        #expect(unit.contains("ExecStart=/home/pi/.local/bin/belfry-host --instance %i"))
+        #expect(unit.contains("Restart=on-failure"))
+        #expect(unit.contains("MemoryMax=512M") && unit.contains("MemoryHigh=384M"))
+        #expect(unit.contains("WantedBy=default.target"))
+    }
+
+    @Test func theServiceLabelIsThePlatformsOwn() {
+        #if os(macOS)
+        #expect(BelfryInstance.serviceLabel("prod") == "co.sstools.Belfry.host")
+        #expect(BelfryInstance.serviceLabel("alpha") == "co.sstools.Belfry.host.alpha")
+        #else
+        #expect(BelfryInstance.serviceLabel("prod") == "belfry-host@prod.service")
+        #expect(BelfryInstance.serviceLabel("beta") == "belfry-host@beta.service")
+        #endif
+        #expect(BelfryInstance.systemdUnit("beta") == "belfry-host@beta.service")
+    }
+
+    @Test func tailscaleIsFoundWhereDebianPutsIt() {
+        #expect(TailscaleCLI.candidates.contains("/usr/bin/tailscale"))
+    }
+
+    @Test func webOffIsAFlagAndLinuxsDefault() throws {
+        let registry = InstanceTests.registry()
+        defer { InstanceTests.cleanUp(registry) }
+        let defaults = try HostOptions.parse([], variant: .prod, registry: registry)
+        #if os(macOS)
+        #expect(!defaults.webOff)
+        #else
+        #expect(defaults.webOff)
+        #endif
+        #expect(try HostOptions.parse(["--web-off"], variant: .prod, registry: registry).webOff)
+        #expect(HostOptions.usage(.prod).contains("--web-off"))
+    }
+
+    /// The API on Linux is `TLSSocketListener` with this identity's PEM; on macOS, Network.framework.
+    @Test func aHostWithoutTheWebUIServesTheAPIAndTheLocalTier() async throws {
+        let folder = try RunningHost.makeFolder()
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        var configuration = RunningHost.configuration(folder: folder)
+        configuration.servesWeb = false
+        let running = try await RunningHost.start(configuration, folder: folder)
+        #expect(running.host.web == nil)
+        #expect(running.ready.webAddresses.isEmpty)
+        #expect((running.ready.apiPort ?? 0) > 0)
+        let report = await running.host.statusReport()
+        #expect(report.ports.api == running.ready.apiPort)
+        let status = await AdminCLI(socket: running.ready.socketPath).run(["status"])
+        #expect(status.exitCode == .ok)
+        try await running.shutdown()
+    }
+
+    @Test func theConnectionKeyIsTheClientCertificatesKey() throws {
+        let folder = try RunningHost.makeFolder()
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let key = try FileDeviceKeyStore(url: URL(fileURLWithPath: folder + "/client.key"), protection: .software).loadOrCreate()
+        let identity = try DeviceIdentity(key: key, name: "book")
+        let connection = ConnectionInfo(isSecure: true, peerCertificateChain: [[UInt8](identity.certificateDER)])
+        #expect(BelfryServer.connectionPublicKey(connection) == identity.publicKeyBytes)
+        #expect(BelfryServer.connectionPin(connection) == identity.pin)
+        #expect(BelfryServer.connectionPublicKey(ConnectionInfo()) == nil)
+    }
+
+    #if !os(macOS)
+    @Test func handOffIsRefusedOnLinux() async throws {
+        let folder = try RunningHost.makeFolder()
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let host = try BelfryHost(configuration: RunningHost.configuration(folder: folder))
+        await #expect(throws: PTYProviderError.self) { try await host.requestHandoff(LocalHandoffRequest()) }
+        #expect(host.pendingHandoff == nil)
+        #expect(host.executablePath.hasPrefix("/"))
+    }
+    #endif
+}

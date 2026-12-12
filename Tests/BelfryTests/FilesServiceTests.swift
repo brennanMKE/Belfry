@@ -1,11 +1,18 @@
 // FilesServiceTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
 @testable import BelfrySystem
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 import Synchronization
 import Testing
@@ -893,3 +900,4 @@ final class BlockingFileReader: FileReader, Sendable {
         }
     }
 }
+#endif

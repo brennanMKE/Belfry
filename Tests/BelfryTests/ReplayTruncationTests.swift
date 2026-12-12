@@ -1,5 +1,6 @@
 // ReplayTruncationTests.swift
 
+#if os(macOS)
 @testable import BelfryCLIKit
 @testable import BelfryClient
 import BelfryIdentity
@@ -354,3 +355,4 @@ struct ReplayTruncationTests {
         await provider.cancelHandoff()
     }
 }
+#endif

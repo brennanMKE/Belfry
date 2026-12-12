@@ -1,5 +1,6 @@
 // GitRescanTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -117,3 +118,4 @@ import Testing
         }
     }
 }
+#endif

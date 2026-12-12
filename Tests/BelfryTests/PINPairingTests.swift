@@ -1,7 +1,13 @@
 // PINPairingTests.swift
 
-@testable import BelfryPAKE
+// Not @testable: BelfryPAKE's internal import of BoringSSL would then load here, and on Linux its
+// headers clash with OpenSSL's, which NetworkTransport brings in.
+import BelfryPAKE
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import Testing
 
@@ -208,5 +214,18 @@ import Testing
             let pin = PINPairing.makePIN()
             #expect(pin.count == 4 && pin.allSatisfy { $0.isASCII && $0.isNumber })
         }
+    }
+}
+
+private extension Data {
+    init(hex: String) {
+        var bytes: [UInt8] = []
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            bytes.append(UInt8(hex[index..<next], radix: 16)!)
+            index = next
+        }
+        self.init(bytes)
     }
 }

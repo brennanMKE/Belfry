@@ -1,5 +1,6 @@
 // PermissionsTests.swift
 
+#if os(macOS)
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryProtocol
@@ -373,3 +374,4 @@ private struct LogsServiceStub: DataService {
         throw DataError(code: .unknownRequest)
     }
 }
+#endif
