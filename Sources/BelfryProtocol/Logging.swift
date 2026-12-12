@@ -6,7 +6,7 @@ import os
 #endif
 import Synchronization
 
-/// The `os.Logger` subsystem every Belfry library logs under. An executable calls
+/// The logging subsystem every Belfry library logs under. An executable calls
 /// `configure(subsystem:)` once at start, before any other Belfry API, so a prod and a beta
 /// process (`co.sstools.Belfry`, `co.sstools.Belfry.beta`) log apart. An app that embeds the
 /// libraries and doesn't configure logs under `Belfry`. Loggers are made on each use, so nothing
@@ -24,11 +24,111 @@ public enum BelfryLogging {
         configured.withLock { $0 } ?? defaultSubsystem
     }
 
-    #if canImport(os)
+    /// An `os.Logger` on Apple platforms; elsewhere a `BelfryLogger` writing to stderr, with the
+    /// same call shape (`logger.notice("\(value, privacy: .public)")`).
     public static func logger(_ category: String) -> Logger {
         Logger(subsystem: subsystem, category: category)
     }
-    #endif
+}
+
+#if !canImport(os)
+public typealias Logger = BelfryLogger
+#endif
+
+/// A small logger with `os.Logger`'s call shape, for platforms without `os` (Linux). Each entry
+/// is one line on stderr, which journald keeps. Interpolated values are redacted as `os` does:
+/// numbers and booleans are shown unless marked `.private`; strings and other values only when
+/// marked `.public`. Debug entries are dropped.
+public struct BelfryLogger: Sendable {
+    public let subsystem: String
+    public let category: String
+    private let sink: @Sendable (String) -> Void
+
+    public init(subsystem: String, category: String) {
+        self.init(subsystem: subsystem, category: category) { line in
+            FileHandle.standardError.write(Data(line.utf8))
+        }
+    }
+
+    /// `sink` receives each entry as one line, newline included.
+    public init(subsystem: String, category: String, sink: @escaping @Sendable (String) -> Void) {
+        self.subsystem = subsystem
+        self.category = category
+        self.sink = sink
+    }
+
+    public func debug(_ message: BelfryLogMessage) {}
+    public func trace(_ message: BelfryLogMessage) {}
+    public func info(_ message: BelfryLogMessage) { write("info", message) }
+    public func notice(_ message: BelfryLogMessage) { write("notice", message) }
+    public func log(_ message: BelfryLogMessage) { write("notice", message) }
+    public func warning(_ message: BelfryLogMessage) { write("warning", message) }
+    public func error(_ message: BelfryLogMessage) { write("error", message) }
+    public func critical(_ message: BelfryLogMessage) { write("critical", message) }
+    public func fault(_ message: BelfryLogMessage) { write("fault", message) }
+
+    private func write(_ level: String, _ message: BelfryLogMessage) {
+        let text = message.text.replacingOccurrences(of: "\n", with: " ")
+        sink("[\(subsystem):\(category)] \(level): \(text)\n")
+    }
+}
+
+public enum BelfryLogPrivacy: Sendable {
+    /// Numbers and booleans shown, everything else redacted.
+    case auto
+    case `public`
+    case `private`
+    case sensitive
+}
+
+public struct BelfryLogMessage: ExpressibleByStringInterpolation, Sendable {
+    public let text: String
+
+    public init(stringLiteral value: String) {
+        text = value
+    }
+
+    public init(stringInterpolation: StringInterpolation) {
+        text = stringInterpolation.text
+    }
+
+    public struct StringInterpolation: StringInterpolationProtocol {
+        var text = ""
+
+        public init(literalCapacity: Int, interpolationCount: Int) {
+            text.reserveCapacity(literalCapacity + interpolationCount * 8)
+        }
+
+        public mutating func appendLiteral(_ literal: String) {
+            text += literal
+        }
+
+        public mutating func appendInterpolation(_ value: @autoclosure () -> String, privacy: BelfryLogPrivacy = .auto) {
+            append(value(), shown: privacy == .public)
+        }
+
+        public mutating func appendInterpolation<T: CustomStringConvertible>(_ value: @autoclosure () -> T,
+                                                                             privacy: BelfryLogPrivacy = .auto) {
+            append(value().description, shown: privacy == .public)
+        }
+
+        public mutating func appendInterpolation<T: BinaryInteger>(_ value: @autoclosure () -> T,
+                                                                   privacy: BelfryLogPrivacy = .auto) {
+            append(String(value()), shown: privacy == .public || privacy == .auto)
+        }
+
+        public mutating func appendInterpolation(_ value: @autoclosure () -> Double, privacy: BelfryLogPrivacy = .auto) {
+            append(String(value()), shown: privacy == .public || privacy == .auto)
+        }
+
+        public mutating func appendInterpolation(_ value: @autoclosure () -> Bool, privacy: BelfryLogPrivacy = .auto) {
+            append(String(value()), shown: privacy == .public || privacy == .auto)
+        }
+
+        private mutating func append(_ value: String, shown: Bool) {
+            text += shown ? value : "<private>"
+        }
+    }
 }
 
 /// The text of Belfry's persisted log lines, apart from the logging so tests can read it. Takes

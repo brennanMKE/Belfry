@@ -23,10 +23,14 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", from: "0.0.3"),
+        .package(url: "https://github.com/apple/swift-crypto.git", .upToNextMinor(from: "5.2.0")),
     ],
     targets: [
-        .target(name: "BelfryProtocol"),
-        .target(name: "BelfryIdentity", dependencies: ["BelfryProtocol"]),
+        // CryptoKit on Apple platforms, swift-crypto (the same API) on Linux.
+        .target(name: "BelfryProtocol",
+                dependencies: [.product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]),
+        .target(name: "BelfryIdentity",
+                dependencies: ["BelfryProtocol", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]),
         // Read-only host readers (CPU, memory, load, thermal); never spawns.
         .target(name: "BelfrySystem", dependencies: ["BelfryProtocol"]),
         .target(

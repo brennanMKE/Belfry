@@ -1,8 +1,14 @@
 // PairingCode.swift
 
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 
 /// The short code both screens show during pairing. It is derived from both key pins and both
 /// nonces, so a machine in the middle (which must present its own keys to each side) makes the
@@ -36,20 +42,22 @@ public enum PairingCode {
                    serverNonce: serverNonce, clientNonce: clientNonce)
     }
 
-    public static func sign(_ message: Data, with privateKey: SecKey) -> Data? {
-        SecKeyCreateSignature(privateKey, .ecdsaSignatureMessageX962SHA256, message as CFData, nil) as Data?
+    public static func sign(_ message: Data, with signer: any DeviceSigner) -> Data? {
+        try? signer.signature(for: message)
     }
 
-    /// Checks an X9.62 signature by the P-256 key whose X9.63 bytes are `publicKey`.
+    #if canImport(Security)
+    public static func sign(_ message: Data, with privateKey: SecKey) -> Data? {
+        sign(message, with: SecKeyDeviceSigner(privateKey: privateKey))
+    }
+    #endif
+
+    /// Checks an X9.62 DER signature by the P-256 key whose X9.63 bytes are `publicKey`.
     public static func verify(_ signature: Data, of message: Data, publicKey: Data) -> Bool {
-        guard publicKey.count == 65, publicKey.first == 0x04 else { return false }
-        let attributes: [String: Any] = [
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
-            kSecAttrKeySizeInBits as String: 256,
-        ]
-        guard let key = SecKeyCreateWithData(publicKey as CFData, attributes as CFDictionary, nil) else { return false }
-        return SecKeyVerifySignature(key, .ecdsaSignatureMessageX962SHA256, message as CFData, signature as CFData, nil)
+        guard publicKey.count == 65, publicKey.first == 0x04,
+              let key = try? P256.Signing.PublicKey(x963Representation: publicKey),
+              let parsed = try? P256.Signing.ECDSASignature(derRepresentation: signature) else { return false }
+        return key.isValidSignature(parsed, for: message)
     }
 
     private static func transcript(label: String, serverPin: KeyPin, clientPin: KeyPin,

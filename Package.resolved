@@ -1,5 +1,5 @@
 {
-  "originHash" : "53a7c6eab6ba6f98c408247bbcd05e025eeebaf598c8f39291ebac2b6dd13317",
+  "originHash" : "1d7b4a122d62aec5307628e73f15f81b104ab1114c779ccc824dfab1833f8de6",
   "pins" : [
     {
       "identity" : "photonhttp",
@@ -8,6 +8,24 @@
       "state" : {
         "revision" : "42acc440d43eeb49b845206c5c395d877d4d7bfa",
         "version" : "0.0.3"
+      }
+    },
+    {
+      "identity" : "swift-asn1",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-asn1.git",
+      "state" : {
+        "revision" : "811e7af3a1829600a9bc34e03ff70d2e849c28c7",
+        "version" : "1.7.6"
+      }
+    },
+    {
+      "identity" : "swift-crypto",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-crypto.git",
+      "state" : {
+        "revision" : "b0b1963823fe828065ef49c09c8c9489f43cf7be",
+        "version" : "5.2.0"
       }
     }
   ],
