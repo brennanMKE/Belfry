@@ -174,15 +174,20 @@ final class FakeHost: LocalTierClient, ServerStopper, LaunchdControl, AppOpener,
         let (output, _) = await host.run(["server", "start", "--json"])
         #expect(output.exitCode == .ok, "\(output.stderr)")
         #expect(output.stdout == "{\"pid\":5150,\"state\":\"started\"}\n")
-        #expect(host.kickstarted == ["co.sstools.Belfry.beta.host"])
+        #expect(host.kickstarted == [BelfryInstance.serviceLabel("beta")])
     }
 
     @Test func failsClearlyWhenTheLoginItemIsntRegistered() async {
         let host = FakeHost(.init(pid: nil, job: .notLoaded))
         let (output, _) = await host.run(["server", "start"])
         #expect(output.exitCode == .failed)
+        #if os(macOS)
         #expect(output.stderr.contains("isn't registered") && output.stderr.contains("Belfry Beta.app")
             && output.stderr.contains("belfry-host-beta by hand"), "\(output.stderr)")
+        #else
+        #expect(output.stderr.contains("belfry-host@beta.service isn't registered") && output.stderr.contains("instance create beta --install")
+            && output.stderr.contains("belfry-host --instance beta by hand"), "\(output.stderr)")
+        #endif
         #expect(host.kickstarted.isEmpty)
     }
 
@@ -267,8 +272,9 @@ final class FakeHost: LocalTierClient, ServerStopper, LaunchdControl, AppOpener,
     }
 
     /// The app's Info.plist takes its scheme from the variant's xcconfig; it must be the one the
-    /// CLI opens.
-    @Test func theXcconfigsDeclareEachVariantsScheme() throws {
+    /// CLI opens. It reads the checkout, so it runs where the tests were built (not a copied runner).
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: #filePath)))
+    func theXcconfigsDeclareEachVariantsScheme() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         for (variant, file) in [(BelfryVariant.prod, "Prod"), (.beta, "Beta")] {
             let text = try String(contentsOf: repo.appendingPathComponent("App/Config/\(file).xcconfig"), encoding: .utf8)

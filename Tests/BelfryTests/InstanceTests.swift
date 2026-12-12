@@ -535,9 +535,9 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
         #expect(entries.map { $0["tag"] as? String } == ["prod", "beta", "alpha", "demo"])
         #expect(entries.map { $0["state"] as? String } == ["unreachable", "running", "stopped", "running"])
         #expect(entries[1]["pid"] as? Int == 70 && entries[1]["terminals"] as? Int == 2 && entries[1]["pairedDevices"] as? Int == 0)
-        #expect(entries[1]["service"] as? String == "co.sstools.Belfry.beta.host")
+        #expect(entries[1]["service"] as? String == BelfryInstance.serviceLabel("beta"))
         #expect(entries[3]["localOnly"] as? Bool == true && entries[3]["apiOff"] as? Bool == true)
-        #expect(entries[2]["service"] as? String == "co.sstools.Belfry.host.alpha" && entries[2]["builtIn"] as? Bool == false)
+        #expect(entries[2]["service"] as? String == BelfryInstance.serviceLabel("alpha") && entries[2]["builtIn"] as? Bool == false)
     }
 
     @Test func aSocketThatAnswersAsAnotherInstanceIsNoted() async throws {

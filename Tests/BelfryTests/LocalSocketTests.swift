@@ -271,12 +271,19 @@ func rawRequest(_ path: String, _ method: HTTPMethod, _ target: String, client: 
         await #expect(throws: BelfryLocalServerError.unsafeFolder(folder, "mode is 755, not 700")) {
             _ = try await LocalSocketServer.start(provider: EchoProvider(), folder: folder, ownsFolder: false)
         }
+        #if os(macOS)
+        // /tmp is a link to /private/tmp, which root owns.
         #expect(throws: BelfryLocalServerError.unsafeFolder("/tmp", "not a folder")) {
             try BelfryLocalServer.prepareFolder("/tmp")
         }
         #expect(throws: BelfryLocalServerError.unsafeFolder("/private/tmp", "owned by another user")) {
             try BelfryLocalServer.prepareFolder("/private/tmp")
         }
+        #else
+        #expect(throws: BelfryLocalServerError.unsafeFolder("/tmp", "owned by another user")) {
+            try BelfryLocalServer.prepareFolder("/tmp")
+        }
+        #endif
         let fresh = folder + "/run"
         chmod(folder, 0o700)
         try BelfryLocalServer.prepareFolder(fresh)

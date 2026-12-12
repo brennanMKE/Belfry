@@ -58,13 +58,18 @@ import Testing
         #expect(ServerOS.macOS.rawValue == "macOS" && ServerOS.linux.rawValue == "linux")
     }
 
-    @Test func currentDescribesThisMac() {
+    @Test func currentDescribesThisMachine() {
         let current = ServerPlatform.current()
         let version = ProcessInfo.processInfo.operatingSystemVersion
-        #expect(current.os == .macOS)
+        #if os(macOS)
+        let os = ServerOS.macOS
+        #else
+        let os = ServerOS.linux
+        #endif
+        #expect(current.os == os)
         #expect(current.osVersion == "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)")
         #expect(["arm64", "x86_64"].contains(current.architecture))
         #expect(!current.hostName.isEmpty && !current.hostName.contains("\0"))
-        #expect(current.summary.hasPrefix("macOS \(current.osVersion) \(current.architecture) on "))
+        #expect(current.summary.hasPrefix("\(os.rawValue) \(current.osVersion) \(current.architecture) on "))
     }
 }
