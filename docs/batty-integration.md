@@ -790,7 +790,12 @@ Batty Beta and Agora on one Mac (one paired device) can be told apart, grouped a
   `[a-z0-9._-]`, 1 to 64 bytes, else `400`). On the local tier it is the caller's `Belfry-Client`
   name, whatever the body says. Self-declared, like a local client's name: a label for grouping,
   never a credential; permissions still follow `creator`. Nil when a device sent none, and from
-  older servers. `TerminalCreator`'s cases are unchanged.
+  older servers. `TerminalCreator`'s cases are unchanged. Fixed at create: no route changes it,
+  and terminal records keep it.
+- **Recognising your own terminals** (to offer reconnecting): `creator` is your own device key
+  (`.device` keyHash) or your own local client name (`.local`), and `client` is your own name or
+  nil (terminals from before 0109). The key is the identity; `client` only separates apps that
+  share one key. A terminal with no controller has `controller` and `controlledBy` nil.
 - **`tags`** (`TerminalInfo.tags`, `[String]`, unique and sorted): each `[a-z0-9._-]`, 1 to 64
   bytes (the label key rules; use `.` to namespace, e.g. `agent.claude`), at most 32
   (`TerminalTags`). Set at create (`CreateTerminalRequest.tags`, `LocalCreateRequest.tags`;
