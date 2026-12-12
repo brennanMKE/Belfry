@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "BelfryProtocol", targets: ["BelfryProtocol"]),
         .library(name: "BelfryIdentity", targets: ["BelfryIdentity"]),
+        .library(name: "BelfryPAKE", targets: ["BelfryPAKE"]),
         .library(name: "BelfrySystem", targets: ["BelfrySystem"]),
         .library(name: "BelfryServer", targets: ["BelfryServer"]),
         .library(name: "BelfryClient", targets: ["BelfryClient"]),
@@ -23,10 +24,20 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", from: "0.0.3"),
+        // BelfryPAKE: SPAKE2+ on the BoringSSL that swift-crypto vendors (docs/design/pairing-pin.md).
+        // Up to the next minor only: that BoringSSL module isn't swift-crypto API, so bumps are deliberate.
+        .package(url: "https://github.com/apple/swift-crypto.git", .upToNextMinor(from: "5.2.0")),
     ],
     targets: [
         .target(name: "BelfryProtocol"),
         .target(name: "BelfryIdentity", dependencies: ["BelfryProtocol"]),
+        // PIN pairing's PAKE. CryptoExtras is what builds swift-crypto's BoringSSL on Apple platforms too.
+        .target(
+            name: "BelfryPAKE",
+            dependencies: [
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "CryptoExtras", package: "swift-crypto"),
+            ]),
         // Read-only host readers (CPU, memory, load, thermal); never spawns.
         .target(name: "BelfrySystem", dependencies: ["BelfryProtocol"]),
         .target(
@@ -83,7 +94,7 @@ let package = Package(
         .testTarget(
             name: "BelfryTests",
             dependencies: [
-                "BelfryProtocol", "BelfryIdentity", "BelfrySystem", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
+                "BelfryProtocol", "BelfryIdentity", "BelfryPAKE", "BelfrySystem", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
                 "BelfryAppKit",
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),
