@@ -317,7 +317,9 @@ public actor ShellProvider: LocalPTYProvider {
 
     public func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail {
         guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
-        return TerminalOutputTail(bytes: Data(session.scrollback.suffix(max(0, maxBytes))), grid: session.grid,
+        let cut = session.scrollback.count > maxBytes
+        let tail = Data(session.scrollback.suffix(max(0, maxBytes)))
+        return TerminalOutputTail(bytes: cut ? ReplayCut.trimmed(tail) : tail, grid: session.grid,
                                   state: session.info.state, lastOutputAt: session.info.lastOutputAt,
                                   truncated: session.trimmed || session.scrollback.count > maxBytes)
     }
@@ -722,6 +724,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.outputOffset += UInt64(bytes.count)
             if session.scrollback.count > configuration.scrollbackLimit {
                 session.scrollback.removeFirst(session.scrollback.count - configuration.scrollbackLimit)
+                session.scrollback = ReplayCut.trimmed(session.scrollback)
                 session.trimmed = true
             }
             session.info.lastOutputAt = Date()
@@ -752,7 +755,7 @@ public actor ShellProvider: LocalPTYProvider {
             Self.updateCounts(&session)
             let keep = configuration.endedRetention.scrollbackBytes
             if session.scrollback.count > keep {
-                session.scrollback = Data(session.scrollback.suffix(keep))
+                session.scrollback = ReplayCut.trimmed(Data(session.scrollback.suffix(keep)))
                 session.trimmed = true
             }
             exits += 1
