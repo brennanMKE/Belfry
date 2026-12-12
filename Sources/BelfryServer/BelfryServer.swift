@@ -235,7 +235,10 @@ public struct BelfryServer: Sendable {
         }
         #else
         // Linux: PhotonHTTP's OpenSSL listener, with the same verify closure; no relay is needed.
-        let listenerConfiguration = BSDSocketListener.Configuration(host: configuration.host, port: configuration.port)
+        // `0.0.0.0` binds `::`, which takes IPv4 too (net.ipv6.bindv6only is 0 by default), so the
+        // tailnet's IPv6 address answers as on macOS.
+        let host = configuration.host == "0.0.0.0" ? "::" : configuration.host
+        let listenerConfiguration = BSDSocketListener.Configuration(host: host, port: configuration.port)
         let listener: ServerListener = if let tls {
             .byteStream(try TLSSocketListener(configuration: listenerConfiguration, tls: tls), name: "https")
         } else {

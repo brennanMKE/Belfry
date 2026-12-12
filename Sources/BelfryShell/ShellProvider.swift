@@ -80,11 +80,18 @@ public actor ShellProvider: LocalPTYProvider {
                 "HOME": home, "USER": user, "LOGNAME": user, "SHELL": shell,
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                 "TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Belfry",
-                "LANG": process["LANG"] ?? "en_US.UTF-8",
+                "LANG": process["LANG"] ?? Self.defaultLanguage,
             ]
             if let tmp = process["TMPDIR"] { environment["TMPDIR"] = tmp }
             return Configuration(shell: shell, loginShell: true, environment: environment, homeDirectory: home)
         }
+
+        /// Under systemd a host often has no LANG; Debian always has C.UTF-8, not always en_US.UTF-8.
+        #if os(Linux)
+        static let defaultLanguage = "C.UTF-8"
+        #else
+        static let defaultLanguage = "en_US.UTF-8"
+        #endif
     }
 
     private struct Session {
