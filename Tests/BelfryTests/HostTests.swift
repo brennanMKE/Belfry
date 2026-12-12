@@ -48,20 +48,27 @@ import Testing
         #expect(prod.hostExecutableName != beta.hostExecutableName)
         #expect(prod.cliExecutableName != beta.cliExecutableName)
         #expect(prod.rawValue != beta.rawValue)
-        let prodOptions = try? HostOptions.parse([], variant: .prod), betaOptions = try? HostOptions.parse([], variant: .beta)
+        let registry = InstanceTests.registry()
+        let prodOptions = try? HostOptions.parse([], variant: .prod, registry: registry)
+        let betaOptions = try? HostOptions.parse([], variant: .beta, registry: registry)
         #expect(prodOptions?.socketPath != betaOptions?.socketPath && prodOptions?.data != betaOptions?.data)
         #expect(HostOptions.usage(.beta).hasPrefix("usage: belfry-host-beta"))
         #expect(!HostOptions.usage(.beta).contains("7621") && !HostOptions.usage(.beta).contains("7622"))
     }
 
     @Test func optionDefaultsComeFromTheVariant() throws {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        let registry = InstanceTests.registry(home: home)
         for variant in BelfryVariant.allCases {
-            let options = try HostOptions.parse([], variant: variant)
+            let options = try HostOptions.parse([], variant: variant, registry: registry)
+            #expect(options.instance == variant.rawValue)
             #expect(options.port == variant.webPort)
             #expect(options.tailnetPort == variant.tailnetPort)
             #expect(options.apiPort == variant.apiPort)
-            #expect(options.data == variant.dataFolder)
-            #expect(options.socketPath == variant.socketPath)
+            if variant == .beta || !FileManager.default.fileExists(atPath: home.path + "/Library/Application Support/co.sstools.Belfry/.migrated-from-legacy") {
+                #expect(options.data == variant.dataFolder)
+                #expect(options.socketPath == variant.socketPath)
+            }
             #expect(options.advertise && !options.apiOff && !options.pair && options.oidcIssuer == nil)
         }
     }
@@ -69,24 +76,24 @@ import Testing
     @Test func parsesTheAPIFlags() throws {
         let options = try HostOptions.parse(["--api-port", "0", "--no-advertise", "--pair", "--data", "/tmp/x",
                                              "--oidc-issuer", "https://id.example", "--oidc-audience", "belfry"],
-                                            variant: .prod)
+                                            variant: .prod, registry: InstanceTests.registry())
         #expect(options.apiPort == 0)
         #expect(!options.advertise && options.pair)
         #expect(options.socketPath == "/tmp/x/run/belfry.sock")
         #expect(options.oidcIssuer == "https://id.example" && options.oidcAudience == "belfry")
-        #expect(try HostOptions.parse(["--api-off"], variant: .prod).apiOff)
-        #expect(throws: HostOptions.ParseError.oidcNeedsBoth) { try HostOptions.parse(["--oidc-issuer", "x"], variant: .prod) }
+        #expect(try HostOptions.parse(["--api-off"], variant: .prod, registry: InstanceTests.registry()).apiOff)
+        #expect(throws: HostOptions.ParseError.oidcNeedsBoth) { try HostOptions.parse(["--oidc-issuer", "x"], variant: .prod, registry: InstanceTests.registry()) }
         #expect(throws: HostOptions.ParseError.badValue("--api-port", "99999")) {
-            try HostOptions.parse(["--api-port", "99999"], variant: .prod)
+            try HostOptions.parse(["--api-port", "99999"], variant: .prod, registry: InstanceTests.registry())
         }
-        #expect(throws: HostOptions.ParseError.unknown("--variant")) { try HostOptions.parse(["--variant", "beta"], variant: .prod) }
+        #expect(throws: HostOptions.ParseError.unknown("--variant")) { try HostOptions.parse(["--variant", "beta"], variant: .prod, registry: InstanceTests.registry()) }
     }
 
     @Test func expandsATildeInTheDataAndSocketPaths() throws {
-        let options = try HostOptions.parse(["--data", "~/Library/Application Support/co.sstools.Belfry"], variant: .prod)
+        let options = try HostOptions.parse(["--data", "~/Library/Application Support/co.sstools.Belfry"], variant: .prod, registry: InstanceTests.registry())
         #expect(options.data.path == NSHomeDirectory() + "/Library/Application Support/co.sstools.Belfry")
         #expect(options.socketPath == NSHomeDirectory() + "/Library/Application Support/co.sstools.Belfry/run/belfry.sock")
-        #expect(try HostOptions.parse(["--socket", "~/s.sock"], variant: .beta).socketPath == NSHomeDirectory() + "/s.sock")
+        #expect(try HostOptions.parse(["--socket", "~/s.sock"], variant: .beta, registry: InstanceTests.registry()).socketPath == NSHomeDirectory() + "/s.sock")
     }
 
     @Test func txtCarriesTheVariant() throws {
@@ -246,7 +253,8 @@ struct RunningHost {
             #expect(info.keyHash == serverPin.hex)
             #expect(info.platform == ServerPlatform.current() && info.platform?.os == .macOS)
             #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalRecords]
-                + Self.hostCapabilities + [ServerCapability.serverInstanceID])
+                + Self.hostCapabilities + [ServerCapability.serverInstanceID, ServerCapability.serverInstance])
+            #expect(info.instance == "prod")
             let created = try await client.create(CreateTerminalRequest(command: "cat"))
             #expect(created.creator == .device(name: "Batty on book", keyHash: book.pin.hex))
             #expect(try await client.terminals().map(\.id).contains(created.id))

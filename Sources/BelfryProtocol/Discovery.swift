@@ -17,7 +17,8 @@ public enum DiscoveryScope: Sendable, Hashable {
 }
 
 /// The TXT record of a `_belfry._tcp` service: `txtvers=1`, `pmin`, `pmax` (protocol range),
-/// `kh` (key-hash prefix) and `variant` (`prod` or `beta`). Unknown keys are ignored.
+/// `kh` (key-hash prefix), `variant` (`prod` or `beta`) and `instance` (the `BelfryInstance` tag,
+/// issue 0096). Unknown keys are ignored.
 public struct BelfryServiceTXT: Sendable, Hashable {
     public var protocolMin: Int
     public var protocolMax: Int
@@ -25,17 +26,22 @@ public struct BelfryServiceTXT: Sendable, Hashable {
     /// Which build serves it; a label only, never trust. A record without `variant` is `.prod`
     /// (servers from before the key); nil is a value this build doesn't know.
     public var variant: BelfryVariant?
+    /// Which of the host's named servers it is; a label only, never trust. Nil from servers before
+    /// the key, and for a value that isn't a valid tag.
+    public var instance: String?
 
     public init(protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported, keyHash: String,
-                variant: BelfryVariant = .prod) {
+                variant: BelfryVariant = .prod, instance: String? = nil) {
         self.protocolMin = protocolRange.lowerBound
         self.protocolMax = protocolRange.upperBound
         self.keyHashPrefix = String(keyHash.lowercased().prefix(BelfryDiscovery.keyHashPrefixLength))
         self.variant = variant
+        self.instance = instance
     }
 
-    public init(info: ServerInfo, variant: BelfryVariant = .prod) {
-        self.init(protocolRange: info.protocolRange, keyHash: info.keyHash, variant: variant)
+    /// `instance` defaults to the info's.
+    public init(info: ServerInfo, variant: BelfryVariant = .prod, instance: String? = nil) {
+        self.init(protocolRange: info.protocolRange, keyHash: info.keyHash, variant: variant, instance: instance ?? info.instance)
     }
 
     public var protocolRange: ClosedRange<Int> { protocolMin...max(protocolMin, protocolMax) }
@@ -51,6 +57,7 @@ public struct BelfryServiceTXT: Sendable, Hashable {
     public var pairs: [String: String] {
         var pairs = ["txtvers": "1", "pmin": String(protocolMin), "pmax": String(protocolMax), "kh": keyHashPrefix]
         if let variant { pairs["variant"] = variant.rawValue }
+        if let instance { pairs["instance"] = instance }
         return pairs
     }
 
@@ -63,6 +70,7 @@ public struct BelfryServiceTXT: Sendable, Hashable {
         self.protocolMax = max
         self.keyHashPrefix = prefix
         self.variant = pairs["variant"].map { BelfryVariant(rawValue: $0.lowercased()) } ?? .prod
+        self.instance = pairs["instance"].map { $0.lowercased() }.flatMap { BelfryInstance.isValidTag($0) ? $0 : nil }
     }
 
     /// DNS TXT wire format: length-prefixed `key=value` strings, sorted by key.

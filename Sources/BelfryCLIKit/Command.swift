@@ -9,6 +9,9 @@ struct Command {
     let json: Bool
     let context: CLIContext
     let client: any LocalTierClient
+    /// The `BelfryInstance` tag selected: `--instance`, `BELFRY_INSTANCE`, else the build's own.
+    var instance: String = BelfryInstance.prod
+    var clientName: String = BelfryCLI.defaultClient
 
     func run(_ verb: String) async throws -> Data {
         verb == "output" ? try await output() : Data(try await runText(verb).utf8)

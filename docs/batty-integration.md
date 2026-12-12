@@ -225,7 +225,9 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 - TXT (`BelfryServiceTXT`): `txtvers=1`, `pmin`, `pmax` (protocol range), `kh`, the first 16
   hex characters of the server's key hash, and `variant` (`prod` or `beta`, since 0023; a label
   only, never trust). `txt.variant` is `BelfryVariant?`: a record without the key is `.prod`, a
-  value this build doesn't know is nil (and is not re-encoded). `isCompatible` checks the range against this build;
+  value this build doesn't know is nil (and is not re-encoded). `instance` (issue 0096) is the
+  server's `BelfryInstance` tag (`txt.instance: String?`, nil when missing or not a valid tag),
+  also a label only. `isCompatible` checks the range against this build;
   `mayMatch(keyHash:)` is a hint only. Unknown keys are ignored; a record missing `pmin`, `pmax`
   or `kh` decodes as nil.
 - Client: `for try await event in BelfryBrowser.browse()` yields `.found(DiscoveredServer)` once
@@ -355,7 +357,8 @@ TLS API and the local tier (where every terminal is visible).
   restarts and hand-offs). `ServerInfo.instanceID` is a random id made at each start and kept
   across hand-offs: when it changes, the server restarted, and terminals that were running are now
   `lost`. It is not `DataHello.epoch`, which also changes at a hand-off. `GET /v1/local/status`
-  carries it too.
+  carries it too. `ServerInfo.instance` (issue 0096) is something else again: the name of which of
+  the host's servers it is (`prod`, `beta`, `alpha`, ...), a label for display, never identity.
 - **Support check:** `ServerCapability.terminalStatus` (`"terminals.status"`) for the routes,
   `terminalRecords` (`"terminals.records"`) when records survive a restart (without it, an id from
   before a restart is simply `unknown`), `serverInstanceID` (`"server.instanceID"`) when
@@ -1065,8 +1068,11 @@ a Batty client connects to a Mac mini with the same `BelfryClient` / `BelfryPair
   `ServerInfo.serverVersion` is `belfry-host`, `name` the Mac's computer name.
 - Advertised as `_belfry._tcp` on the API port with TXT `variant` once the API listens
   (`--no-advertise` to skip; `--api-off` serves no API).
-- Ports, data folder, socket, Bonjour `variant`, log subsystem and executable names come from
-  `BelfryVariant` (BelfryProtocol), chosen by the executable, never a flag:
+- Since issue 0096 these are the built-in **instances** `prod` and `beta` (`BelfryInstance`,
+  docs/agent-cli.md "Instances"): one belfry-host serves any instance with `--instance <tag>`,
+  each with its own data folder and so its own `KeyPin`; Bonjour TXT carries `instance=<tag>`
+  beside `variant`. The table below is unchanged for prod and beta. The executables'
+  `BelfryVariant` still names them and picks the default instance:
 
   | | prod (`belfry-host`, `belfry`) | beta (`belfry-host-beta`, `belfry-beta`; issue 0028) |
   |---|---|---|
@@ -1515,6 +1521,22 @@ revision of https://github.com/brennanMKE/Belfry.
   fields; nothing removed. `ServerInfo.capabilities` gains `terminals.status` (every server),
   `terminals.records` (belfry-host) and `server.instanceID` (belfry-host), so a client comparing the
   list as a whole sees the extra entries.
+
+- 2026-12-11 (#0096): named server instances. BelfryProtocol: `BelfryInstance` (tag rules, fixed
+  port blocks, labels), `BelfryInstanceConfig`, `BelfryInstanceRunning`, `BelfryInstanceRegistry`,
+  `BelfryServiceDefinition`, `InstanceServiceManager` / `InstanceServicePlan`,
+  `ServerInfo.instance` (optional), `BelfryStatusReport.instance` (optional),
+  `BelfryServiceTXT.instance` (TXT `instance=<tag>`; missing or not a valid tag decodes as nil),
+  `ServerCapability.serverInstance` (`"server.instance"`, listed when `instance` is set). Wire:
+  optional fields and a TXT key; nothing removed; `variant` keeps its meaning (`beta` for the beta
+  instance, `prod` for every other). `ServerInfo.instance` is the instance's tag; `instanceID`
+  stays one start's random id. BelfryShell: `LaunchAgentServiceManager`, `SystemdServiceManager`,
+  `TailscaleCLI.serveStatusJSON()`. BelfryCLIKit: `instances`, `urls`, `instance create|remove`,
+  global `--instance`, `BELFRY_INSTANCE`, `TailscaleSnapshot`. **Batty changes:** none required.
+  To show "cameron (beta)" and keep one host's servers apart, read `info.instance` (or
+  `txt?.instance` in a browser list) when `info.offers(ServerCapability.serverInstance)`; keep
+  identifying servers by `KeyPin`, never by the tag. A client comparing `ServerInfo.capabilities`
+  as a whole list sees the extra entry.
 
 ## Later: multiplexed connection
 

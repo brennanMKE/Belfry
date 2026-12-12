@@ -42,6 +42,19 @@ public struct CLIContext: Sendable {
     public var appOpener: any AppOpener
     /// This process and its parents, to tell whether it runs inside an agent terminal.
     public var lineage: @Sendable () -> [Int32]
+    /// The machine's instances (issue 0096): `BELFRY_INSTANCES_DIR`, else the platform's default.
+    public var registry: BelfryInstanceRegistry
+    /// `instance create --install` and `instance remove`: BelfryShell's LaunchAgent or systemd manager.
+    public var services: any InstanceServiceManager
+    /// `urls`: `tailscale status --json` and `tailscale serve status --json`, read only.
+    public var tailscale: @Sendable () async -> TailscaleSnapshot
+    /// This machine's Bonjour name, without `.local`.
+    public var localHostName: @Sendable () -> String?
+    /// Whether something accepts connections on 127.0.0.1 at a port (`instances` tells an old
+    /// host without a socket from a stopped one).
+    public var portListening: @Sendable (UInt16) -> Bool
+    /// `instance create --install`'s belfry-host: the one beside this executable.
+    public var hostExecutable: String?
 
     public init(environment: [String: String], variant: BelfryVariant = .prod, defaultSocket: String? = nil,
                 readStandardInput: @escaping @Sendable () -> Data = { Data() },
@@ -58,7 +71,19 @@ public struct CLIContext: Sendable {
                 launchd: any LaunchdControl = UnavailableLaunchd(),
                 stopper: any ServerStopper = RefusingStopper(),
                 appOpener: any AppOpener = UnavailableAppOpener(),
-                lineage: @escaping @Sendable () -> [Int32] = { ProcessAncestry.lineage(of: getpid()) }) {
+                lineage: @escaping @Sendable () -> [Int32] = { ProcessAncestry.lineage(of: getpid()) },
+                registry: BelfryInstanceRegistry? = nil,
+                services: any InstanceServiceManager = UnavailableServiceManager(),
+                tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() },
+                localHostName: @escaping @Sendable () -> String? = { nil },
+                portListening: @escaping @Sendable (UInt16) -> Bool = { _ in false },
+                hostExecutable: String? = nil) {
+        self.registry = registry ?? .current(environment: environment)
+        self.services = services
+        self.tailscale = tailscale
+        self.localHostName = localHostName
+        self.portListening = portListening
+        self.hostExecutable = hostExecutable
         self.environment = environment
         self.readStandardInput = readStandardInput
         self.readFile = readFile
@@ -79,15 +104,22 @@ public struct CLIContext: Sendable {
 
     public var cliName: String { variant.cliExecutableName }
 
-    public static func live(variant: BelfryVariant = .prod, launchd: any LaunchdControl = UnavailableLaunchd()) -> CLIContext {
-        CLIContext(environment: ProcessInfo.processInfo.environment, variant: variant,
+    public static func live(variant: BelfryVariant = .prod, launchd: any LaunchdControl = UnavailableLaunchd(),
+                            services: any InstanceServiceManager = UnavailableServiceManager(),
+                            tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() }) -> CLIContext {
+        let environment = ProcessInfo.processInfo.environment
+        let registry = BelfryInstanceRegistry.current(environment: environment)
+        let socket = (try? registry.instance(variant.defaultInstance))??.socketPath
+        return CLIContext(environment: environment, variant: variant, defaultSocket: socket,
                    readStandardInput: { FileHandle.standardInput.readDataToEndOfFile() },
                    isInteractive: { isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1 },
                    write: { text in
                        FileHandle.standardOutput.write(Data(text.utf8))
                    },
                    readLine: { await Task.detached { Swift.readLine(strippingNewline: true) }.value },
-                   launchd: launchd, stopper: SignalStopper(), appOpener: WorkspaceAppOpener())
+                   launchd: launchd, stopper: SignalStopper(), appOpener: WorkspaceAppOpener(), registry: registry,
+                   services: services, tailscale: tailscale, localHostName: LocalHost.bonjourName,
+                   portListening: LocalHost.isListening, hostExecutable: LocalHost.sibling(variant.hostExecutableName))
     }
 
     @Sendable public static func writePrivateFile(_ path: String, _ data: Data) throws {
@@ -146,9 +178,12 @@ public enum BelfryCLI {
     }
 
     /// The whole executable for `variant`: runs the arguments, writes the output, exits.
-    public static func main(variant: BelfryVariant, launchd: any LaunchdControl = UnavailableLaunchd()) async -> Never {
+    public static func main(variant: BelfryVariant, launchd: any LaunchdControl = UnavailableLaunchd(),
+                            services: any InstanceServiceManager = UnavailableServiceManager(),
+                            tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() }) async -> Never {
         BelfryLogging.configure(subsystem: variant.logSubsystem)
-        let result = await run(Array(CommandLine.arguments.dropFirst()), context: .live(variant: variant, launchd: launchd))
+        let result = await run(Array(CommandLine.arguments.dropFirst()),
+                               context: .live(variant: variant, launchd: launchd, services: services, tailscale: tailscale))
         FileHandle.standardOutput.write(result.stdoutData)
         FileHandle.standardError.write(Data(result.stderr.utf8))
         exit(result.exitCode.rawValue)
@@ -161,6 +196,18 @@ public enum BelfryCLI {
     private static func dispatch(_ arguments: [String], context: CLIContext) async throws -> Data {
         let cli = context.cliName
         let capabilities = Verbs.capabilities(cli: cli, defaultSocket: context.defaultSocket)
+        var arguments = arguments
+        var leadingInstance: String?
+        if let first = arguments.first, first == "--instance" || first.hasPrefix("--instance=") {
+            if first == "--instance" {
+                guard arguments.count > 1 else { throw UsageError("--instance needs <tag>") }
+                leadingInstance = arguments[1]
+                arguments.removeFirst(2)
+            } else {
+                leadingInstance = String(first.dropFirst("--instance=".count))
+                arguments.removeFirst()
+            }
+        }
         guard let name = arguments.first else {
             throw UsageError("no verb; run `\(cli) capabilities`")
         }
@@ -174,6 +221,10 @@ public enum BelfryCLI {
         parsed.positionals += edits
         if parsed.has("help") { return Data(Verbs.help(for: verb, cli: cli).utf8) }
         let json = parsed.has("json")
+        if let leadingInstance {
+            if parsed.value("instance") != nil { throw UsageError("--instance given twice") }
+            parsed.values["instance"] = [leadingInstance]
+        }
 
         switch verb.name {
         case "capabilities":
@@ -189,8 +240,31 @@ public enum BelfryCLI {
             break
         }
 
-        let explicit = parsed.value("socket") ?? context.environment[socketEnvironment]
-        let socket = explicit.flatMap { $0.isEmpty ? nil : $0 } ?? context.defaultSocket
+        let flagInstance = parsed.value("instance")
+        let envInstance = context.environment[BelfryInstanceRegistry.instanceEnvironment].flatMap { $0.isEmpty ? nil : $0 }
+        func socketPath(of tag: String) throws -> String {
+            do {
+                guard let instance = try context.registry.instance(tag) else {
+                    throw CLIFailure(code: .notFound, message: "no instance \(tag); `\(cli) instances` lists them")
+                }
+                return instance.socketPath
+            } catch let error as BelfryInstanceRegistry.Error {
+                throw UsageError(error.description)
+            }
+        }
+        let socket: String
+        if let path = parsed.value("socket").flatMap({ $0.isEmpty ? nil : $0 }) {
+            socket = path
+        } else if let flagInstance {
+            socket = try socketPath(of: flagInstance)
+        } else if let path = context.environment[socketEnvironment].flatMap({ $0.isEmpty ? nil : $0 }) {
+            socket = path
+        } else if let envInstance {
+            socket = try socketPath(of: envInstance)
+        } else {
+            socket = context.defaultSocket
+        }
+        let instance = flagInstance ?? envInstance ?? context.variant.defaultInstance
         var clientName = context.environment[clientEnvironment] ?? defaultClient
         if Command.needsPerson(verb.name, parsed) {
             guard context.isInteractive() else {
@@ -206,8 +280,11 @@ public enum BelfryCLI {
             throw UsageError("BELFRY_CLIENT must be 1 to 64 bytes of [a-z0-9._-]")
         }
         let command = Command(parsed: parsed, json: json, context: context,
-                              client: context.connect(socket, clientName))
+                              client: context.connect(socket, clientName), instance: instance, clientName: clientName)
         switch verb.name {
+        case "instances": return Data(try await command.instances().utf8)
+        case "urls": return Data(try await command.urls(only: flagInstance).utf8)
+        case "instance": return Data(try await command.instanceVerb().utf8)
         case "server": return Data(try await command.server(socket: socket).utf8)
         case "app": return Data(try await command.app().utf8)
         default: return try await command.run(verb.name)

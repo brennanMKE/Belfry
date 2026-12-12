@@ -107,7 +107,7 @@ public struct BelfryWebServer: Sendable {
                 do {
                     return try Web.json(try await auth.beginRegistration(cookieHeader: Web.cookie(request), setupCode: body.setupCode))
                 } catch {
-                    return try Web.authFailure(error, variant: auth.configuration.variant)
+                    return try Web.authFailure(error, variant: auth.configuration.variant, cli: auth.configuration.cli)
                 }
             }
             POST("/api/passkeys/register") { request, _ in
@@ -116,7 +116,7 @@ public struct BelfryWebServer: Sendable {
                     let token = try await auth.finishRegistration(body)
                     return Web.signedIn(await auth.sessionCookie(token))
                 } catch {
-                    return try Web.authFailure(error, variant: auth.configuration.variant)
+                    return try Web.authFailure(error, variant: auth.configuration.variant, cli: auth.configuration.cli)
                 }
             }
             POST("/api/passkeys/signin/options") { _, _ in
@@ -128,7 +128,7 @@ public struct BelfryWebServer: Sendable {
                     let token = try await auth.finishSignIn(body)
                     return Web.signedIn(await auth.sessionCookie(token))
                 } catch {
-                    return try Web.authFailure(error, variant: auth.configuration.variant)
+                    return try Web.authFailure(error, variant: auth.configuration.variant, cli: auth.configuration.cli)
                 }
             }
             POST("/api/signout") { request, _ in
@@ -273,9 +273,9 @@ enum Web {
         try json(ErrorBody(error: "sign in first"), status: HTTPStatus(code: 401))
     }
 
-    static func authFailure(_ error: any Error, variant: BelfryVariant) throws -> HTTPResponse {
+    static func authFailure(_ error: any Error, variant: BelfryVariant, cli: String? = nil) throws -> HTTPResponse {
         let message = switch error as? WebAuthenticator.Failure {
-        case .badSetupCode: "wrong setup code, or it was used up or locked: see \(WebAuthenticator.setupCodeHint(variant))"
+        case .badSetupCode: "wrong setup code, or it was used up or locked: see \(WebAuthenticator.setupCodeHint(variant, cli: cli))"
         case .notSignedIn: "sign in first"
         case .unknownChallenge: "the request expired; try again"
         case .unknownCredential: "unknown passkey"

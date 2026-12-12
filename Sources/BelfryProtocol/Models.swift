@@ -81,6 +81,8 @@ public enum ServerCapability {
     public static let terminalRecords = "terminals.records"
     /// `ServerInfo.instanceID` is set.
     public static let serverInstanceID = "server.instanceID"
+    /// `ServerInfo.instance` is set (issue 0096).
+    public static let serverInstance = "server.instance"
 }
 
 extension ServerInfo {
@@ -112,11 +114,17 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     /// are now `lost`. Not `DataHello.epoch`, which changes at a hand-off too. Nil from older
     /// servers (`ServerCapability.serverInstanceID`).
     public var instanceID: String?
+    /// Which of the machine's named servers this is (`prod`, `beta`, any `BelfryInstance` tag;
+    /// issue 0096), so a client can show "cameron (beta)" and keep a host's servers apart. A label,
+    /// never trust: the `KeyPin` is the server's identity. Nil from older servers
+    /// (`ServerCapability.serverInstance`). Not `instanceID`, which is one start's id.
+    public var instance: String?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,
                 keyHash: String, account: AccountRequirements? = nil, platform: ServerPlatform? = nil, capabilities: [String]? = nil,
-                instanceID: String? = nil) {
+                instanceID: String? = nil, instance: String? = nil) {
         self.instanceID = instanceID
+        self.instance = instance
         self.name = name
         self.serverVersion = serverVersion
         self.protocolMin = protocolRange.lowerBound

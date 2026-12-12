@@ -16,9 +16,10 @@ public enum HostStatus: Sendable, Equatable {
     public init(_ result: Result<BelfryStatusReport, any Error>, variant: BelfryVariant) {
         switch result {
         case .success(let report):
-            self = report.variant == variant.rawValue
+            let served = report.instance ?? report.variant
+            self = served == variant.defaultInstance
                 ? .running(report)
-                : .failed("the socket is served by \(report.variant), not \(variant.rawValue)")
+                : .failed("the socket is served by \(served), not \(variant.defaultInstance)")
         case .failure(let error as LocalTierError):
             if case .unavailable = error { self = .notRunning } else { self = .failed(error.message) }
         case .failure(let error):

@@ -147,6 +147,7 @@ public struct BelfryLocalServer: Sendable {
             let features = BelfryServer.features(of: tier.provider)
             if !features.isEmpty { info.capabilities = features + (info.capabilities ?? []) }
             if info.instanceID != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID] }
+            if info.instance != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstance] }
             return info
         }()
         let status = configuration.status

@@ -42,7 +42,12 @@ public struct HostConfiguration: Sendable {
         }
     }
 
+    /// The executable's build (`belfry-host-beta` is `.beta`): what a hand-off's binary must be.
     public var variant: BelfryVariant
+    /// The `BelfryInstance` tag it serves (issue 0096); `variant`'s own by default.
+    public var instance: String
+    /// Where it writes `running.json` while it listens; nil writes none (tests).
+    public var registry: BelfryInstanceRegistry?
     public var serverName: String
     public var data: URL
     public var socketPath: String
@@ -74,7 +79,10 @@ public struct HostConfiguration: Sendable {
                 limits: TerminalLimits = TerminalLimits(), shell: ShellProvider.Configuration = .currentUser(),
                 instanceID: String = ServerInfo.makeInstanceID(),
                 recordsKeepEnded: TimeInterval = TerminalRecordStore.defaultKeepEnded,
-                recordsClock: @escaping @Sendable () -> Date = { Date() }) {
+                recordsClock: @escaping @Sendable () -> Date = { Date() }, instance: String? = nil,
+                registry: BelfryInstanceRegistry? = nil) {
+        self.instance = instance ?? variant.defaultInstance
+        self.registry = registry
         self.instanceID = instanceID
         self.recordsKeepEnded = recordsKeepEnded
         self.recordsClock = recordsClock
@@ -89,6 +97,14 @@ public struct HostConfiguration: Sendable {
         self.api = api
         self.limits = limits
         self.shell = shell
+    }
+
+    /// The `BelfryVariant` label the wire carries for `instance`.
+    public var variantLabel: BelfryVariant { BelfryInstance.variantLabel(instance) }
+
+    /// How this server's CLI is run: `belfry-beta`, or `belfry --instance alpha`.
+    public var cliCommand: String {
+        instance == variant.defaultInstance ? variant.cliExecutableName : "\(variant.cliExecutableName) --instance \(instance)"
     }
 }
 
@@ -215,7 +231,8 @@ public final class BelfryHost: Sendable {
 
         authenticator = try WebAuthenticator(configuration: .init(
             ownerLogin: configuration.owner, relyingParty: configuration.relyingParty, serverName: configuration.serverName,
-            credentialsFile: data.appendingPathComponent("passkeys.json"), variant: configuration.variant))
+            credentialsFile: data.appendingPathComponent("passkeys.json"), variant: configuration.variantLabel,
+            cli: configuration.cliCommand))
         let authenticator = self.authenticator
 
         let statusFile = TerminalStatusFile(url: data.appendingPathComponent("status.json"))
@@ -229,6 +246,7 @@ public final class BelfryHost: Sendable {
             }
         }
         shell.environment[BelfryEnvironment.socket] = configuration.socketPath
+        shell.environment[BelfryInstanceRegistry.instanceEnvironment] = configuration.instance
         let records = try Self.loadRecords(configuration, logger: logger)
         self.records = records
         shell.records = records
@@ -251,7 +269,8 @@ public final class BelfryHost: Sendable {
                 AccountBinding(configuration: $0, store: try FileAccountStore(url: data.appendingPathComponent("account.json")))
             }
             let info = ServerInfo(name: configuration.serverName, serverVersion: "belfry-host", keyHash: identity.pin.hex,
-                                  platform: platform, capabilities: [], instanceID: configuration.instanceID)
+                                  platform: platform, capabilities: [], instanceID: configuration.instanceID,
+                                  instance: configuration.instance)
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
                                              limits: options.pairingLimits)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
@@ -277,7 +296,7 @@ public final class BelfryHost: Sendable {
             configuration: .init(socketPath: configuration.socketPath,
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
                                                   keyHash: identity?.pin.hex ?? "", platform: platform, capabilities: [],
-                                                  instanceID: configuration.instanceID),
+                                                  instanceID: configuration.instanceID, instance: configuration.instance),
                                  limits: configuration.limits, status: { await report.report() },
                                  handoff: { try await relay.request($0) },
                                  webSetupCode: { renew in
@@ -368,7 +387,8 @@ public final class BelfryHost: Sendable {
         let sessions = await authenticator.exportSessions()
         let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
                                      handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions,
-                                     webSetupCode: await authenticator.exportSetupCode(), instanceID: configuration.instanceID)
+                                     webSetupCode: await authenticator.exportSetupCode(), instanceID: configuration.instanceID,
+                                     instance: configuration.instance)
         handoff.withLock { phase in
             if case .accepted(let executable, _) = phase { phase = .accepted(executable: executable, state: state) }
         }
@@ -415,6 +435,9 @@ public final class BelfryHost: Sendable {
                 let state = try PropertyListDecoder().decode(HostHandoffState.self, from: payload)
                 guard state.hostPID == getpid() else { throw HostHandoffError.otherProcess(state.hostPID) }
                 guard state.variant == configuration.variant.rawValue else { throw HostHandoffError.otherVariant(state.variant) }
+                if let instance = state.instance, instance != configuration.instance {
+                    throw HostHandoffError.otherInstance(instance)
+                }
                 await authenticator.importSessions(state.webSessions)
                 if let setup = state.webSetupCode { await authenticator.importSetupCode(setup) }
                 handoffs.count.withLock { $0 = state.handoffs }
@@ -442,6 +465,21 @@ public final class BelfryHost: Sendable {
         let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         guard !path.hasPrefix("/") else { return (path as NSString).standardizingPath }
         return (FileManager.default.currentDirectoryPath + "/" + path as NSString).standardizingPath
+    }
+
+    /// `running.json` for `belfry instances` (issue 0096); a failure is logged, never fatal.
+    static func writeRunning(_ configuration: HostConfiguration, ready: Ready, startedAt: Date, logger: Logger) {
+        guard let registry = configuration.registry else { return }
+        let running = BelfryInstanceRunning(tag: configuration.instance, pid: getpid(), startedAt: startedAt,
+                                            instanceID: configuration.instanceID, webAddresses: ready.webAddresses,
+                                            apiPort: ready.apiPort, socketPath: ready.socketPath,
+                                            origin: configuration.relyingParty.origin, localOnly: configuration.tailnetPort == nil,
+                                            dataFolder: configuration.data.path)
+        do {
+            try registry.writeRunning(running)
+        } catch {
+            logger.error("Can't write \(registry.runningURL(configuration.instance).path, privacy: .public): \(String(describing: error), privacy: .public)")
+        }
     }
 
     /// What `GET /v1/local/status` answers.
@@ -478,11 +516,14 @@ public final class BelfryHost: Sendable {
         }
         let advertiser = Mutex<BelfryAdvertiser?>(nil)
         let reporter = self.reporter
-        let started = LogText.started(variant: configuration.variant.rawValue, version: BelfryVersion.string,
+        let started = LogText.started(variant: configuration.variantLabel.rawValue, instance: configuration.instance, version: BelfryVersion.string,
                                       pinHex: identity?.pin.hex, paired: devices?.all().count)
         let logger = self.logger
+        let configuration = self.configuration
+        let startedAt = self.startedAt
         let ready = ReadyCollector(socketPath: configuration.socketPath, expectsAPI: api != nil) { ready in
             reporter.listening.withLock { $0 = ready }
+            Self.writeRunning(configuration, ready: ready, startedAt: startedAt, logger: logger)
             logger.notice("\(started, privacy: .public); web \(ready.webAddresses.joined(separator: ", "), privacy: .public), api \(ready.apiPort.map(String.init) ?? "off", privacy: .public), socket \(ready.socketPath, privacy: .public)")
             onEvent(.ready(ready))
         }
@@ -492,6 +533,7 @@ public final class BelfryHost: Sendable {
             pairingEvents?.cancel()
             advertiser.withLock { $0?.stop() }
             statusFile.remove()
+            configuration.registry?.removeRunning(configuration.instance, pid: getpid())
         }
         try await withThrowingTaskGroup(of: Void.self) { group in
             let local = self.local
@@ -514,7 +556,7 @@ public final class BelfryHost: Sendable {
             }
             if let api, let options = configuration.api {
                 let name = configuration.serverName
-                let variant = configuration.variant
+                let variant = configuration.variantLabel
                 let logger = self.logger
                 group.addTask {
                     do {
@@ -594,7 +636,7 @@ final class StatusReporter: Sendable {
             BelfryStatusReport.Account(enabled: true, issuer: $0.configuration.issuer, ownerBound: $0.owner != nil)
         } ?? BelfryStatusReport.Account(enabled: false)
         return BelfryStatusReport(
-            variant: configuration.variant.rawValue, name: configuration.serverName, pid: getpid(), startedAt: startedAt,
+            variant: configuration.variantLabel.rawValue, name: configuration.serverName, pid: getpid(), startedAt: startedAt,
             uptimeSeconds: max(0, Int(Date().timeIntervalSince(startedAt))),
             ports: .init(web: webPort ?? configuration.webPort, tailnet: configuration.tailnetPort,
                          api: api == nil ? nil : (ready?.apiPort ?? configuration.api?.port), socket: configuration.socketPath),
@@ -606,7 +648,8 @@ final class StatusReporter: Sendable {
                           createsPerMinute: limits.createRate.perMinute, serverCreatesPerMinute: limits.serverCreateRate.perMinute,
                           observersPerTerminal: limits.maxObservers),
             devices: devices, pairing: pairing, account: account, handoffs: handoffs.count.withLock { $0 },
-            origin: configuration.relyingParty.origin, platform: platform, instanceID: configuration.instanceID)
+            origin: configuration.relyingParty.origin, platform: platform, instanceID: configuration.instanceID,
+            instance: configuration.instance)
     }
 }
 
@@ -685,16 +728,20 @@ struct HostHandoffState: Codable, Sendable {
     var webSetupCode: WebAuthenticator.SetupCodeHandoff?
     /// `ServerInfo.instanceID`, kept by the next image (issue 0097); nil from images before it.
     var instanceID: String?
+    /// The `BelfryInstance` tag (issue 0096); nil from images before it.
+    var instance: String?
 }
 
 enum HostHandoffError: Error, CustomStringConvertible {
     case otherProcess(Int32)
     case otherVariant(String)
+    case otherInstance(String)
 
     var description: String {
         switch self {
         case .otherProcess(let pid): "written by pid \(pid), not this process"
         case .otherVariant(let variant): "written by the \(variant) variant"
+        case .otherInstance(let instance): "written by instance \(instance)"
         }
     }
 }

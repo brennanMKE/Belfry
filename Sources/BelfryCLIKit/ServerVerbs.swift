@@ -18,7 +18,8 @@ extension Command {
             try noExtraPositionals(1)
             var rest = parsed
             rest.positionals.removeFirst()
-            return try await Command(parsed: rest, json: json, context: context, client: client).handoff()
+            return try await Command(parsed: rest, json: json, context: context, client: client, instance: instance,
+                                     clientName: clientName).handoff()
         case nil:
             throw UsageError("server takes start, stop or restart")
         case let other?:
@@ -28,14 +29,15 @@ extension Command {
 
     /// Kickstarts the login item's job; it never registers one.
     func startServer(socket: String) async throws -> String {
-        let variant = context.variant
-        let label = variant.launchAgentLabel
+        let label = BelfryInstance.launchAgentLabel(instance)
         let answering = await ServerControl.answeringPID(client)
         switch ServerControl.startPlan(answeringPID: answering, job: await context.launchd.job(label: label)) {
         case .alreadyRunning(let pid):
             return json ? try BelfryCLI.encode(ServerResult(state: "running", pid: pid)) : "already running (pid \(pid))\n"
         case .notRegistered:
-            throw CLIFailure(code: .failed, message: ServerControl.notRegisteredMessage(variant))
+            throw CLIFailure(code: .failed, message: BelfryInstance.isBuiltIn(instance)
+                ? ServerControl.notRegisteredMessage(BelfryInstance.variantLabel(instance))
+                : "\(label) isn't registered: run `\(context.cliName) instance create \(instance) --install` (a person, or with the user's go-ahead), or run belfry-host --instance \(instance) by hand")
         case .unknown:
             throw CLIFailure(code: .failed, message: "can't ask launchd about \(label)")
         case .kickstart:
@@ -70,7 +72,7 @@ extension Command {
         if let agent = try await insideAgentTerminal() {
             throw CLIFailure(code: .failed, message: "a process inside agent terminal \(agent.id) can't stop the server")
         }
-        if let legacy = context.variant.legacyLaunchAgentLabel,
+        if instance == BelfryInstance.prod, let legacy = BelfryVariant.prod.legacyLaunchAgentLabel,
            await context.launchd.job(label: legacy).pid == report.pid {
             throw CLIFailure(code: .failed,
                              message: "install-agent.sh's \(legacy) runs this server and launchd would start it again; remove it with scripts/install-agent.sh --uninstall, or turn on Run belfry-host at login in Belfry.app")

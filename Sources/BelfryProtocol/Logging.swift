@@ -137,8 +137,8 @@ package enum LogText {
         evicted ? "terminal \(id) evicted (ended records over the retention limit)" : "terminal \(id) forgotten"
     }
 
-    package static func started(variant: String, version: String, pinHex: String?, paired: Int?) -> String {
-        "belfry-host \(version) started (variant \(variant))" + (pinHex.map { ", key \(pin($0))" } ?? ", device API off")
+    package static func started(variant: String, instance: String? = nil, version: String, pinHex: String?, paired: Int?) -> String {
+        "belfry-host \(version) started (variant \(variant)" + (instance.map { $0 == variant ? "" : ", instance \($0)" } ?? "") + ")" + (pinHex.map { ", key \(pin($0))" } ?? ", device API off")
             + (paired.map { ", \($0) paired" } ?? "")
     }
 

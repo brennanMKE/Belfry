@@ -9,10 +9,14 @@ import Darwin
 import Foundation
 import Synchronization
 
-/// belfry-host's command line. Every default comes from the variant, which the executable picks
-/// (`belfry-host` is `.prod`); there is no variant flag.
+/// belfry-host's command line. The executable picks the variant (`belfry-host` is `.prod`; there
+/// is no variant flag) and with it the default instance; `--instance <tag>` serves another, and
+/// every default (ports, data folder, socket, local-only, origin) comes from that instance's
+/// registry entry (issue 0096).
 public struct HostOptions: Sendable, Equatable {
     public var variant: BelfryVariant
+    /// The `BelfryInstance` tag served.
+    public var instance: String
     public var port: UInt16
     public var tailnetPort: UInt16
     public var origin: String?
@@ -31,10 +35,23 @@ public struct HostOptions: Sendable, Equatable {
 
     public init(variant: BelfryVariant) {
         self.variant = variant
+        instance = variant.defaultInstance
         port = variant.webPort
         tailnetPort = variant.tailnetPort
         data = variant.dataFolder
         apiPort = variant.apiPort
+    }
+
+    public init(variant: BelfryVariant, instance: BelfryInstance) {
+        self.variant = variant
+        self.instance = instance.tag
+        port = instance.ports.web
+        tailnetPort = instance.ports.tailnet
+        apiPort = instance.ports.api
+        data = instance.dataFolder
+        if instance.socketPath != BelfryVariant.socketPath(in: instance.dataFolder) { socket = instance.socketPath }
+        localOnly = instance.localOnly
+        origin = instance.origin
     }
 
     public enum ParseError: Error, Equatable, CustomStringConvertible {
@@ -43,9 +60,11 @@ public struct HostOptions: Sendable, Equatable {
         case badValue(String, String)
         case unknown(String)
         case oidcNeedsBoth
+        case instance(String)
 
         public var description: String {
             switch self {
+            case .instance(let why): why
             case .help: "help"
             case .missingValue(let flag): "\(flag) needs a value"
             case .badValue(let flag, let value): "bad \(flag) \(value)"
@@ -56,8 +75,25 @@ public struct HostOptions: Sendable, Equatable {
     }
 
     /// `arguments` without the program name.
-    public static func parse(_ arguments: [String], variant: BelfryVariant) throws(ParseError) -> HostOptions {
-        var options = HostOptions(variant: variant)
+    public static func parse(_ arguments: [String], variant: BelfryVariant,
+                             registry: BelfryInstanceRegistry = .current()) throws(ParseError) -> HostOptions {
+        var tag = variant.defaultInstance
+        if let index = arguments.firstIndex(of: "--instance") {
+            guard index + 1 < arguments.count else { throw .missingValue("--instance") }
+            tag = arguments[index + 1]
+        }
+        let instance: BelfryInstance
+        do {
+            guard let found = try registry.instance(tag) else {
+                throw ParseError.instance("no instance \(tag): create it with `belfry instance create \(tag)`")
+            }
+            instance = found
+        } catch let error as ParseError {
+            throw error
+        } catch {
+            throw .instance("\(error)")
+        }
+        var options = HostOptions(variant: variant, instance: instance)
         var remaining = arguments[...]
         func value(_ flag: String) throws(ParseError) -> String {
             guard let value = remaining.popFirst() else { throw .missingValue(flag) }
@@ -70,13 +106,16 @@ public struct HostOptions: Sendable, Equatable {
         }
         while let argument = remaining.popFirst() {
             switch argument {
+            case "--instance": _ = try value(argument)
             case "--port": options.port = try port(argument)
             case "--tailnet-port": options.tailnetPort = try port(argument)
             case "--origin": options.origin = try value(argument)
             case "--owner": options.owner = try value(argument)
             // A leading `~` is expanded here: launchd doesn't, and Belfry.app's LaunchAgent plist names
             // the prod data folder that way.
-            case "--data": options.data = URL(fileURLWithPath: (try value(argument) as NSString).expandingTildeInPath)
+            case "--data":
+                options.data = URL(fileURLWithPath: (try value(argument) as NSString).expandingTildeInPath)
+                if !arguments.contains("--socket") { options.socket = nil }
             case "--socket": options.socket = (try value(argument) as NSString).expandingTildeInPath
             case "--local-only": options.localOnly = true
             case "--api-port": options.apiPort = try port(argument)
@@ -117,7 +156,7 @@ public struct HostOptions: Sendable, Equatable {
         let name = variant.hostExecutableName
         let data = variant.dataFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
         return """
-            usage: \(name) [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--socket PATH]
+            usage: \(name) [--instance TAG] [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--socket PATH]
                    [--local-only] [--api-port N] [--api-off] [--no-advertise] [--pair]
                    [--oidc-issuer URL --oidc-audience ID]
 
@@ -125,6 +164,9 @@ public struct HostOptions: Sendable, Equatable {
             Put Tailscale Serve in front of the browser UI:
               tailscale serve --bg --https=\(variant.tailnetPort) http://127.0.0.1:\(variant.webPort)
 
+              --instance TAG    which of this machine's servers to run (default \(variant.defaultInstance)); its ports, data folder
+                                and socket come from `\(variant.cliExecutableName) instance create TAG` (alpha and gamma work
+                                without it); the flags below override them
               --port N          loopback port for the web UI (default \(variant.webPort))
               --tailnet-port N  the HTTPS port Tailscale Serve listens on (default \(variant.tailnetPort))
               --origin URL      the exact origin browsers use (default https://<this Mac's tailnet name>:<tailnet-port>)
@@ -153,11 +195,12 @@ public enum BelfryHostMain {
     public static func run(variant: BelfryVariant) async -> Never {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments.first == Handoff.checkFlag { answerHandoffCheck(arguments, variant: variant) }
-        BelfryLogging.configure(subsystem: variant.logSubsystem)
         setvbuf(stdout, nil, _IOLBF, 0)
+        let registry = BelfryInstanceRegistry.current()
         let options: HostOptions
         do {
-            options = try HostOptions.parse(arguments, variant: variant)
+            options = try HostOptions.parse(arguments, variant: variant, registry: registry)
+            BelfryLogging.configure(subsystem: BelfryInstance.logSubsystem(options.instance))
         } catch .help {
             print(HostOptions.usage(variant))
             exit(0)
@@ -206,7 +249,9 @@ public enum BelfryHostMain {
         let configuration = HostConfiguration(variant: variant, serverName: serverName, data: options.data,
                                               socketPath: options.socketPath, webPort: options.port,
                                               tailnetPort: options.localOnly ? nil : options.tailnetPort, relyingParty: relyingParty, owner: owner, api: api, shell: shell,
-                                              instanceID: BelfryHost.handedOffInstanceID(handedOff) ?? ServerInfo.makeInstanceID())
+                                              instanceID: BelfryHost.handedOffInstanceID(handedOff) ?? ServerInfo.makeInstanceID(),
+                                              instance: options.instance,
+                                              registry: registersRunning(options, registry: registry) ? registry : nil)
         let host: BelfryHost
         do {
             host = try BelfryHost(configuration: configuration)
@@ -260,6 +305,13 @@ public enum BelfryHostMain {
         exit(0)
     }
 
+    /// Only a host serving the instance's own data folder writes its `running.json`, so a trial
+    /// run with `--data` elsewhere can't stand in for it.
+    static func registersRunning(_ options: HostOptions, registry: BelfryInstanceRegistry) -> Bool {
+        guard let instance = try? registry.instance(options.instance) else { return false }
+        return instance.dataFolder.standardizedFileURL.path == options.data.standardizedFileURL.path
+    }
+
     static func serve(_ host: BelfryHost, options: HostOptions, variant: BelfryVariant, setupCode: String?, passkeys: Int,
                       prompt: PairingPrompt?, stop: StopSignal) async {
         do {
@@ -268,11 +320,12 @@ public enum BelfryHostMain {
                 case .ready(let ready):
                     printReady(ready, host: host, options: options, setupCode: setupCode, passkeys: passkeys)
                 case .advertised(let registration):
-                    print("  bonjour    \(BelfryDiscovery.serviceType) \"\(registration.name)\" variant=\(variant.rawValue)")
+                    let configuration = host.configuration
+                    print("  bonjour    \(BelfryDiscovery.serviceType) \"\(registration.name)\" variant=\(configuration.variantLabel.rawValue) instance=\(configuration.instance)")
                 case .advertiseFailed(let reason):
                     print("  bonjour    not advertised: \(reason)")
                 case .pairing(let event):
-                    printPairing(event, prompt: prompt, variant: variant)
+                    printPairing(event, prompt: prompt, cli: host.configuration.cliCommand)
                 }
             }, until: {
                 await stop.wait()
@@ -299,13 +352,13 @@ public enum BelfryHostMain {
                            passkeys: Int) {
         let configuration = host.configuration
         var lines = [
-            "\(configuration.variant.displayName) on \(configuration.serverName) (variant \(configuration.variant.rawValue))",
+            "\(configuration.variant.displayName) on \(configuration.serverName) (instance \(configuration.instance))",
             "  listening  \(ready.webAddresses.joined(separator: ", ")) (loopback only)",
             "  open       \(configuration.relyingParty.origin)",
             "  owner      \(configuration.owner ?? "anyone on this Mac (--local-only)")",
             "  passkeys   \(passkeys)",
-            "  setup code \(setupCode ?? "none") (enter it in the browser to add a passkey; also in \(configuration.variant.displayName) app › Status and `\(configuration.variant.cliExecutableName) web setup-code`)",
-            "  local tier \(ready.socketPath) (BELFRY_SOCKET in its shells, for the \(configuration.variant.cliExecutableName) CLI)",
+            "  setup code \(setupCode ?? "none") (enter it in the browser to add a passkey; also in \(configuration.variantLabel.displayName) app › Status and `\(configuration.cliCommand) web setup-code`)",
+            "  local tier \(ready.socketPath) (BELFRY_SOCKET in its shells, for `\(configuration.cliCommand)`)",
         ]
         if let port = ready.apiPort, let identity = host.identity {
             let paired = host.devices?.all().count ?? 0
@@ -323,7 +376,7 @@ public enum BelfryHostMain {
         print(lines.joined(separator: "\n"))
     }
 
-    static func printPairing(_ event: PairingCoordinator.Event, prompt: PairingPrompt?, variant: BelfryVariant) {
+    static func printPairing(_ event: PairingCoordinator.Event, prompt: PairingPrompt?, cli: String) {
         switch event {
         case .opened(let expiresAt):
             print("pairing: window open until \(expiresAt.formatted(date: .omitted, time: .standard))")
@@ -332,7 +385,7 @@ public enum BelfryHostMain {
             if let prompt {
                 prompt.offer(request)
             } else {
-                print("pairing: confirm it with `\(variant.cliExecutableName) pair` in a terminal on this Mac")
+                print("pairing: confirm it with `\(cli) pair` in a terminal on this Mac")
             }
         case .clientConfirmed:
             print("pairing: the other device confirmed the code")

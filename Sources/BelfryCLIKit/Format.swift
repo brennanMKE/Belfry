@@ -93,7 +93,8 @@ enum Format {
     static func report(_ report: BelfryStatusReport) -> String {
         let variant = BelfryVariant(rawValue: report.variant)
         var lines = [
-            "\(variant?.displayName ?? "Belfry") \(report.version) on \(oneLine(report.name)) (variant \(report.variant)), "
+            "\(variant?.displayName ?? "Belfry") \(report.version) on \(oneLine(report.name)) "
+                + (report.instance.map { "(instance \(oneLine($0)), variant \(report.variant)), " } ?? "(variant \(report.variant)), ")
                 + "pid \(report.pid), up \(uptime(report.uptimeSeconds))"
                 + ((report.handoffs ?? 0) > 0 ? " since its last hand-off (\(report.handoffs ?? 0) so far)" : ""),
         ]

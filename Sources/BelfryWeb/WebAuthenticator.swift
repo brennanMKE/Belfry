@@ -34,10 +34,14 @@ public actor WebAuthenticator {
         public var sessionLifetime: Duration
         /// Names the app and CLI where the page says to find the setup code.
         public var variant: BelfryVariant
+        /// The CLI that reaches this server: `belfry-beta`, or `belfry --instance alpha` (issue 0096).
+        public var cli: String
 
         public init(ownerLogin: String?, relyingParty: WebAuthnRelyingParty, serverName: String,
-                    credentialsFile: URL?, sessionLifetime: Duration = .seconds(12 * 3600), variant: BelfryVariant = .prod) {
+                    credentialsFile: URL?, sessionLifetime: Duration = .seconds(12 * 3600), variant: BelfryVariant = .prod,
+                    cli: String? = nil) {
             self.variant = variant
+            self.cli = cli ?? variant.cliExecutableName
             self.ownerLogin = ownerLogin
             self.relyingParty = relyingParty
             self.serverName = serverName
@@ -173,12 +177,12 @@ public actor WebAuthenticator {
     }
 
     /// Where to find the setup code, for messages.
-    public static func setupCodeHint(_ variant: BelfryVariant) -> String {
-        "\(variant.displayName) app › Status on the server Mac, or run `\(setupCodeCommand(variant))` there"
+    public static func setupCodeHint(_ variant: BelfryVariant, cli: String? = nil) -> String {
+        "\(variant.displayName) app › Status on the server Mac, or run `\(setupCodeCommand(variant, cli: cli))` there"
     }
 
-    public static func setupCodeCommand(_ variant: BelfryVariant) -> String {
-        "\(variant.cliExecutableName) web setup-code"
+    public static func setupCodeCommand(_ variant: BelfryVariant, cli: String? = nil) -> String {
+        "\(cli ?? variant.cliExecutableName) web setup-code"
     }
 
     /// Returns when the session in `cookieHeader` ends: signed out or expired, or at once if it
@@ -219,7 +223,7 @@ public actor WebAuthenticator {
         Status(serverName: configuration.serverName, owner: configuration.ownerLogin,
                signedIn: isSignedIn(cookieHeader: cookieHeader), passkeyCount: credentials.count,
                setupAvailable: setupCode != nil, setupCodeApp: "\(configuration.variant.displayName) app › Status",
-               setupCodeCommand: Self.setupCodeCommand(configuration.variant))
+               setupCodeCommand: Self.setupCodeCommand(configuration.variant, cli: configuration.cli))
     }
 
     // MARK: - Registration

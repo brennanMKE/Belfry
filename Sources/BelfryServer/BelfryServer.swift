@@ -256,6 +256,9 @@ public struct BelfryServer: Sendable {
         if info.instanceID != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstanceID) {
             info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID]
         }
+        if info.instance != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstance) {
+            info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstance]
+        }
         return info
     }
 
