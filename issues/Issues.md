@@ -309,3 +309,4 @@ Work milestones in order; the issue number is only filing order. Each issue's No
 | M4 Discovery | 0012 |
 | M5 Account binding | 0013 (four decisions pending) |
 | M6 Agent CLI | 0014 |
+| M7 Reconnect remote terminals | 0109 (done), 0110, 0111; Batty side in Batty docs/design/remote-reconnect-ui.md |
