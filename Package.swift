@@ -23,7 +23,7 @@ let package = Package(
         .executable(name: "belfry-beta", targets: ["belfry-beta"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", from: "0.0.3"),
+        .package(url: "https://github.com/brennanMKE/PhotonHTTP.git", exact: "0.0.4"),
         // BelfryPAKE: SPAKE2+ on the BoringSSL that swift-crypto vendors (docs/design/pairing-pin.md).
         // Up to the next minor only: that BoringSSL module isn't swift-crypto API, so bumps are deliberate.
         .package(url: "https://github.com/apple/swift-crypto.git", .upToNextMinor(from: "5.2.0")),

@@ -114,7 +114,7 @@ public enum PINPairing {
             return Finished(confirmation: keys.proverConfirmation, sharedKey: keys.shared)
         }
 
-        func keys(serverShare: Data) throws(Error) -> SPAKE2Plus.Keys {
+        package func keys(serverShare: Data) throws(Error) -> SPAKE2Plus.Keys {
             try mapped { () throws(SPAKE2Plus.Failure) in
                 let (z, v) = try SPAKE2Plus.proverSecrets(x: x, w0: w0, w1: w1, shareV: serverShare)
                 let transcript = try SPAKE2Plus.transcript(

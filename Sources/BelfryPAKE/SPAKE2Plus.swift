@@ -4,13 +4,13 @@
 // importable because SwiftPM exposes the module maps of transitive C targets. This is the one file
 // that imports it, and only for BoringSSL's EC_POINT and BIGNUM API, so all curve arithmetic is
 // BoringSSL's. See docs/design/pairing-pin.md ("The choice") for the risk and the fallback.
-import CCryptoBoringSSL
+internal import CCryptoBoringSSL
 import Crypto
 import Foundation
 
 /// SPAKE2+ (RFC 9383), ciphersuite P256-SHA256-HKDF-SHA256-HMAC-SHA256, with the RFC's M and N.
 /// Scalars are 32-byte big-endian values in [0, n); points are 65-byte uncompressed SEC1.
-enum SPAKE2Plus {
+package enum SPAKE2Plus {
     static let pointLength = 65
     static let scalarLength = 32
     /// Each half of the w0s || w1s input is reduced mod n; 40 bytes keeps the bias under 2^-64.
@@ -19,21 +19,21 @@ enum SPAKE2Plus {
     static let m = Data(hex: "02886e2f97ace46e55ba9dd7242579f2993b64e16ef3dcab95afd497333d8fa12f")
     static let n = Data(hex: "03d8bbd6c639c62937b04d997f38c3770719c629d7014d49a24b4f98baa1292b49")
 
-    enum Failure: Error, Equatable {
+    package enum Failure: Error, Equatable {
         case invalidPoint
         case invalidScalar
         case library
     }
 
-    struct Keys: Sendable {
-        let main: Data
-        let confirmP: SymmetricKey
-        let confirmV: SymmetricKey
-        let shared: SymmetricKey
+    package struct Keys: Sendable {
+        package let main: Data
+        package let confirmP: SymmetricKey
+        package let confirmV: SymmetricKey
+        package let shared: SymmetricKey
         /// MAC(K_confirmP, shareV), sent by the prover.
-        let proverConfirmation: Data
+        package let proverConfirmation: Data
         /// MAC(K_confirmV, shareP), sent by the verifier.
-        let verifierConfirmation: Data
+        package let verifierConfirmation: Data
     }
 
     /// Reduces a big-endian integer mod n.
@@ -58,7 +58,7 @@ enum SPAKE2Plus {
     }
 
     /// L = w1*P, the verifier's registration record.
-    static func registrationRecord(w1: Data) throws(Failure) -> Data {
+    package static func registrationRecord(w1: Data) throws(Failure) -> Data {
         let result = try Point()
         let scalar = try BigNum(scalar: w1)
         guard CCryptoBoringSSL_EC_POINT_mul(group, result.pointer, scalar.pointer, nil, nil, nil) == 1 else { throw .library }
@@ -66,35 +66,35 @@ enum SPAKE2Plus {
     }
 
     /// shareP = X = x*P + w0*M.
-    static func proverShare(x: Data, w0: Data) throws(Failure) -> Data {
+    package static func proverShare(x: Data, w0: Data) throws(Failure) -> Data {
         try share(ephemeral: x, w0: w0, blind: m)
     }
 
     /// shareV = Y = y*P + w0*N.
-    static func verifierShare(y: Data, w0: Data) throws(Failure) -> Data {
+    package static func verifierShare(y: Data, w0: Data) throws(Failure) -> Data {
         try share(ephemeral: y, w0: w0, blind: n)
     }
 
     /// The prover's Z = x*(Y - w0*N) and V = w1*(Y - w0*N). The cofactor of P-256 is 1.
-    static func proverSecrets(x: Data, w0: Data, w1: Data, shareV: Data) throws(Failure) -> (z: Data, v: Data) {
+    package static func proverSecrets(x: Data, w0: Data, w1: Data, shareV: Data) throws(Failure) -> (z: Data, v: Data) {
         let unblinded = try unblind(shareV, w0: w0, blind: n)
         return (try multiply(unblinded, by: x), try multiply(unblinded, by: w1))
     }
 
     /// The verifier's Z = y*(X - w0*M) and V = y*L.
-    static func verifierSecrets(y: Data, w0: Data, registrationRecord: Data, shareP: Data) throws(Failure) -> (z: Data, v: Data) {
+    package static func verifierSecrets(y: Data, w0: Data, registrationRecord: Data, shareP: Data) throws(Failure) -> (z: Data, v: Data) {
         let unblinded = try unblind(shareP, w0: w0, blind: m)
         let record = try Point(registrationRecord)
         return (try multiply(unblinded, by: y), try multiply(record, by: y))
     }
 
-    static func transcript(context: Data, idProver: Data, idVerifier: Data, shareP: Data, shareV: Data,
+    package static func transcript(context: Data, idProver: Data, idVerifier: Data, shareP: Data, shareV: Data,
                            z: Data, v: Data, w0: Data) throws(Failure) -> Data {
         let parts = [context, idProver, idVerifier, try Point(m).bytes(), try Point(n).bytes(), shareP, shareV, z, v, w0]
         return parts.reduce(into: Data()) { $0.appendLengthPrefixed($1) }
     }
 
-    static func keySchedule(transcript: Data, shareP: Data, shareV: Data) -> Keys {
+    package static func keySchedule(transcript: Data, shareP: Data, shareV: Data) -> Keys {
         let main = SymmetricKey(data: SHA256.hash(data: transcript))
         let confirmation = HKDF<SHA256>.deriveKey(inputKeyMaterial: main, info: Data("ConfirmationKeys".utf8),
                                                   outputByteCount: 64)

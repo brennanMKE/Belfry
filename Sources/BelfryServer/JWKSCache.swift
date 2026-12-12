@@ -2,9 +2,6 @@
 
 import BelfryProtocol
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 #if canImport(os)
 import os
 #endif
@@ -95,8 +92,16 @@ public enum OIDCDiscovery {
         case status(Int)
         case invalidDocument
         case issuerMismatch(String)
+        /// Off Apple platforms: account binding isn't served there yet (issue 0103), and leaving
+        /// URLSession out keeps libcurl out of belfry-host.
+        case unsupported
     }
 
+    #if !canImport(Darwin)
+    public static func fetcher(issuer: String, jwksURL: URL? = nil) -> JWKSCache.Fetch {
+        { @Sendable in throw Error.unsupported }
+    }
+    #else
     public static func fetcher(issuer: String, jwksURL: URL? = nil, session: URLSession = .shared) -> JWKSCache.Fetch {
         { @Sendable in
             let keysURL: URL
@@ -128,4 +133,5 @@ public enum OIDCDiscovery {
         guard status == 200 else { throw Error.status(status) }
         return data
     }
+    #endif
 }

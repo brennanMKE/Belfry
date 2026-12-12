@@ -11,7 +11,9 @@ import NetworkTransport
 import os
 #endif
 import Router
+#if canImport(Security)
 import Security
+#endif
 import WebSockets
 
 /// The Belfry HTTP server: a REST API for listing, creating and ending terminals, and a
@@ -181,6 +183,7 @@ public struct BelfryServer: Sendable {
                     return admitted != nil
                 })
         }
+        #if canImport(Network)
         // Off loopback, the TLS listener moves to loopback behind a BSD-socket relay (see TCPRelay).
         let relayed = !TCPRelay.isLoopback(configuration.host)
         let listener = try TCPListener(configuration: .init(host: relayed ? "127.0.0.1" : configuration.host,
@@ -230,8 +233,39 @@ public struct BelfryServer: Sendable {
                 await relayHolder.close()
             }
         }
+        #else
+        // Linux: PhotonHTTP's OpenSSL listener, with the same verify closure; no relay is needed.
+        let listenerConfiguration = BSDSocketListener.Configuration(host: configuration.host, port: configuration.port)
+        let listener: ServerListener = if let tls {
+            .byteStream(try TLSSocketListener(configuration: listenerConfiguration, tls: tls), name: "https")
+        } else {
+            .byteStream(try BSDSocketListener(configuration: listenerConfiguration), name: "http")
+        }
+        let router = try makeRouter()
+        let stream = makeStreamUpgrade()
+        let connect = makeDataUpgrade()
+        let gate = account.map { AccountGate(account: $0) }
+        let server = Server(listeners: [listener], protocols: [HTTP1()]) {
+            if let gate { gate }
+            stream
+            connect
+            router
+        }
+        try await withThrowingDiscardingTaskGroup { group in
+            group.addTask { try await server.run() }
+            group.addTask {
+                let addresses = try await server.waitUntilRunning()
+                onListening(addresses.map { "\($0)" })
+            }
+            group.addTask {
+                await shutdown()
+                server.requestShutdown()
+            }
+        }
+        #endif
     }
 
+    #if canImport(Network)
     /// The relay, once made, so shutdown can close it even if it is made after shutdown began.
     private actor RelayHolder {
         private var relay: TCPRelay?
@@ -251,6 +285,7 @@ public struct BelfryServer: Sendable {
             await relay?.close()
         }
     }
+    #endif
 
     // MARK: - REST
 
@@ -801,10 +836,14 @@ public struct BelfryServer: Sendable {
     /// The X9.63 public key of the connection's client certificate, or nil on cleartext. PIN
     /// pairing binds this key into the PAKE.
     public static func connectionPublicKey(_ connection: ConnectionInfo) -> Data? {
-        guard let leaf = connection.peerCertificateChain?.first,
-              let certificate = SecCertificateCreateWithData(nil, Data(leaf) as CFData),
+        guard let leaf = connection.peerCertificateChain?.first else { return nil }
+        #if canImport(Security)
+        guard let certificate = SecCertificateCreateWithData(nil, Data(leaf) as CFData),
               let key = SecCertificateCopyKey(certificate) else { return nil }
         return SecKeyCopyExternalRepresentation(key, nil) as Data?
+        #else
+        return SelfSignedCertificate.p256PublicKeyBytes(certificateDER: Data(leaf))
+        #endif
     }
 
     /// The HTTP response for a PIN pairing refusal: `PINPairingRefusal`. Never 403.
