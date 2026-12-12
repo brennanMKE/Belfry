@@ -259,6 +259,9 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// The PTY's foreground process group (its leader's pid), kept current while it runs; nil when
     /// unknown (or from older servers). `workingDirectory` follows that process.
     public var foregroundPid: Int32?
+    /// When the last controller detached (issue 0111): nil while a client controls it, when none
+    /// ever has, or from older servers. Observers coming and going don't change it.
+    public var lastControlledAt: Date?
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
@@ -267,7 +270,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 description: String? = nil, kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
-                foregroundPid: Int32? = nil) {
+                foregroundPid: Int32? = nil, lastControlledAt: Date? = nil) {
+        self.lastControlledAt = lastControlledAt
         self.id = id
         self.title = title
         self.workingDirectory = workingDirectory
@@ -326,7 +330,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
-        case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description
+        case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -363,6 +367,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         lastInputAt = try c.decodeIfPresent(Date.self, forKey: .lastInputAt)
         lastAttentionAt = try c.decodeIfPresent(Date.self, forKey: .lastAttentionAt)
         foregroundPid = try c.decodeIfPresent(Int32.self, forKey: .foregroundPid)
+        lastControlledAt = try c.decodeIfPresent(Date.self, forKey: .lastControlledAt)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -397,6 +402,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(lastInputAt, forKey: .lastInputAt)
         try c.encodeIfPresent(lastAttentionAt, forKey: .lastAttentionAt)
         try c.encodeIfPresent(foregroundPid, forKey: .foregroundPid)
+        try c.encodeIfPresent(lastControlledAt, forKey: .lastControlledAt)
     }
 }
 

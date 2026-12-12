@@ -357,7 +357,9 @@ the spawn environment (see "Local tier").
 `columns`, `rows`, `pixelWidth`, `pixelHeight`, `controller` (display name, nil when none), `controlledBy`, `observerCount`, `state`
 (`running` / `exited(code)`), `creator`, `client`, `labels`, `tags`, `description`, `kind`, `controllerPolicy`, `attention`,
 `status`, `purpose`, `lastInputAt` (when any client, local or remote, last sent input), `lastAttentionAt`
-(when `attention` last changed), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
+(when `attention` last changed), `lastControlledAt` (when the last controller detached, issue 0111:
+nil while a client controls it, when none ever has, and from older servers; observers don't
+change it; a hand-off, which ends every stream, sets it), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
 missing, so older servers still decode.
 
 `creator` (`TerminalCreator`) replaces `owner`. JSON is flat: `{"type":"device","deviceName",
@@ -416,13 +418,13 @@ TLS API and the local tier (where every terminal is visible).
 - **Gating:** the same as `GET /v1/terminals` (`Caller.canSee`, by the record's creator). A hidden
   terminal is `unknown`, byte for byte the same as one that never existed, and both answer `200`,
   so neither route leaks existence.
-- `record` (`TerminalRecord`): id, title, labels, creator, `client`, `tags`, `description`, kind, purpose, `createdAt`, state,
+- `record` (`TerminalRecord`): id, title, labels, creator, `client`, `tags`, `description`, `lastControlledAt`, kind, purpose, `createdAt`, state,
   `endedAt`, `exitCode`, `signal`, `outputOffset` (bytes of output so far, issue 0086: live for a
   running terminal, as of its exit otherwise). Omitted for `unknown`. `terminal` is the full
   `TerminalInfo` while the server still lists it.
 - **Records:** belfry-host keeps them in its data folder in `terminal-records.json`
   (`{"version": 1, "records": [TerminalRecord...]}`, 0600 in a 0700 folder, replaced atomically),
-  written when a terminal starts, its labels, tags or description change, it exits or is forgotten, and at a hand-off.
+  written when a terminal starts, its labels, tags or description change, its controller detaches, it exits or is forgotten, and at a hand-off.
   They hold no output, environment or secrets. A record goes 7 days after its terminal ended, or
   at `forget`; eviction from the list (see "Limits") keeps it. On startup, records of terminals
   that were running and weren't adopted from a hand-off become `lost`. **Unreadable file:** the

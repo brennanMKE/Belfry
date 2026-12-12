@@ -207,6 +207,7 @@ public enum TerminalStatusLookup {
                 record.client = info.client
                 record.tags = info.tags
                 record.description = info.description
+                record.lastControlledAt = info.lastControlledAt
                 switch info.state {
                 case .running:
                     record.state = .running

@@ -86,6 +86,7 @@ enum Format {
         if let date = terminal.lastOutputAt { lines.append("last output: \(date.formatted(.iso8601))") }
         if let date = terminal.lastInputAt { lines.append("last input: \(date.formatted(.iso8601))") }
         if let date = terminal.lastAttentionAt { lines.append("attention changed: \(date.formatted(.iso8601))") }
+        if let date = terminal.lastControlledAt { lines.append("last controlled: \(date.formatted(.iso8601))") }
         return lines.joined(separator: "\n") + "\n"
     }
 

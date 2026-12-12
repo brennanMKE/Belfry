@@ -444,6 +444,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.controller = attachment.id
             session.info.controller = client.deviceName
             session.info.controlledBy = client.creator
+            session.info.lastControlledAt = nil
         }
         session.attachments[attachment.id] = attachment
         Self.updateCounts(&session)
@@ -530,9 +531,7 @@ public actor ShellProvider: LocalPTYProvider {
                 endingStreams.insert(attachment.id)
             }
             session.attachments = [:]
-            session.controller = nil
-            session.info.controller = nil
-            session.info.controlledBy = nil
+            Self.releaseControl(&session)
             Self.updateCounts(&session)
             session.stopSampling()
             sessions[id] = session
@@ -713,17 +712,15 @@ public actor ShellProvider: LocalPTYProvider {
         if endingStreams.remove(attachment) != nil, endingStreams.isEmpty { stopWaitingForEndedStreams() }
         guard var session = sessions[id], let removed = session.attachments.removeValue(forKey: attachment) else { return }
         removed.outlet.finish()
-        if session.controller == attachment {
-            session.controller = nil
-            session.info.controller = nil
-            session.info.controlledBy = nil
-        }
+        let wasController = session.controller == attachment
+        if wasController { Self.releaseControl(&session) }
         Self.updateCounts(&session)
         if session.attachments.isEmpty {
             session.ticker?.cancel()
             session.ticker = nil
         }
         sessions[id] = session
+        if wasController { saveRecord(id) }
     }
 
     private func handle(_ event: PTYProcess.Event, terminal id: String) {
@@ -761,9 +758,7 @@ public actor ShellProvider: LocalPTYProvider {
                 attachment.outlet.finish()
             }
             session.attachments = [:]
-            session.controller = nil
-            session.info.controller = nil
-            session.info.controlledBy = nil
+            Self.releaseControl(&session)
             Self.updateCounts(&session)
             let keep = configuration.endedRetention.scrollbackBytes
             if session.scrollback.count > keep {
@@ -873,18 +868,23 @@ public actor ShellProvider: LocalPTYProvider {
         for id in ids {
             guard let attachment = session.attachments[id], attachment.outlet.yield(frame) == .overflowed else { continue }
             session.attachments[id] = nil
-            if session.controller == id {
-                session.controller = nil
-                session.info.controller = nil
-                session.info.controlledBy = nil
-            }
+            if session.controller == id { Self.releaseControl(&session) }
             Self.updateCounts(&session)
             let terminal = session.info.id
             logger.notice("dropped an attachment to \(terminal, privacy: .public): its client fell behind")
         }
     }
 
-    private static func updateCounts(_ session: inout Session) {
+    /// Drops the controller, if any, and stamps `lastControlledAt` (issue 0111).
+    private static func releaseControl(_ session: inout Session) {
+        guard session.controller != nil else { return }
+        session.controller = nil
+        session.info.controller = nil
+        session.info.controlledBy = nil
+        session.info.lastControlledAt = Date()
+    }
+
+        private static func updateCounts(_ session: inout Session) {
         session.info.observerCount = session.attachments.count - (session.controller == nil ? 0 : 1)
     }
 

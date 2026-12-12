@@ -144,7 +144,7 @@ fields that set them, `PATCH /v1/terminals/{id}/tags` and the `tag`/`client` lis
 (capabilities `terminals.tags`, `terminals.client`; see `docs/batty-integration.md`). 0110 added
 `TerminalInfo.description`, set at create and changed with `PATCH /v1/terminals/{id}/description`
 (capability `terminals.description`; a cleared one is `descriptionCleared: true` in a metadata
-frame).
+frame). 0111 added `TerminalInfo.lastControlledAt` (no capability: nil from older servers).
 
 ## Phases
 

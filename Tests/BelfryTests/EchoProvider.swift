@@ -201,6 +201,7 @@ actor EchoProvider: LocalPTYProvider {
             terminal.controller = attachment.id
             terminal.info.controller = client.deviceName
             terminal.info.controlledBy = client.creator
+            terminal.info.lastControlledAt = nil
         }
         terminal.attachments[attachment.id] = attachment
         terminal.info.observerCount = terminal.attachments.count - (terminal.controller == nil ? 0 : 1)
@@ -244,6 +245,7 @@ actor EchoProvider: LocalPTYProvider {
             terminal.controller = nil
             terminal.info.controller = nil
             terminal.info.controlledBy = nil
+            terminal.info.lastControlledAt = Date()
         }
         terminal.info.observerCount = terminal.attachments.count - (terminal.controller == nil ? 0 : 1)
         terminals[id] = terminal
