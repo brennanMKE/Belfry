@@ -45,6 +45,7 @@ let package = Package(
             dependencies: [
                 "BelfryProtocol",
                 "BelfryIdentity",
+                "BelfryPAKE",
                 "BelfrySystem",
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTP1", package: "PhotonHTTP"),
@@ -53,7 +54,7 @@ let package = Package(
                 .product(name: "Router", package: "PhotonHTTP"),
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ]),
-        .target(name: "BelfryClient", dependencies: ["BelfryProtocol", "BelfryIdentity"]),
+        .target(name: "BelfryClient", dependencies: ["BelfryProtocol", "BelfryIdentity", "BelfryPAKE"]),
         .target(name: "BelfryPTYShim"),
         // The one target that spawns processes; only belfry-host and tests use it.
         .target(name: "BelfryShell", dependencies: ["BelfryProtocol", "BelfryServer", "BelfryPTYShim"]),
@@ -99,6 +100,10 @@ let package = Package(
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),
+                // A stub TLS server for PIN pairing tests (a pre-0101 server, a tampering server).
+                .product(name: "HTTP1", package: "PhotonHTTP"),
+                .product(name: "HTTPServer", package: "PhotonHTTP"),
+                .product(name: "Router", package: "PhotonHTTP"),
             ]),
     ]
 )

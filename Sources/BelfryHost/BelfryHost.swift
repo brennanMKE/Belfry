@@ -27,10 +27,13 @@ public struct HostConfiguration: Sendable {
         public var pairingLimits: PairingCoordinator.Limits
         /// Opens a pairing window as soon as the API listens.
         public var opensPairingAtStart: Bool
+        /// The pairing methods offered: code and PIN (issue 0101) by default.
+        public var pairingMethods: Set<PairingMethod>
 
         public init(host: String = "0.0.0.0", port: UInt16, keyProtection: FileDeviceKeyStore.Protection = .preferSecureEnclave,
                     oidc: OIDCConfiguration? = nil, advertise: Bool = true, advertiseScope: DiscoveryScope = .allInterfaces,
-                    pairingLimits: PairingCoordinator.Limits = PairingCoordinator.Limits(), opensPairingAtStart: Bool = false) {
+                    pairingLimits: PairingCoordinator.Limits = PairingCoordinator.Limits(), opensPairingAtStart: Bool = false,
+                    pairingMethods: Set<PairingMethod> = [.code, .pin]) {
             self.host = host
             self.port = port
             self.keyProtection = keyProtection
@@ -39,6 +42,7 @@ public struct HostConfiguration: Sendable {
             self.advertiseScope = advertiseScope
             self.pairingLimits = pairingLimits
             self.opensPairingAtStart = opensPairingAtStart
+            self.pairingMethods = pairingMethods
         }
     }
 
@@ -272,7 +276,8 @@ public final class BelfryHost: Sendable {
                                   platform: platform, capabilities: [], instanceID: configuration.instanceID,
                                   instance: configuration.instance)
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
-                                             limits: options.pairingLimits)
+                                             limits: options.pairingLimits, serverPublicKey: identity.publicKeyBytes,
+                                             methods: options.pairingMethods)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
                                                         limits: configuration.limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
@@ -563,7 +568,7 @@ public final class BelfryHost: Sendable {
                         try await api.run(onListening: { addresses in
                             let port = addresses.first.flatMap { $0.split(separator: ":").last.flatMap { UInt16($0) } } ?? 0
                             if options.advertise {
-                                let started = BelfryAdvertiser(info: api.configuration.info, port: port, name: name,
+                                let started = BelfryAdvertiser(info: api.servedInfo, port: port, name: name,
                                                                variant: variant, scope: options.advertiseScope)
                                 advertiser.withLock { $0 = started }
                                 Task {

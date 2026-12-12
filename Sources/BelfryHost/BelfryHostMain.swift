@@ -387,6 +387,16 @@ public enum BelfryHostMain {
             } else {
                 print("pairing: confirm it with `\(cli) pair` in a terminal on this Mac")
             }
+        case .pinIssued(let request):
+            // Under launchd stdout is a log file: the PIN only goes to a person's terminal.
+            let who = "\"\(request.deviceName)\" (\(request.keyPin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…)"
+            if prompt != nil {
+                print("pairing: \(who) wants to pair: type PIN \(request.pin) on it")
+            } else {
+                print("pairing: \(who) wants to pair by PIN: see `\(cli) pair` in a terminal on this Mac")
+            }
+        case .pinTryFailed(_, let triesLeft):
+            print("pairing: wrong PIN, \(triesLeft) \(triesLeft == 1 ? "try" : "tries") left")
         case .clientConfirmed:
             print("pairing: the other device confirmed the code")
         case .paired(let device):

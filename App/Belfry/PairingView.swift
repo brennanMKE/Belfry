@@ -5,8 +5,9 @@ import BelfryProtocol
 import SwiftUI
 
 /// While shown, the server's pairing window is open (opened here if it wasn't) and its requests
-/// are watched, so a new one appears by itself. Each code must match the other device's screen
-/// before it is approved.
+/// are watched, so a new one appears by itself. A device pairing by PIN gets the PIN shown large
+/// (a new one replaces it); each code request must match the other device's screen before it is
+/// approved.
 struct PairingView: View {
     let model: AppModel
 
@@ -23,10 +24,13 @@ struct PairingView: View {
                             }
                         }
                     }
-                    Text("On the other device, choose this Mac in Belfry. Its request shows here with a code.")
+                    Text("On the other device, choose this Mac in Belfry. A PIN to type there shows here.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if pairing.requests.isEmpty {
+                    if let pin = pairing.pin {
+                        PINBox(pairing: pin)
+                    }
+                    if pairing.requests.isEmpty && pairing.pin == nil {
                         HStack { ProgressView().controlSize(.small); Text("Waiting for a device…") }
                     } else {
                         ForEach(pairing.requests) { request in
@@ -50,6 +54,28 @@ struct PairingView: View {
         }
         .padding(20)
         .frame(width: 460, alignment: .topLeading)
+    }
+}
+
+/// The PIN to type on the device, large, with who asks and the tries left.
+private struct PINBox: View {
+    let pairing: LocalPINPairing
+
+    var body: some View {
+        GroupBox {
+            VStack(spacing: 10) {
+                Text("\(pairing.deviceName) wants to pair").font(.headline)
+                Text(PairingDisplay.pin(pairing.pin))
+                    .font(.system(size: 64, weight: .semibold, design: .monospaced))
+                    .textSelection(.enabled)
+                    .accessibilityLabel("PIN \(PairingDisplay.pin(pairing.pin))")
+                Text(PairingDisplay.pinCaption(pairing))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(6)
+        }
     }
 }
 

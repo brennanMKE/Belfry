@@ -83,6 +83,9 @@ public enum ServerCapability {
     public static let serverInstanceID = "server.instanceID"
     /// `ServerInfo.instance` is set (issue 0096).
     public static let serverInstance = "server.instance"
+    /// PIN pairing (`BelfryPaths.pairingPIN`, issue 0101). A server without it answers those
+    /// routes 404.
+    public static let pairingPIN = "pairing.pin"
 }
 
 extension ServerInfo {

@@ -44,6 +44,9 @@ final class AppModel {
     let notifier: PairingNotifier
     /// Whether the Pairing window is key in the active app (set by `AppWindows`).
     @ObservationIgnored var pairingWindowFrontmost: () -> Bool = { false }
+    /// Whether the screen is locked, so a PIN notification leaves the PIN out.
+    @ObservationIgnored var screenLocked: () -> Bool = { ScreenLock.isLocked }
+    @ObservationIgnored private var screenLockObservers: [NSObjectProtocol] = []
     /// Opens a window the way the menu does (set by `AppWindows`).
     @ObservationIgnored var showWindow: (AppWindowKind) -> Void = { _ in }
     @ObservationIgnored private var notificationWatch: Task<Void, Never>?
@@ -53,6 +56,8 @@ final class AppModel {
     @ObservationIgnored private var openedPairing = false
     /// Approved on this Mac, still confirming on the device: key hash → name.
     @ObservationIgnored private var awaiting: [String: String] = [:]
+    /// Devices seen pairing by PIN while the window shows: key hash → name.
+    @ObservationIgnored private var pinDevices: [String: String] = [:]
     private static let logger = Logger(subsystem: AppVariant.current.bundleIdentifier, category: "app")
 
     init(readOnly: Bool = false) {
@@ -70,6 +75,7 @@ final class AppModel {
             guard let self else { return }
             if response == .show { showWindow(.pairing) } else { Task { await self.handle(response) } }
         }
+        if !readOnly { observeScreenLock() }
         if BelfryVariant(bundleIdentifier: Bundle.main.bundleIdentifier) != variant {
             Self.logger.fault("bundle id \(Bundle.main.bundleIdentifier ?? "-", privacy: .public) doesn't match the \(self.variant.rawValue, privacy: .public) build")
         }
@@ -233,6 +239,10 @@ final class AppModel {
                 pairing = state
                 lastError = nil
                 await notifier.update(requests: state.open ? state.requests : [], windowFrontmost: pairingWindowFrontmost())
+                await notifier.updatePIN(state.open ? state.pin : nil, windowFrontmost: pairingWindowFrontmost(),
+                                         screenLocked: screenLocked())
+                if let pin = state.pin { pinDevices[pin.keyHash] = pin.deviceName }
+                if !pinDevices.isEmpty { await checkPINPaired(windowOpen: state.open) }
                 if !awaiting.isEmpty { await checkAwaited(windowOpen: state.open) }
                 let next = PairingDisplay.next(after: state, mayOpen: mayOpen, awaitingApproval: !awaiting.isEmpty)
                 mayOpen = false
@@ -247,6 +257,16 @@ final class AppModel {
                 try? await Task.sleep(for: PairingDisplay.closedPause)
             }
         }
+    }
+
+    /// Reports a device that paired by PIN once the window closes with it in the store.
+    private func checkPINPaired(windowOpen: Bool) async {
+        guard !windowOpen, let paired = try? await client.devices() else { return }
+        devices = paired
+        if let name = pinDevices.first(where: { entry in paired.contains { $0.keyHash == entry.key } })?.value {
+            pairingNotice = PairingDisplay.approvedNotice(name, paired: true)
+        }
+        pinDevices.removeAll()
     }
 
     /// Reports approved devices that finished pairing, and those the window closed on.
@@ -269,6 +289,7 @@ final class AppModel {
         let close = !readOnly && PairingDisplay.closesServerWindow(openedByApp: openedPairing, awaitingApproval: !awaiting.isEmpty)
         openedPairing = false
         awaiting.removeAll()
+        pinDevices.removeAll()
         pairing = nil
         pairingNotice = nil
         Task {
@@ -320,9 +341,23 @@ final class AppModel {
                 await self?.followPairingForNotifications()
                 self?.notificationWatch = nil
             }
-        } else if !open, notificationWatch == nil, !notifier.shown.isEmpty {
-            Task { await notifier.update(requests: [], windowFrontmost: pairingWindowFrontmost()) }
+        } else if !open, notificationWatch == nil, !notifier.shown.isEmpty || notifier.shownPIN != nil {
+            Task {
+                await notifier.update(requests: [], windowFrontmost: pairingWindowFrontmost())
+                await notifier.updatePIN(nil, windowFrontmost: pairingWindowFrontmost(), screenLocked: screenLocked())
+            }
         }
+    }
+
+    /// When the screen locks, a PIN notification on screen is replaced by one without the PIN.
+    private func observeScreenLock() {
+        let center = DistributedNotificationCenter.default()
+        screenLockObservers.append(center.addObserver(forName: ScreenLock.lockedNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let pin = self.notifier.shownPIN?.pairing else { return }
+                Task { await self.notifier.updatePIN(pin, windowFrontmost: self.pairingWindowFrontmost(), screenLocked: true) }
+            }
+        })
     }
 
     private func followPairingForNotifications() async {
@@ -330,8 +365,10 @@ final class AppModel {
         while !Task.isCancelled {
             guard let state = try? await client.pairingState(waitingUnlessChangedFrom: known) else { return }
             await notifier.update(requests: state.open ? state.requests : [], windowFrontmost: pairingWindowFrontmost())
+            await notifier.updatePIN(state.open ? state.pin : nil, windowFrontmost: pairingWindowFrontmost(),
+                                     screenLocked: screenLocked())
             guard state.open else { return }
-            known = state.requests.map(\.id)
+            known = state.waitKnown
         }
     }
 

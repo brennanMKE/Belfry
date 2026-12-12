@@ -1,6 +1,7 @@
 // PairingCoordinator.swift
 
 import BelfryIdentity
+import BelfryPAKE
 import BelfryProtocol
 import Foundation
 import os
@@ -36,9 +37,21 @@ public actor PairingCoordinator {
         /// Pairings a client may start in one window, finished or not.
         public var maxAttempts: Int
 
-        public init(window: Duration = .seconds(120), maxAttempts: Int = 5) {
+        /// PIN pairing: wrong tries per PIN before a new one is shown.
+        public var triesPerPIN: Int
+        /// PIN pairing: PINs per window; when the last one runs out of tries the window closes.
+        public var pinsPerWindow: Int
+        /// PIN pairing: how long an answered share may wait for its confirm before another try
+        /// is accepted (one try in flight per pairing).
+        public var pinTryTimeout: Duration
+
+        public init(window: Duration = .seconds(120), maxAttempts: Int = 5, triesPerPIN: Int = 3, pinsPerWindow: Int = 3,
+                    pinTryTimeout: Duration = .seconds(30)) {
             self.window = window
             self.maxAttempts = maxAttempts
+            self.triesPerPIN = triesPerPIN
+            self.pinsPerWindow = pinsPerWindow
+            self.pinTryTimeout = pinTryTimeout
         }
     }
 
@@ -58,9 +71,37 @@ public actor PairingCoordinator {
         }
     }
 
+    /// A device pairing by PIN: show `pin` (and who asks) until the pairing ends.
+    public struct PINRequest: Sendable, Equatable, Identifiable {
+        /// The pairing ID.
+        public var id: String
+        public var deviceName: String
+        /// The device's key, from its TLS client certificate.
+        public var keyPin: KeyPin
+        /// Four digits. Shown to the person; never logged.
+        public var pin: String
+        public var triesLeft: Int
+        /// PINs the window may still issue after this one.
+        public var pinsLeft: Int
+
+        public init(id: String, deviceName: String, keyPin: KeyPin, pin: String, triesLeft: Int, pinsLeft: Int) {
+            self.id = id
+            self.deviceName = deviceName
+            self.keyPin = keyPin
+            self.pin = pin
+            self.triesLeft = triesLeft
+            self.pinsLeft = pinsLeft
+        }
+    }
+
     public enum Event: Sendable, Equatable {
         case opened(expiresAt: Date)
         case request(Request)
+        /// A PIN to show: a device asked to pair by PIN, or its PIN ran out of tries and this one
+        /// replaces it (same `id`).
+        case pinIssued(PINRequest)
+        /// A wrong PIN try; `triesLeft` remain on the PIN showing.
+        case pinTryFailed(id: String, triesLeft: Int)
         /// The client's user confirmed the code; the pairing waits for the server's user.
         case clientConfirmed(id: String)
         case paired(PairedDevice)
@@ -72,7 +113,12 @@ public actor PairingCoordinator {
     public nonisolated let serverPin: KeyPin
     public nonisolated let devices: any PairedDeviceStore
     public nonisolated let limits: Limits
-    private nonisolated let now: @Sendable () -> Date
+    /// The server's device key, X9.63 (65 bytes): the key its TLS certificate carries. PIN pairing
+    /// needs it; without it the server offers code pairing only.
+    public nonisolated let serverPublicKey: Data?
+    /// The pairing methods configured; `offersPIN` is what is served.
+    public nonisolated let methods: Set<PairingMethod>
+    nonisolated let now: @Sendable () -> Date
     private let schedulesExpiry: Bool
 
     private struct Pending {
@@ -100,16 +146,38 @@ public actor PairingCoordinator {
     private var subscribers: [UUID: AsyncStream<Event>.Continuation] = [:]
     private var expiryTask: Task<Void, Never>?
 
-    private static var logger: Logger { BelfryLogging.logger("Pairing") }
+    /// The window's PIN pairing: one device per window.
+    struct PINState {
+        let id: String
+        let deviceName: String
+        let clientPublicKey: Data
+        let keyPin: KeyPin
+        var pin: String
+        var triesLeft: Int
+        /// The answered share waiting for its confirm.
+        var server: PINPairing.Server?
+        var answeredAt: Date?
+    }
+    var pinState: PINState?
+    /// PINs issued in this window.
+    var pinsIssued = 0
+
+    static var logger: Logger { BelfryLogging.logger("Pairing") }
 
     /// `now` and `schedulesExpiry` are for tests: with `schedulesExpiry` false nothing closes the
     /// window on time, and the test calls `expireIfNeeded()` after moving `now` past it.
+    ///
+    /// `serverPublicKey` (the server's device key, X9.63) enables PIN pairing when `methods`
+    /// includes `.pin`; `methods` `[.code]` serves a code-only server.
     public init(serverName: String, serverPin: KeyPin, devices: any PairedDeviceStore, limits: Limits = Limits(),
+                serverPublicKey: Data? = nil, methods: Set<PairingMethod> = [.code, .pin],
                 now: @escaping @Sendable () -> Date = Date.init, schedulesExpiry: Bool = true) {
         self.serverName = serverName
         self.serverPin = serverPin
         self.devices = devices
         self.limits = limits
+        self.serverPublicKey = serverPublicKey
+        self.methods = methods
         self.now = now
         self.schedulesExpiry = schedulesExpiry
     }
@@ -275,7 +343,7 @@ public actor PairingCoordinator {
 
     // MARK: - Helpers
 
-    private func checkOpen() throws(PairingError) {
+    func checkOpen() throws(PairingError) {
         guard isOpen else { throw .notOpen }
     }
 
@@ -306,7 +374,7 @@ public actor PairingCoordinator {
         return device
     }
 
-    private func fail(_ id: String, _ error: PairingError) {
+    func fail(_ id: String, _ error: PairingError) {
         guard let entry = pending.removeValue(forKey: id) else { return }
         outcomes[id] = error
         Self.logger.notice("\(LogText.pairingFailed(id, Self.reason(error)), privacy: .public)")
@@ -314,10 +382,13 @@ public actor PairingCoordinator {
         emit(.failed(id: id, error))
     }
 
-    private func endWindow(failing error: PairingError, announce: Bool, why: String = "reopened") {
+    func endWindow(failing error: PairingError, announce: Bool, why: String = "reopened") {
         let wasOpen = expiresAt != nil
         for id in Array(pending.keys) { fail(id, error) }
         outcomes = [:]
+        if let pinState { emit(.failed(id: pinState.id, error)) }
+        pinState = nil
+        pinsIssued = 0
         expiryTask?.cancel()
         expiryTask = nil
         expiresAt = nil
@@ -350,7 +421,7 @@ public actor PairingCoordinator {
         }
     }
 
-    private func emit(_ event: Event) {
+    func emit(_ event: Event) {
         for continuation in subscribers.values { continuation.yield(event) }
     }
 

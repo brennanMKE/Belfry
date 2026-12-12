@@ -159,6 +159,24 @@ enum Format {
         let milliseconds = attoseconds / 1_000_000_000_000_000
         return milliseconds == 0 ? "\(seconds)s" : String(format: "%.3gs", Double(seconds) + Double(milliseconds) / 1000)
     }
+
+    /// Digits drawn five rows tall in block characters, for a PIN read from across the room.
+    /// Anything but an ASCII digit is a blank.
+    static func bigDigits(_ text: String) -> [String] {
+        let glyphs: [Character: [String]] = [
+            "0": ["###", "# #", "# #", "# #", "###"], "1": [" # ", "## ", " # ", " # ", "###"],
+            "2": ["###", "  #", "###", "#  ", "###"], "3": ["###", "  #", "###", "  #", "###"],
+            "4": ["# #", "# #", "###", "  #", "  #"], "5": ["###", "#  ", "###", "  #", "###"],
+            "6": ["###", "#  ", "###", "# #", "###"], "7": ["###", "  #", "  #", "  #", "  #"],
+            "8": ["###", "# #", "###", "# #", "###"], "9": ["###", "# #", "###", "  #", "###"],
+        ]
+        let blank = Array(repeating: "   ", count: 5)
+        return (0..<5).map { row in
+            text.map { character in
+                (glyphs[character] ?? blank)[row].map { $0 == "#" ? "\u{2588}\u{2588}" : "  " }.joined()
+            }.joined(separator: "  ")
+        }
+    }
 }
 
 /// Turns terminal output into plain text: escape sequences removed, CRLF to LF, other control

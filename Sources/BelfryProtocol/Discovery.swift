@@ -18,7 +18,8 @@ public enum DiscoveryScope: Sendable, Hashable {
 
 /// The TXT record of a `_belfry._tcp` service: `txtvers=1`, `pmin`, `pmax` (protocol range),
 /// `kh` (key-hash prefix), `variant` (`prod` or `beta`) and `instance` (the `BelfryInstance` tag,
-/// issue 0096). Unknown keys are ignored.
+/// issue 0096), and `pairing=pin` when the server offers PIN pairing (issue 0101). Unknown keys are
+/// ignored.
 public struct BelfryServiceTXT: Sendable, Hashable {
     public var protocolMin: Int
     public var protocolMax: Int
@@ -29,19 +30,23 @@ public struct BelfryServiceTXT: Sendable, Hashable {
     /// Which of the host's named servers it is; a label only, never trust. Nil from servers before
     /// the key, and for a value that isn't a valid tag.
     public var instance: String?
+    /// The server offers PIN pairing (`pairing=pin`); a hint for the pairing screen, never trust.
+    public var offersPINPairing: Bool
 
     public init(protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported, keyHash: String,
-                variant: BelfryVariant = .prod, instance: String? = nil) {
+                variant: BelfryVariant = .prod, instance: String? = nil, offersPINPairing: Bool = false) {
         self.protocolMin = protocolRange.lowerBound
         self.protocolMax = protocolRange.upperBound
         self.keyHashPrefix = String(keyHash.lowercased().prefix(BelfryDiscovery.keyHashPrefixLength))
         self.variant = variant
         self.instance = instance
+        self.offersPINPairing = offersPINPairing
     }
 
-    /// `instance` defaults to the info's.
+    /// `instance` defaults to the info's; `offersPINPairing` is the info's `pairing.pin` capability.
     public init(info: ServerInfo, variant: BelfryVariant = .prod, instance: String? = nil) {
-        self.init(protocolRange: info.protocolRange, keyHash: info.keyHash, variant: variant, instance: instance ?? info.instance)
+        self.init(protocolRange: info.protocolRange, keyHash: info.keyHash, variant: variant, instance: instance ?? info.instance,
+                  offersPINPairing: info.offers(ServerCapability.pairingPIN))
     }
 
     public var protocolRange: ClosedRange<Int> { protocolMin...max(protocolMin, protocolMax) }
@@ -58,6 +63,7 @@ public struct BelfryServiceTXT: Sendable, Hashable {
         var pairs = ["txtvers": "1", "pmin": String(protocolMin), "pmax": String(protocolMax), "kh": keyHashPrefix]
         if let variant { pairs["variant"] = variant.rawValue }
         if let instance { pairs["instance"] = instance }
+        if offersPINPairing { pairs["pairing"] = "pin" }
         return pairs
     }
 
@@ -71,6 +77,7 @@ public struct BelfryServiceTXT: Sendable, Hashable {
         self.keyHashPrefix = prefix
         self.variant = pairs["variant"].map { BelfryVariant(rawValue: $0.lowercased()) } ?? .prod
         self.instance = pairs["instance"].map { $0.lowercased() }.flatMap { BelfryInstance.isValidTag($0) ? $0 : nil }
+        self.offersPINPairing = pairs["pairing"]?.lowercased().split(separator: ",").contains("pin") ?? false
     }
 
     /// DNS TXT wire format: length-prefixed `key=value` strings, sorted by key.

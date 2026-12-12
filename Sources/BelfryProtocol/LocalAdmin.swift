@@ -72,15 +72,53 @@ public struct LocalPairingRequest: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// A device pairing by PIN (issue 0101): show `pin` large so the person can type it on the device.
+public struct LocalPINPairing: Codable, Sendable, Equatable, Identifiable {
+    /// The pairing ID.
+    public var id: String
+    public var deviceName: String
+    public var keyHash: String
+    /// Four digits; shown to the person, never logged.
+    public var pin: String
+    public var triesLeft: Int
+    /// PINs the window may still issue after this one.
+    public var pinsLeft: Int
+
+    public init(id: String, deviceName: String, keyHash: String, pin: String, triesLeft: Int, pinsLeft: Int) {
+        self.id = id
+        self.deviceName = deviceName
+        self.keyHash = keyHash
+        self.pin = pin
+        self.triesLeft = triesLeft
+        self.pinsLeft = pinsLeft
+    }
+
+    /// Changes with a new PIN or a failed try, never with the PIN's digits in it.
+    public var waitToken: String { "\(id).\(pinsLeft).\(triesLeft)" }
+}
+
 public struct LocalPairingState: Codable, Sendable, Equatable {
     public var open: Bool
     public var expiresAt: Date?
     public var requests: [LocalPairingRequest]
+    /// The PIN pairing under way, if any. Nil from servers before issue 0101.
+    public var pin: LocalPINPairing?
 
-    public init(open: Bool, expiresAt: Date? = nil, requests: [LocalPairingRequest] = []) {
+    public init(open: Bool, expiresAt: Date? = nil, requests: [LocalPairingRequest] = [], pin: LocalPINPairing? = nil) {
         self.open = open
         self.expiresAt = expiresAt
         self.requests = requests
+        self.pin = pin
+    }
+
+    /// Prefixes the PIN entry in a wait's `known` list; request ids are UUIDs, so never clash.
+    public static let pinKnownPrefix = "pin:"
+
+    /// What to pass as `known` to wait for any change: a request coming or going, a PIN issued
+    /// or replaced, a failed try, or the window closing. Callers that pass only request ids (from
+    /// before issue 0101) aren't woken by PIN changes.
+    public var waitKnown: [String] {
+        requests.map(\.id) + [Self.pinKnownPrefix + (pin?.waitToken ?? "")]
     }
 }
 

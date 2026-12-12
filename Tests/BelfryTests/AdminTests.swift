@@ -1,6 +1,6 @@
 // AdminTests.swift
 
-import BelfryCLIKit
+@testable import BelfryCLIKit
 import BelfryClient
 @testable import BelfryHost
 import BelfryIdentity
@@ -126,6 +126,56 @@ struct AdminCLI {
             #expect(transcript.hasSuffix("paired \"Batty on book\"\n"))
             #expect(running.host.devices?.device(for: book.pin) != nil)
         }
+    }
+
+    @Test func pairShowsThePINLargeAndANewOneAndEndsWhenPaired() async throws {
+        try await RunningHost.with { running in
+            let cli = AdminCLI(socket: running.ready.socketPath)
+            let (opened, open) = AsyncStream<Void>.makeStream()
+            let (changes, change) = AsyncStream<String>.makeStream()
+            let written = Transcript()
+            let session = Task {
+                await cli.run(["pair", "--for", "60"], written: written) { text in
+                    if text.hasPrefix("pairing open until") { open.yield() }
+                    if text.contains("PIN") { change.yield(text) }
+                }
+            }
+            for await _ in opened { break }
+            var shown = changes.makeAsyncIterator()
+            let book = try DeviceIdentity.ephemeral(name: "book")
+            let pairing = try await BelfryPINPairing.start(baseURL: running.apiURL, identity: book, deviceName: "Batty on book")
+            let first = try #require(await shown.next())
+            let pin = try #require(await running.host.pairing?.currentPIN)
+            #expect(first.hasPrefix("\"Batty on book\" (\(book.pin.hex.prefix(16))…) wants to pair. Type this PIN on it:\n"))
+            #expect(first.contains("PIN \(pin.map(String.init).joined(separator: " ")) (3 tries)"))
+            #expect(first.contains("\u{2588}\u{2588}"))
+
+            // Three wrong tries: the count, then a new PIN, shown large again.
+            let wrong = pin == "0000" ? "0001" : "0000"
+            _ = try? await pairing.submit(pin: wrong)
+            #expect(await shown.next() == "wrong PIN on \"Batty on book\": 2 tries left\n")
+            _ = try? await pairing.submit(pin: wrong)
+            #expect(await shown.next() == "wrong PIN on \"Batty on book\": 1 try left\n")
+            await #expect(throws: BelfryPINPairingError.newPIN) { _ = try await pairing.submit(pin: wrong) }
+            let renewed = try #require(await shown.next())
+            let newPIN = try #require(await running.host.pairing?.currentPIN)
+            #expect(renewed.hasPrefix("Too many wrong tries. New PIN for \"Batty on book\":\n"))
+            #expect(renewed.contains("PIN \(newPIN.map(String.init).joined(separator: " ")) (3 tries)"))
+
+            let server = try await pairing.submit(pin: newPIN)
+            #expect(server.pin == running.host.identity?.pin)
+            #expect(await session.value.exitCode == .ok)
+            #expect(written.value.hasSuffix("paired \"Batty on book\"\n"))
+            #expect(running.host.devices?.device(for: book.pin)?.name == "Batty on book")
+        }
+    }
+
+    @Test func pairListShowsWhoPairsByPIN() {
+        let pin = LocalPINPairing(id: "p", deviceName: "book", keyHash: String(repeating: "ab", count: 32), pin: "0429",
+                                  triesLeft: 1, pinsLeft: 2)
+        let text = Command.describe(LocalPairingState(open: true, expiresAt: Date(timeIntervalSince1970: 0), pin: pin))
+        #expect(text.hasSuffix("\n\"book\" (abababababababab…) pairs by PIN 0429, 1 try left\n"))
+        #expect(Command.describePINChange(from: pin, to: nil) == "\"book\" stopped pairing\n")
     }
 
     @Test func pairRejectsWhenThePersonSaysNo() async throws {

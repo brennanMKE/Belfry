@@ -204,7 +204,7 @@ final class FakeServer: ServerStopper, ServerProbe, @unchecked Sendable {
         #expect(PairingDisplay.next(after: closed, mayOpen: true, awaitingApproval: false) == .open)
         #expect(PairingDisplay.next(after: closed, mayOpen: false, awaitingApproval: false) == .pause(PairingDisplay.closedPause))
         // Already open (say, from the CLI): never reopened, which would cancel its requests.
-        #expect(PairingDisplay.next(after: open, mayOpen: true, awaitingApproval: false) == .waitForChange(known: ["r1"]))
+        #expect(PairingDisplay.next(after: open, mayOpen: true, awaitingApproval: false) == .waitForChange(known: ["r1", "pin:"]))
         #expect(PairingDisplay.next(after: open, mayOpen: false, awaitingApproval: true) == .pause(PairingDisplay.awaitingPause))
     }
 

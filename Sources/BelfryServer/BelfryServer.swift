@@ -9,6 +9,7 @@ import HTTPServer
 import NetworkTransport
 import os
 import Router
+import Security
 import WebSockets
 
 /// The Belfry HTTP server: a REST API for listing, creating and ending terminals, and a
@@ -259,8 +260,14 @@ public struct BelfryServer: Sendable {
         if info.instance != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstance) {
             info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstance]
         }
+        if pairing?.offersPIN == true, !(info.capabilities ?? []).contains(ServerCapability.pairingPIN) {
+            info.capabilities = (info.capabilities ?? []) + [ServerCapability.pairingPIN]
+        }
         return info
     }
+
+    /// `GET /v1/info` as this server answers it, capabilities included (for Bonjour TXT).
+    public var servedInfo: ServerInfo { served(configuration.info) }
 
     /// The `ServerCapability` entries `provider` supports.
     static func features(of provider: any PTYProvider) -> [String] {
@@ -381,8 +388,51 @@ public struct BelfryServer: Sendable {
                     return try Self.failure(error)
                 }
             }
+            POST(BelfryPaths.pairingPIN) { request, context in
+                guard let pairing, pairing.offersPIN else { return try Self.pinFailure(PINPairingFailure.notOffered) }
+                guard let start: PINPairingStartRequest = try await Self.decode(request) else {
+                    return try Self.pinFailure(PINPairingFailure.invalidRequest("invalid request body"))
+                }
+                do {
+                    return try Self.json(try await pairing.startPIN(start, connectionKey: Self.connectionPublicKey(context.connection)),
+                                         status: .created)
+                } catch {
+                    return try Self.pinFailure(error)
+                }
+            }
+            POST("\(BelfryPaths.pairingPIN)/:id/share") { request, context in
+                guard let pairing, pairing.offersPIN else { return try Self.pinFailure(PINPairingFailure.notOffered) }
+                guard let id = context.params["id"], let share: PINPairingShareRequest = try await Self.decode(request) else {
+                    return try Self.pinFailure(PINPairingFailure.invalidRequest("invalid request body"))
+                }
+                do {
+                    return try Self.json(try await pairing.sharePIN(id, share, connectionKey: Self.connectionPublicKey(context.connection)))
+                } catch {
+                    return try Self.pinFailure(error)
+                }
+            }
+            POST("\(BelfryPaths.pairingPIN)/:id/confirm") { request, context in
+                guard let pairing, pairing.offersPIN else { return try Self.pinFailure(PINPairingFailure.notOffered) }
+                guard let id = context.params["id"], let confirm: PINPairingConfirmRequest = try await Self.decode(request) else {
+                    return try Self.pinFailure(PINPairingFailure.invalidRequest("invalid request body"))
+                }
+                do {
+                    return try Self.json(try await pairing.confirmPIN(id, confirm, connectionKey: Self.connectionPublicKey(context.connection)))
+                } catch {
+                    return try Self.pinFailure(error)
+                }
+            }
+            DELETE("\(BelfryPaths.pairingPIN)/:id") { _, context in
+                guard let pairing, pairing.offersPIN else { return try Self.pinFailure(PINPairingFailure.notOffered) }
+                guard let id = context.params["id"] else {
+                    return try Self.pinFailure(PINPairingFailure.invalidRequest("missing id"))
+                }
+                await pairing.cancelPIN(id, connectionKey: Self.connectionPublicKey(context.connection))
+                return HTTPResponse(status: .noContent)
+            }
             POST(BelfryPaths.pairing) { request, context in
                 guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
+                guard pairing.offersCode else { return try Self.json(ErrorBody(error: "this server doesn't offer code pairing"), status: .notFound) }
                 guard let start: PairingStartRequest = try await Self.decode(request) else {
                     return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
                 }
@@ -394,6 +444,7 @@ public struct BelfryServer: Sendable {
             }
             POST("\(BelfryPaths.pairing)/:id/reveal") { request, context in
                 guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
+                guard pairing.offersCode else { return try Self.json(ErrorBody(error: "this server doesn't offer code pairing"), status: .notFound) }
                 guard let id = context.params["id"], let reveal: PairingRevealRequest = try await Self.decode(request) else {
                     return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
                 }
@@ -406,6 +457,7 @@ public struct BelfryServer: Sendable {
             }
             POST("\(BelfryPaths.pairing)/:id/confirm") { _, context in
                 guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
+                guard pairing.offersCode else { return try Self.json(ErrorBody(error: "this server doesn't offer code pairing"), status: .notFound) }
                 guard let id = context.params["id"] else {
                     return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
                 }
@@ -417,6 +469,7 @@ public struct BelfryServer: Sendable {
             }
             DELETE("\(BelfryPaths.pairing)/:id") { _, context in
                 guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
+                guard pairing.offersCode else { return try Self.json(ErrorBody(error: "this server doesn't offer code pairing"), status: .notFound) }
                 guard let id = context.params["id"] else {
                     return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
                 }
@@ -782,6 +835,24 @@ public struct BelfryServer: Sendable {
     public static func connectionPin(_ connection: ConnectionInfo) -> KeyPin? {
         guard let leaf = connection.peerCertificateChain?.first else { return nil }
         return try? KeyPin(certificateDER: Data(leaf))
+    }
+
+    /// The X9.63 public key of the connection's client certificate, or nil on cleartext. PIN
+    /// pairing binds this key into the PAKE.
+    public static func connectionPublicKey(_ connection: ConnectionInfo) -> Data? {
+        guard let leaf = connection.peerCertificateChain?.first,
+              let certificate = SecCertificateCreateWithData(nil, Data(leaf) as CFData),
+              let key = SecCertificateCopyKey(certificate) else { return nil }
+        return SecKeyCopyExternalRepresentation(key, nil) as Data?
+    }
+
+    /// The HTTP response for a PIN pairing refusal: `PINPairingRefusal`. Never 403.
+    static func pinFailure(_ error: any Error) throws -> HTTPResponse {
+        guard let error = error as? PINPairingFailure else { return try failure(error) }
+        logger.notice("\(LogText.refused(error.httpStatus, "PIN pairing: " + error.message), privacy: .public)")
+        var response = try json(error.refusal, status: HTTPStatus(code: error.httpStatus))
+        if case .rateLimited(let seconds) = error { response.headers.append(name: "Retry-After", value: "\(seconds)") }
+        return response
     }
 
     static func decode<T: Decodable>(_ request: HTTPRequest) async throws -> T? {

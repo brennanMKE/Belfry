@@ -496,8 +496,9 @@ extension Command {
         }
     }
 
-    /// `pair` with no subcommand: opens the window, asks about each request as it comes, and
-    /// ends when a device has paired or the window closes.
+    /// `pair` with no subcommand: opens the window, shows the PIN when a device pairs by PIN (a
+    /// new one when it replaces it), asks about each code request as it comes, and ends when a
+    /// device has paired or the window closes.
     func converse(seconds: Int?) async throws {
         let write = context.write
         var state = try await client.openPairing(seconds: seconds)
@@ -505,7 +506,14 @@ extension Command {
         write("pairing open until \(until): start pairing on the other device; Ctrl-C to stop\n")
         var asked: Set<String> = []
         var confirmed: [LocalPairingRequest] = []
+        var shownPIN: LocalPINPairing?
+        var pinDevices: [String: String] = [:]
         while state.open {
+            if state.pin != shownPIN {
+                write(Self.describePINChange(from: shownPIN, to: state.pin))
+                shownPIN = state.pin
+                if let pin = state.pin { pinDevices[pin.keyHash] = pin.deviceName }
+            }
             for request in state.requests where !asked.contains(request.id) {
                 asked.insert(request.id)
                 write("\"\(Format.oneLine(request.deviceName))\" (\(request.keyHash.prefix(16))…) shows code \(request.code).\n")
@@ -531,24 +539,55 @@ extension Command {
                 }
             }
             let current = try await client.pairingState(waitingUnlessChangedFrom: nil)
-            state = try await client.pairingState(waitingUnlessChangedFrom: current.requests.map(\.id))
+            if current.pin != shownPIN {
+                state = current
+                continue
+            }
+            state = try await client.pairingState(waitingUnlessChangedFrom: current.waitKnown)
         }
         let devices = try await client.devices()
         if let paired = confirmed.first(where: { request in devices.contains { $0.keyHash == request.keyHash } }) {
             write("paired \"\(Format.oneLine(paired.deviceName))\"\n")
+        } else if let name = pinDevices.first(where: { entry in devices.contains { $0.keyHash == entry.key } })?.value {
+            write("paired \"\(Format.oneLine(name))\"\n")
         } else {
             write("pairing window closed\n")
         }
     }
 
+    /// What `pair` writes when the PIN pairing changes: who asks and the PIN, large; a new PIN;
+    /// tries left; or the device giving up. Never logged.
+    static func describePINChange(from old: LocalPINPairing?, to new: LocalPINPairing?) -> String {
+        guard let new else {
+            return old.map { "\"\(Format.oneLine($0.deviceName))\" stopped pairing\n" } ?? ""
+        }
+        let tries = "\(new.triesLeft) \(new.triesLeft == 1 ? "try" : "tries")"
+        if let old, old.id == new.id, old.pin == new.pin {
+            return "wrong PIN on \"\(Format.oneLine(new.deviceName))\": \(tries) left\n"
+        }
+        let heading = if let old, old.id == new.id {
+            "Too many wrong tries. New PIN for \"\(Format.oneLine(new.deviceName))\":"
+        } else {
+            "\"\(Format.oneLine(new.deviceName))\" (\(new.keyHash.prefix(16))…) wants to pair. Type this PIN on it:"
+        }
+        return "\(heading)\n\n" + Format.bigDigits(new.pin).map { "    " + $0 }.joined(separator: "\n")
+            + "\n\n    PIN \(new.pin.map(String.init).joined(separator: " ")) (\(tries)\(new.pinsLeft > 0 ? "" : ", last PIN"))\n\n"
+    }
+
     static func describe(_ state: LocalPairingState) -> String {
         guard state.open else { return "pairing closed\n" }
         let until = state.expiresAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "?"
-        guard !state.requests.isEmpty else { return "pairing open until \(until), no requests yet\n" }
+        guard !state.requests.isEmpty || state.pin != nil else { return "pairing open until \(until), no requests yet\n" }
+        var text = "pairing open until \(until)\n"
+        if let pin = state.pin {
+            text += "\"\(Format.oneLine(pin.deviceName))\" (\(pin.keyHash.prefix(16))…) pairs by PIN \(pin.pin), "
+                + "\(pin.triesLeft) \(pin.triesLeft == 1 ? "try" : "tries") left\n"
+        }
+        guard !state.requests.isEmpty else { return text }
         let rows = [["ID", "DEVICE", "PIN", "CODE"]] + state.requests.map {
             [$0.id, Format.oneLine($0.deviceName), String($0.keyHash.prefix(16)), $0.code]
         }
-        return "pairing open until \(until)\n" + rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
+        return text + rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
     }
 
     func devices() async throws -> String {

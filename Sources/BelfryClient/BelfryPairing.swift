@@ -137,12 +137,18 @@ public final class BelfryPairing: Sendable {
 final class PairingTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, Sendable {
     nonisolated(unsafe) let identity: SecIdentity
     private let observed = Mutex<KeyPin?>(nil)
+    private let observedBytes = Mutex<Data?>(nil)
+    private let refusedChange = Mutex(false)
 
     init(identity: SecIdentity) {
         self.identity = identity
     }
 
     var observedPin: KeyPin? { observed.withLock { $0 } }
+    /// The server's key from the first handshake, X9.63: what PIN pairing binds into the PAKE.
+    var observedKey: Data? { observedBytes.withLock { $0 } }
+    /// A later handshake presented a different key, and was cancelled.
+    var sawKeyChange: Bool { refusedChange.withLock { $0 } }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
         -> (URLSession.AuthChallengeDisposition, URLCredential?) {
@@ -160,16 +166,21 @@ final class PairingTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDe
             guard let trust = challenge.protectionSpace.serverTrust,
                   let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
                   let leaf = chain.first, let key = SecCertificateCopyKey(leaf),
-                  let pin = try? KeyPin(publicKey: key) else {
+                  let bytes = SecKeyCopyExternalRepresentation(key, nil) as Data? else {
                 return (.cancelAuthenticationChallenge, nil)
             }
+            let pin = KeyPin(publicKeyBytes: bytes)
             // One server per pairing: a different key later in the exchange fails it.
             let accepted = observed.withLock { current in
                 if let current { return current == pin }
                 current = pin
+                observedBytes.withLock { $0 = bytes }
                 return true
             }
-            guard accepted else { return (.cancelAuthenticationChallenge, nil) }
+            guard accepted else {
+                refusedChange.withLock { $0 = true }
+                return (.cancelAuthenticationChallenge, nil)
+            }
             return (.useCredential, URLCredential(trust: trust))
         case NSURLAuthenticationMethodClientCertificate:
             return (.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))

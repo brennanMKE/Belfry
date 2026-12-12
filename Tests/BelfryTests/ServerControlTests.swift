@@ -333,6 +333,8 @@ final class FakeNotificationCenter: PairingNotificationCenter {
     }
 
     func post(_ notification: PairingNotification) async { posted.append(notification) }
+    var postedPINs: [(PINNotification, Bool)] = []
+    func post(_ notification: PINNotification, silently: Bool) async { postedPINs.append((notification, silently)) }
     func remove(identifiers: [String]) { removed += identifiers }
 }
 
@@ -375,6 +377,54 @@ final class MemoryPermissionStore: NotificationPermissionStore, @unchecked Senda
         #expect(center.posted.map(\.identifier) == ["r1"] && center.removed == ["r1"])
         await notifier.update(requests: [mac, phone], windowFrontmost: false)
         #expect(center.posted.count == 1, "seen in the window or notified: not again")
+    }
+
+    @Test func aPINIsNotifiedReplacedHiddenWhenLockedAndTakenAway() async {
+        let center = FakeNotificationCenter()
+        let notifier = PairingNotifier(center: center, permission: MemoryPermissionStore(), variant: .beta)
+        var pin = LocalPINPairing(id: "p1", deviceName: "MacBook", keyHash: "ab", pin: "4821", triesLeft: 3, pinsLeft: 2)
+        await notifier.updatePIN(pin, windowFrontmost: false, screenLocked: false)
+        #expect(center.postedPINs.count == 1)
+        let first = center.postedPINs[0].0
+        #expect(first.title == "Belfry Beta: Pair a Device" && first.body == "MacBook wants to pair: 4821")
+        #expect(first.identifier == "pin-p1" && first.showsPIN && !center.postedPINs[0].1)
+        #expect(PairingNotification.response(action: "", userInfo: first.userInfo) == .show)
+
+        // A failed try doesn't notify again; a new PIN replaces it in place.
+        pin.triesLeft = 2
+        await notifier.updatePIN(pin, windowFrontmost: false, screenLocked: false)
+        #expect(center.postedPINs.count == 1)
+        pin.pin = "0193"
+        pin.triesLeft = 3
+        await notifier.updatePIN(pin, windowFrontmost: false, screenLocked: false)
+        #expect(center.postedPINs.count == 2 && center.postedPINs[1].0.body == "MacBook wants to pair: 0193")
+
+        // The screen locks: the PIN comes off, quietly.
+        await notifier.updatePIN(pin, windowFrontmost: false, screenLocked: true)
+        #expect(center.postedPINs.count == 3 && center.postedPINs[2].1)
+        let locked = center.postedPINs[2].0
+        #expect(!locked.showsPIN && !locked.body.contains("0193") && locked.identifier == "pin-p1")
+        #expect(locked.body == "MacBook wants to pair. Open Pair a Device to see the PIN.")
+
+        // Paired or gone: the notification goes, and isn't posted again.
+        await notifier.updatePIN(nil, windowFrontmost: false, screenLocked: false)
+        #expect(center.removed == ["pin-p1"] && notifier.shownPIN == nil)
+        await notifier.updatePIN(pin, windowFrontmost: false, screenLocked: false)
+        #expect(center.postedPINs.count == 3)
+    }
+
+    @Test func aPINWhileLockedNeverCarriesItAndTheWindowInFrontTakesItAway() async {
+        let center = FakeNotificationCenter()
+        let notifier = PairingNotifier(center: center, permission: MemoryPermissionStore(), variant: .prod)
+        let pin = LocalPINPairing(id: "p2", deviceName: "iPad", keyHash: "cd", pin: "7777", triesLeft: 3, pinsLeft: 2)
+        await notifier.updatePIN(pin, windowFrontmost: false, screenLocked: true)
+        #expect(center.postedPINs.map(\.0.body) == ["iPad wants to pair. Open Pair a Device to see the PIN."])
+        await notifier.updatePIN(pin, windowFrontmost: true, screenLocked: false)
+        #expect(center.removed == ["pin-p2"])
+        let seen = LocalPINPairing(id: "p3", deviceName: "iPad", keyHash: "cd", pin: "1111", triesLeft: 3, pinsLeft: 2)
+        await notifier.updatePIN(seen, windowFrontmost: true, screenLocked: false)
+        await notifier.updatePIN(seen, windowFrontmost: false, screenLocked: false)
+        #expect(center.postedPINs.count == 1, "seen in the window: not notified later")
     }
 
     @Test func plans() {
