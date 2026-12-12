@@ -1,10 +1,15 @@
 // ProcessCommandRunner.swift
 
-#if canImport(Darwin)
 import BelfryProtocol
 import BelfryPTYShim
 import BelfryServer
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 #if canImport(os)
 import os
@@ -107,7 +112,7 @@ final class CommandProcess: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Belfry.CommandProcess")
     private let stdoutFD: Int32
     private let stderrFD: Int32
-    /// NOTE_EXIT for `pid`, or -1 when the child was already exiting at the spawn.
+    /// The exit watch for `pid` (NOTE_EXIT or a pidfd), or -1 when the child was already exiting at the spawn.
     private let exitQueue: Int32
 
     private var stdoutSource: (any DispatchSourceRead)?
@@ -198,12 +203,14 @@ final class CommandProcess: @unchecked Sendable {
         exit.setCancelHandler { [exitQueue] in close(exitQueue) }
         exitSource = exit
         exit.resume()
-        // The watch was registered after the spawn: a child that had already exited may not
-        // trigger it, so look once without reaping.
+        #if canImport(Darwin)
+        // The kqueue was registered after the spawn: a child that had already exited may not
+        // trigger it, so look once without reaping. (A pidfd is readable for an exited child.)
         var info = siginfo_t()
         if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0, info.si_pid == pid {
             collect()
         }
+        #endif
     }
 
     private func readSource(_ fd: Int32, isStdout: Bool) -> any DispatchSourceRead {
@@ -220,7 +227,7 @@ final class CommandProcess: @unchecked Sendable {
         let fd = isStdout ? stdoutFD : stderrFD
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let count = Darwin.read(fd, &buffer, buffer.count)
+            let count = SystemCall.read(fd, &buffer, buffer.count)
             if count > 0 {
                 take(buffer[0..<count], isStdout: isStdout)
                 continue
@@ -288,8 +295,8 @@ final class CommandProcess: @unchecked Sendable {
     private func kill(_ reason: CommandOutcome) {
         guard finalResult == nil, killReason == nil else { return }
         killReason = reason
-        _ = Darwin.kill(-pid, SIGKILL)
-        _ = Darwin.kill(pid, SIGKILL)
+        _ = SystemCall.kill(-pid, SIGKILL)
+        _ = SystemCall.kill(pid, SIGKILL)
     }
 
     /// The child has exited (or is exiting) and is not yet reaped, so its pid and process group
@@ -297,7 +304,7 @@ final class CommandProcess: @unchecked Sendable {
     /// still hold and finish.
     private func collect() {
         guard finalResult == nil else { return }
-        _ = Darwin.kill(-pid, SIGKILL)
+        _ = SystemCall.kill(-pid, SIGKILL)
         var status: Int32 = 0
         while waitpid(pid, &status, 0) < 0 {
             guard errno == EINTR else { status = 0; break }
@@ -332,4 +339,3 @@ final class CommandProcess: @unchecked Sendable {
         for waiter in waiting { waiter.resume(returning: result) }
     }
 }
-#endif

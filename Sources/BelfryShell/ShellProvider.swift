@@ -2,7 +2,13 @@
 
 import BelfryProtocol
 import BelfryServer
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 #if canImport(os)
 import os
@@ -628,7 +634,7 @@ public actor ShellProvider: LocalPTYProvider {
                 continue
             }
             var size = winsize()
-            let grid = ioctl(orphan.masterFD, TIOCGWINSZ, &size) == 0 && size.ws_col > 0 && size.ws_row > 0
+            let grid = ioctl(orphan.masterFD, UInt(TIOCGWINSZ), &size) == 0 && size.ws_col > 0 && size.ws_row > 0
                 ? TerminalGrid(columns: size.ws_col, rows: size.ws_row, pixelWidth: size.ws_xpixel, pixelHeight: size.ws_ypixel)
                 : TerminalGrid(columns: 80, rows: 24, pixelWidth: 0, pixelHeight: 0)
             let info = TerminalInfo(id: id, title: "restored shell", pid: orphan.pid, createdAt: Date(),

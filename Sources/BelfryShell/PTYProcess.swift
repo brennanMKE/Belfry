@@ -2,7 +2,13 @@
 
 import BelfryProtocol
 import BelfryPTYShim
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 
 /// One spawned process on a PTY. Every use of the master fd and the pid runs on one serial
@@ -21,7 +27,7 @@ final class PTYProcess: @unchecked Sendable {
     let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
     private let master: Int32
-    /// A kqueue holding `NOTE_EXIT` for `pid`, registered before the child could run; -1 for an
+    /// The exit watch for `pid` (a kqueue holding `NOTE_EXIT`, or a pidfd), armed before the child could run; -1 for an
     /// adopted child that had already exited.
     private let exitQueue: Int32
     /// An adopted child's wait status, when it had already exited by adoption.
@@ -207,10 +213,7 @@ final class PTYProcess: @unchecked Sendable {
     }
 
     private func exitEvent() {
-        var event = kevent()
-        var now = timespec()
-        guard kevent(exitQueue, nil, 0, &event, 1, &now) == 1,
-              event.filter == Int16(EVFILT_PROC), event.fflags & UInt32(NOTE_EXIT) != 0 else { return }
+        guard belfry_exit_watch_fired(exitQueue) == 1 else { return }
         reap()
     }
 
@@ -223,7 +226,7 @@ final class PTYProcess: @unchecked Sendable {
     private func drain() -> Bool {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let count = Darwin.read(master, &buffer, buffer.count)
+            let count = SystemCall.read(master, &buffer, buffer.count)
             if count > 0 {
                 continuation.yield(.output(Data(buffer[0..<count])))
                 continue
@@ -238,7 +241,7 @@ final class PTYProcess: @unchecked Sendable {
 
     private func flush() {
         while !pending.isEmpty {
-            let count = pending.withUnsafeBytes { Darwin.write(master, $0.baseAddress, $0.count) }
+            let count = pending.withUnsafeBytes { SystemCall.write(master, $0.baseAddress, $0.count) }
             if count > 0 {
                 pending.removeFirst(count)
                 writtenTotal += UInt64(count)
@@ -271,7 +274,7 @@ final class PTYProcess: @unchecked Sendable {
         }
     }
 
-    /// After `NOTE_EXIT`: the child is exiting, so a blocking wait is brief.
+    /// After the exit watch fires: the child is exiting, so a blocking wait is brief.
     private func reap() {
         guard !finished else { return }
         var status: Int32 = 0

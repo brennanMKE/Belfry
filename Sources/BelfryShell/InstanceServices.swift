@@ -142,3 +142,46 @@ public struct SystemdServiceManager: InstanceServiceManager {
         return true
     }
 }
+
+/// `belfry server start` on Linux: the instance's `belfry-host@<tag>.service` user unit seen
+/// through `LaunchdControl`. A unit that is neither enabled nor running reads as not registered
+/// (install it with `belfry instance create <tag> --install`); `kickstart` is `systemctl --user
+/// start`, which leaves a running unit alone. Labels that aren't units (launchd labels) read as
+/// not loaded.
+public struct SystemctlControl: LaunchdControl {
+    let systemctl: String
+    let run: ServiceCommandRunner
+
+    public init(systemctl: String = "/usr/bin/systemctl", run: @escaping ServiceCommandRunner = ServiceCommands.live) {
+        self.systemctl = systemctl
+        self.run = run
+    }
+
+    public func job(label: String) async -> LaunchdJob {
+        guard label.hasSuffix(".service") else { return .notLoaded }
+        guard let (status, output) = try? await run(systemctl, ["--user", "show", "--property=LoadState,ActiveState,UnitFileState,MainPID", label]),
+              status == 0 else { return .unknown }
+        return Self.job(showOutput: output)
+    }
+
+    /// `systemctl show`'s `Key=Value` lines.
+    static func job(showOutput output: String) -> LaunchdJob {
+        var values: [String: String] = [:]
+        for line in output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+            if parts.count == 2 { values[parts[0]] = parts[1] }
+        }
+        guard let load = values["LoadState"] else { return .unknown }
+        guard load == "loaded" else { return .notLoaded }
+        let pid = values["MainPID"].flatMap { Int32($0) }.flatMap { $0 > 0 ? $0 : nil }
+        if values["ActiveState"] == "active" || values["ActiveState"] == "activating" || values["ActiveState"] == "reloading" {
+            return .loaded(pid: pid)
+        }
+        return ["enabled", "enabled-runtime", "linked", "linked-runtime"].contains(values["UnitFileState"] ?? "")
+            ? .loaded(pid: nil) : .notLoaded
+    }
+
+    public func kickstart(label: String) async throws {
+        try ServiceCommands.check(try await run(systemctl, ["--user", "start", label]), "systemctl --user start \(label)")
+    }
+}

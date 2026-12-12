@@ -6,7 +6,7 @@ import Foundation
 /// spawns processes; the other libraries take the JSON as input (`TailnetStatus`).
 public enum TailscaleCLI {
     public static let candidates = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
-                                    "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+                                    "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/bin/tailscale"]
 
     /// `tailscale status --json`, or nil when Tailscale isn't installed or can't be run.
     public static func statusJSON() -> Data? { run(["status", "--json"]) }

@@ -1,19 +1,100 @@
 // BelfryPTYShim.c
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "BelfryPTYShim.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
-#include <spawn.h>
 #include <string.h>
-#include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#if defined(__APPLE__)
+#include <spawn.h>
+#include <sys/event.h>
 #include <util.h>
+#else
+#include <poll.h>
+#include <pty.h>
+#include <sys/syscall.h>
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_close_range
+#define SYS_close_range 436
+#endif
+#endif
+
+// The exit watch: a kqueue with a one-shot EVFILT_PROC/NOTE_EXIT on Apple platforms, a pidfd on
+// Linux (5.3+). Either becomes readable when the child exits, and a pidfd stays valid for a child
+// that hasn't been reaped, so an exit before the watch is armed is never missed.
+static int open_exit_watch(pid_t pid, int *out_fd) {
+#if defined(__APPLE__)
+    int exit_queue = kqueue();
+    if (exit_queue < 0) return errno;
+    fcntl(exit_queue, F_SETFD, FD_CLOEXEC);
+    struct kevent change;
+    EV_SET(&change, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    if (kevent(exit_queue, &change, 1, NULL, 0, NULL) != 0) {
+        int error = errno;
+        close(exit_queue);
+        return error;
+    }
+    *out_fd = exit_queue;
+    return 0;
+#else
+    long fd = syscall(SYS_pidfd_open, pid, 0);
+    if (fd < 0) return errno;
+    fcntl((int)fd, F_SETFD, FD_CLOEXEC);
+    *out_fd = (int)fd;
+    return 0;
+#endif
+}
+
+int belfry_exit_watch_fired(int exit_watch) {
+#if defined(__APPLE__)
+    struct kevent event;
+    struct timespec now = {0, 0};
+    if (kevent(exit_watch, NULL, 0, &event, 1, &now) != 1) return 0;
+    return event.filter == EVFILT_PROC && (event.fflags & NOTE_EXIT) != 0;
+#else
+    struct pollfd entry = {.fd = exit_watch, .events = POLLIN, .revents = 0};
+    int ready;
+    do {
+        ready = poll(&entry, 1, 0);
+    } while (ready < 0 && errno == EINTR);
+    return ready == 1 && (entry.revents & (POLLIN | POLLHUP)) != 0;
+#endif
+}
+
+// In a forked child: closes every fd from 3 up except `keep`. Async-signal-safe.
+static void close_from_3(int keep, int max_fd) {
+#if !defined(__APPLE__)
+    if (keep > 3 && syscall(SYS_close_range, 3, keep - 1, 0) != 0) goto loop;
+    if (syscall(SYS_close_range, keep + 1, ~0U, 0) == 0) return;
+loop:
+#endif
+    for (int fd = 3; fd < max_fd; fd++) {
+        if (fd != keep) close(fd);
+    }
+}
+
+// Before fork: getdtablesize and sysconf are not async-signal-safe.
+static int open_fd_limit(void) {
+#if defined(__APPLE__)
+    return getdtablesize();
+#else
+    long limit = sysconf(_SC_OPEN_MAX);
+    return limit > 0 && limit < 65536 ? (int)limit : 65536;
+#endif
+}
 
 static void report_and_exit(int fd, int error) {
     ssize_t ignored = write(fd, &error, sizeof(error));
@@ -36,25 +117,17 @@ int belfry_pty_spawn(const char *path, char *const argv[], char *const envp[], c
         out_exit_queue == NULL) {
         return EINVAL;
     }
-    int exit_queue = kqueue();
-    if (exit_queue < 0) {
-        return errno;
-    }
-    fcntl(exit_queue, F_SETFD, FD_CLOEXEC);
     // [0] is the parent's, [1] the child's. The child waits for EOF on it before exec, and
     // reports an exec failure on it. A socket rather than a pipe, because shutdown() releases the
     // child even if a concurrent fork has inherited a copy of the parent's end.
     int handshake[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, handshake) != 0) {
-        int error = errno;
-        close(exit_queue);
-        return error;
+        return errno;
     }
     fcntl(handshake[0], F_SETFD, FD_CLOEXEC);
     fcntl(handshake[1], F_SETFD, FD_CLOEXEC);
 
-    // Before fork: getdtablesize is not async-signal-safe.
-    int max_fd = getdtablesize();
+    int max_fd = open_fd_limit();
     struct winsize size;
     memset(&size, 0, sizeof(size));
     size.ws_col = cols;
@@ -70,7 +143,6 @@ int belfry_pty_spawn(const char *path, char *const argv[], char *const envp[], c
     if (pid < 0) {
         close(handshake[0]);
         close(handshake[1]);
-        close(exit_queue);
         return error;
     }
     if (pid == 0) {
@@ -86,9 +158,7 @@ int belfry_pty_spawn(const char *path, char *const argv[], char *const envp[], c
         sigset_t empty;
         sigemptyset(&empty);
         sigprocmask(SIG_SETMASK, &empty, NULL);
-        for (int fd = 3; fd < max_fd; fd++) {
-            if (fd != handshake[1]) close(fd);
-        }
+        close_from_3(handshake[1], max_fd);
         // Wait until the parent watches for our exit, so it can never miss it.
         char go;
         ssize_t got;
@@ -104,17 +174,15 @@ int belfry_pty_spawn(const char *path, char *const argv[], char *const envp[], c
 
     close(handshake[1]);
     fcntl(master, F_SETFD, FD_CLOEXEC);
-    struct kevent change;
-    EV_SET(&change, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
-    if (kevent(exit_queue, &change, 1, NULL, 0, NULL) != 0) {
-        // Only if the child is already gone, which it can't be by itself.
-        int error = errno;
+    int exit_queue = -1;
+    int watch = open_exit_watch(pid, &exit_queue);
+    if (watch != 0) {
+        // Only if the child is already gone, which it can't be by itself, or out of fds.
         kill(pid, SIGKILL);
         close(handshake[0]);
         reap(pid);
         close(master);
-        close(exit_queue);
-        return error;
+        return watch;
     }
     shutdown(handshake[0], SHUT_WR);
     int child_error = 0;
@@ -148,20 +216,98 @@ int belfry_pty_set_size(int master, unsigned short cols, unsigned short rows,
 
 int belfry_pty_watch_exit(pid_t pid, int *out_exit_queue) {
     if (out_exit_queue == NULL) return EINVAL;
-    int exit_queue = kqueue();
-    if (exit_queue < 0) return errno;
-    fcntl(exit_queue, F_SETFD, FD_CLOEXEC);
-    struct kevent change;
-    EV_SET(&change, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
-    if (kevent(exit_queue, &change, 1, NULL, 0, NULL) != 0) {
+    return open_exit_watch(pid, out_exit_queue);
+}
+
+#if !defined(__APPLE__)
+// Linux: fork and exec rather than posix_spawn, for the same guarantees everywhere (glibc and musl):
+// a new session, stdin on /dev/null, default signals, nothing inherited past fd 2. The child
+// reports a failed chdir or exec on a close-on-exec socket, so EOF there means the exec happened.
+int belfry_command_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd,
+                         pid_t *out_pid, int *out_stdout, int *out_stderr, int *out_exit_queue) {
+    if (path == NULL || argv == NULL || envp == NULL || cwd == NULL || out_pid == NULL ||
+        out_stdout == NULL || out_stderr == NULL || out_exit_queue == NULL) {
+        return EINVAL;
+    }
+    int out[2];
+    int err[2];
+    int report[2];
+    if (pipe(out) != 0) return errno;
+    if (pipe(err) != 0) {
         int error = errno;
-        close(exit_queue);
+        close(out[0]);
+        close(out[1]);
         return error;
     }
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, report) != 0) {
+        int error = errno;
+        close(out[0]);
+        close(out[1]);
+        close(err[0]);
+        close(err[1]);
+        return error;
+    }
+    int fds[6] = {out[0], out[1], err[0], err[1], report[0], report[1]};
+    for (int i = 0; i < 6; i++) fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    int max_fd = open_fd_limit();
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int error = errno;
+        for (int i = 0; i < 6; i++) close(fds[i]);
+        return error;
+    }
+    if (pid == 0) {
+        // Child: async-signal-safe calls only until execve.
+        struct sigaction dfl;
+        memset(&dfl, 0, sizeof(dfl));
+        dfl.sa_handler = SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        for (int sig = 1; sig < NSIG; sig++) {
+            if (sig == SIGKILL || sig == SIGSTOP) continue;
+            sigaction(sig, &dfl, NULL);
+        }
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+        if (setsid() < 0) report_and_exit(report[1], errno);
+        int null = open("/dev/null", O_RDONLY);
+        if (null < 0) report_and_exit(report[1], errno);
+        if (dup2(null, 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) report_and_exit(report[1], errno);
+        close_from_3(report[1], max_fd);
+        if (chdir(cwd) != 0) report_and_exit(report[1], errno);
+        execve(path, argv, envp);
+        report_and_exit(report[1], errno);
+    }
+    close(out[1]);
+    close(err[1]);
+    close(report[1]);
+    int exit_queue = -1;
+    int watch = open_exit_watch(pid, &exit_queue);
+    int child_error = 0;
+    ssize_t got;
+    do {
+        got = read(report[0], &child_error, sizeof(child_error));
+    } while (got < 0 && errno == EINTR);
+    close(report[0]);
+    if (got == (ssize_t)sizeof(child_error) || watch != 0) {
+        if (got != (ssize_t)sizeof(child_error)) {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+        }
+        reap(pid);
+        if (exit_queue >= 0) close(exit_queue);
+        close(out[0]);
+        close(err[0]);
+        return got == (ssize_t)sizeof(child_error) ? (child_error != 0 ? child_error : ECHILD) : watch;
+    }
+    *out_pid = pid;
+    *out_stdout = out[0];
+    *out_stderr = err[0];
     *out_exit_queue = exit_queue;
     return 0;
 }
-
+#else
 int belfry_command_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd,
                          pid_t *out_pid, int *out_stdout, int *out_stderr, int *out_exit_queue) {
     if (path == NULL || argv == NULL || envp == NULL || cwd == NULL || out_pid == NULL ||
@@ -237,3 +383,4 @@ int belfry_command_spawn(const char *path, char *const argv[], char *const envp[
     *out_exit_queue = watch == 0 ? exit_queue : -1;
     return 0;
 }
+#endif

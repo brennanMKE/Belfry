@@ -1,7 +1,13 @@
 // Launchctl.swift
 
 import BelfryProtocol
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 
 /// Runs `/bin/launchctl` for Belfry.app and the CLI's `server start`: `print` and `kickstart` on

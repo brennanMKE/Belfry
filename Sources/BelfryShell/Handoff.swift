@@ -1,7 +1,13 @@
 // Handoff.swift
 
 import BelfryProtocol
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 #if canImport(os)
 import os
@@ -48,7 +54,12 @@ public enum Handoff {
     public static func writeState(_ payload: Data, orphans: [HandoffOrphan], in folder: URL,
                                   version: UInt32 = formatVersion) throws(Failure) -> Int32 {
         var template = Array(folder.appendingPathComponent(".handoff.XXXXXX").path.utf8CString)
+        #if canImport(Darwin)
         let fd = template.withUnsafeMutableBufferPointer { mkostemp($0.baseAddress!, O_CLOEXEC) }
+        #else
+        let fd = template.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
+        if fd >= 0 { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        #endif
         guard fd >= 0 else { throw .system("mkstemp", errno) }
         let path = String(decoding: template.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         unlink(path)
@@ -64,7 +75,7 @@ public enum Handoff {
         guard fchmod(fd, 0o600) == 0 else { return try fail(fd, "fchmod") }
         var offset = 0
         while offset < bytes.count {
-            let written = bytes[offset...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            let written = bytes[offset...].withUnsafeBytes { SystemCall.write(fd, $0.baseAddress, $0.count) }
             if written < 0, errno == EINTR { continue }
             guard written > 0 else { return try fail(fd, "write") }
             offset += written
@@ -93,7 +104,7 @@ public enum Handoff {
         var data = [UInt8]()
         var buffer = [UInt8](repeating: 0, count: 1 << 16)
         while true {
-            let count = Darwin.read(fd, &buffer, buffer.count)
+            let count = SystemCall.read(fd, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
             if count < 0 { return .unreadable("read failed: \(String(cString: strerror(errno)))") }
             if count == 0 { break }
@@ -136,6 +147,7 @@ public enum Handoff {
 
     /// This process's open fds.
     public static func openDescriptors() -> [Int32] {
+        #if canImport(Darwin)
         let pid = getpid()
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard size > 0 else { return [] }
@@ -144,6 +156,11 @@ public enum Handoff {
         let used = infos.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
         guard used > 0 else { return [] }
         return infos.prefix(Int(used) / MemoryLayout<proc_fdinfo>.stride).map(\.proc_fd)
+        #else
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd")) ?? []
+        // The listing's own fd is closed by now, so it drops out at the fcntl check.
+        return names.compactMap { Int32($0) }.filter { fcntl($0, F_GETFD) >= 0 }.sorted()
+        #endif
     }
 
     /// Marks every fd above stderr close-on-exec except `keep`, which lose it: after this, an
@@ -166,8 +183,12 @@ public enum Handoff {
     /// Becomes `executable` with `arguments` (argv[0] is `executable`) and this environment.
     /// Returns only when exec fails, with its errno.
     public static func exec(_ executable: String, arguments: [String]) -> Int32 {
+        #if canImport(Darwin)
         fflush(stdout)
         fflush(stderr)
+        #else
+        fflush(nil)
+        #endif
         var empty = sigset_t()
         sigemptyset(&empty)
         var previous = sigset_t()
@@ -227,7 +248,7 @@ public enum Handoff {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while data.count < 1 << 16 {
-            let count = Darwin.read(fd, &buffer, buffer.count)
+            let count = SystemCall.read(fd, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
             guard count > 0 else { break }
             data.append(contentsOf: buffer[0..<count])

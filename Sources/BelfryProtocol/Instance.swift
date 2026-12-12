@@ -93,7 +93,20 @@ public struct BelfryInstance: Sendable, Hashable, Encodable {
     public var launchAgentLabel: String { Self.launchAgentLabel(tag) }
 
     /// The systemd user unit, an instance of the `belfry-host@.service` template.
-    public var systemdUnit: String { "belfry-host@\(tag).service" }
+    public static func systemdUnit(_ tag: String) -> String { "belfry-host@\(tag).service" }
+
+    public var systemdUnit: String { Self.systemdUnit(tag) }
+
+    /// What runs it at login on this platform: the LaunchAgent label on macOS, the systemd unit on Linux.
+    public static func serviceLabel(_ tag: String) -> String {
+        #if os(macOS)
+        launchAgentLabel(tag)
+        #else
+        systemdUnit(tag)
+        #endif
+    }
+
+    public var serviceLabel: String { Self.serviceLabel(tag) }
 
     /// How a CLI named `cli` (whose build defaults to `defaultTag`) reaches this instance.
     public func cliCommand(_ cli: String, defaultTag: String) -> String {
@@ -490,6 +503,10 @@ public enum BelfryServiceDefinition {
         Restart=on-failure
         RestartSec=10
         UMask=0077
+        # The unit's cgroup holds the host and every shell it serves.
+        MemoryHigh=384M
+        MemoryMax=512M
+        TasksMax=512
 
         [Install]
         WantedBy=default.target

@@ -1,7 +1,13 @@
 // TerminalStatusFile.swift
 
 import BelfryProtocol
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 
 /// The running terminals, written where only the local user can read them, so tools on this Mac
@@ -75,7 +81,7 @@ public struct TerminalStatusFile: Sendable {
         var failure: WriteError?
         if fchmod(fd, 0o600) != 0 { failure = .system("fchmod", errno) }
         if failure == nil {
-            let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            let written = data.withUnsafeBytes { SystemCall.write(fd, $0.baseAddress, $0.count) }
             if written != data.count { failure = .system("write", errno) }
         }
         close(fd)
