@@ -146,6 +146,7 @@ public struct BelfryLocalServer: Sendable {
             var info = configuration.info
             let features = BelfryServer.features(of: tier.provider)
             if !features.isEmpty { info.capabilities = features + (info.capabilities ?? []) }
+            if info.instanceID != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID] }
             return info
         }()
         let status = configuration.status
@@ -286,6 +287,21 @@ public struct BelfryLocalServer: Sendable {
                 try await Self.respond {
                     try await tier.forget(try Self.id(context), by: try Self.client(request))
                     return HTTPResponse(status: .noContent)
+                }
+            }
+            GET("\(BelfryPaths.terminals)/:id") { _, context in
+                try await Self.respond {
+                    let id = try Self.id(context)
+                    let answers = await TerminalStatusLookup.statuses([id], in: provider) { _ in true }
+                    return try BelfryServer.json(answers.first ?? .unknown(id))
+                }
+            }
+            POST(BelfryPaths.terminalStatus) { request, _ in
+                try await Self.respond {
+                    let query: TerminalStatusRequest = try await Self.body(request)
+                    if let problem = TerminalStatusLookup.problem(with: query) { throw PTYProviderError.invalidRequest(problem) }
+                    return try BelfryServer.json(TerminalStatusResponse(
+                        terminals: await TerminalStatusLookup.statuses(query.ids, in: provider) { _ in true }))
                 }
             }
             GET("\(BelfryPaths.terminals)/:id/output") { request, context in

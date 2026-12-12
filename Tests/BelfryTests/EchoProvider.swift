@@ -24,6 +24,14 @@ actor EchoProvider: LocalPTYProvider {
     private(set) var signals: [(id: String, signal: Int32)] = []
     private var metadata: [String: String] = [:]
     private let scrollbackLimit: Int
+    /// Records only the provider has (lost or evicted terminals), for status tests.
+    private var records: [String: TerminalRecord] = [:]
+
+    func setRecord(_ record: TerminalRecord) { records[record.id] = record }
+
+    func terminalRecords(_ ids: [String]) async -> [String: TerminalRecord] {
+        records.filter { ids.contains($0.key) }
+    }
 
     init(scrollbackLimit: Int = .max) {
         self.scrollbackLimit = scrollbackLimit

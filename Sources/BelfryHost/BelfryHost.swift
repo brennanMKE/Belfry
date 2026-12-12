@@ -62,10 +62,22 @@ public struct HostConfiguration: Sendable {
     /// What a hand-off execs when it names no binary: the path this process was started from,
     /// which after an update holds the new build. Nil reads it from the process.
     public var executablePath: String?
+    /// `ServerInfo.instanceID`: new for each start, the previous image's after a hand-off
+    /// (`BelfryHost.handedOffInstanceID`).
+    public var instanceID: String
+    /// How long ended terminals' records are kept, and what time it is (tests).
+    public var recordsKeepEnded: TimeInterval
+    public var recordsClock: @Sendable () -> Date
 
     public init(variant: BelfryVariant, serverName: String, data: URL, socketPath: String? = nil, webPort: UInt16,
                 tailnetPort: UInt16? = nil, relyingParty: WebAuthnRelyingParty, owner: String?, api: API?,
-                limits: TerminalLimits = TerminalLimits(), shell: ShellProvider.Configuration = .currentUser()) {
+                limits: TerminalLimits = TerminalLimits(), shell: ShellProvider.Configuration = .currentUser(),
+                instanceID: String = ServerInfo.makeInstanceID(),
+                recordsKeepEnded: TimeInterval = TerminalRecordStore.defaultKeepEnded,
+                recordsClock: @escaping @Sendable () -> Date = { Date() }) {
+        self.instanceID = instanceID
+        self.recordsKeepEnded = recordsKeepEnded
+        self.recordsClock = recordsClock
         self.tailnetPort = tailnetPort
         self.variant = variant
         self.serverName = serverName
@@ -114,6 +126,7 @@ public final class BelfryHost: Sendable {
     public let keyProtection: DeviceKeyProtection?
     public let devices: (any PairedDeviceStore)?
     public let statusFile: TerminalStatusFile
+    public let records: TerminalRecordStore
     public let startedAt = Date()
     /// What a hand-off execs when the request names no binary.
     public let executablePath: String
@@ -216,6 +229,9 @@ public final class BelfryHost: Sendable {
             }
         }
         shell.environment[BelfryEnvironment.socket] = configuration.socketPath
+        let records = try Self.loadRecords(configuration, logger: logger)
+        self.records = records
+        shell.records = records
         provider = ShellProvider(configuration: shell)
         shell.onChange?([])
 
@@ -235,7 +251,7 @@ public final class BelfryHost: Sendable {
                 AccountBinding(configuration: $0, store: try FileAccountStore(url: data.appendingPathComponent("account.json")))
             }
             let info = ServerInfo(name: configuration.serverName, serverVersion: "belfry-host", keyHash: identity.pin.hex,
-                                  platform: platform, capabilities: [])
+                                  platform: platform, capabilities: [], instanceID: configuration.instanceID)
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
                                              limits: options.pairingLimits)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
@@ -260,7 +276,8 @@ public final class BelfryHost: Sendable {
         local = BelfryLocalServer(
             configuration: .init(socketPath: configuration.socketPath,
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
-                                                  keyHash: identity?.pin.hex ?? "", platform: platform, capabilities: []),
+                                                  keyHash: identity?.pin.hex ?? "", platform: platform, capabilities: [],
+                                                  instanceID: configuration.instanceID),
                                  limits: configuration.limits, status: { await report.report() },
                                  handoff: { try await relay.request($0) },
                                  webSetupCode: { renew in
@@ -269,6 +286,33 @@ public final class BelfryHost: Sendable {
             provider: provider, limiter: limiter, api: api)
         executablePath = configuration.executablePath ?? Self.ownExecutablePath()
         relay.host.withLock { $0.host = self }
+    }
+
+    /// The terminal records in the data folder (issue 0097). A file that can't be read or decoded
+    /// is moved aside (`terminal-records.unreadable-<time>.json`) and logged, and the host starts
+    /// with no records: terminals from before then read as `unknown`, not `lost`, but none of
+    /// them are lost and the old file is kept. When it can't even be moved aside, the host
+    /// refuses to start rather than overwrite it.
+    static func loadRecords(_ configuration: HostConfiguration, logger: Logger) throws -> TerminalRecordStore {
+        let url = configuration.data.appendingPathComponent(TerminalRecordStore.fileName)
+        func load() throws(TerminalRecordStore.Error) -> TerminalRecordStore {
+            try TerminalRecordStore(url: url, keepEnded: configuration.recordsKeepEnded, now: configuration.recordsClock)
+        }
+        do {
+            return try load()
+        } catch .unreadable(let why) {
+            let name = try TerminalRecordStore.setAside(url)
+            logger.error("terminal records unreadable (\(why, privacy: .private)); moved aside to \(name, privacy: .private), starting with none")
+            return try load()
+        }
+    }
+
+    /// The `instanceID` of the image that handed off to this one, when its state reads.
+    public static func handedOffInstanceID(_ result: Handoff.ReadResult?) -> String? {
+        guard case .state(let payload, _) = result,
+              let state = try? PropertyListDecoder().decode(HostHandoffState.self, from: payload),
+              state.hostPID == getpid() else { return nil }
+        return state.instanceID
     }
 
     // MARK: - Hand-off
@@ -324,7 +368,7 @@ public final class BelfryHost: Sendable {
         let sessions = await authenticator.exportSessions()
         let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
                                      handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions,
-                                     webSetupCode: await authenticator.exportSetupCode())
+                                     webSetupCode: await authenticator.exportSetupCode(), instanceID: configuration.instanceID)
         handoff.withLock { phase in
             if case .accepted(let executable, _) = phase { phase = .accepted(executable: executable, state: state) }
         }
@@ -409,6 +453,9 @@ public final class BelfryHost: Sendable {
     /// removes `status.json`. `onEvent` gets `.ready` once all are listening.
     public func run(onEvent: @escaping @Sendable (Event) -> Void = { _ in },
                     until shutdown: @escaping @Sendable () async -> Void) async throws {
+        // After any hand-off was adopted (and again after a failed exec, harmlessly): records of
+        // terminals that were running but aren't now are lost.
+        await provider.reconcileRecords(at: startedAt)
         let stop = StopSignal()
         let watcher = Task {
             await shutdown()
@@ -559,7 +606,7 @@ final class StatusReporter: Sendable {
                           createsPerMinute: limits.createRate.perMinute, serverCreatesPerMinute: limits.serverCreateRate.perMinute,
                           observersPerTerminal: limits.maxObservers),
             devices: devices, pairing: pairing, account: account, handoffs: handoffs.count.withLock { $0 },
-            origin: configuration.relyingParty.origin, platform: platform)
+            origin: configuration.relyingParty.origin, platform: platform, instanceID: configuration.instanceID)
     }
 }
 
@@ -636,6 +683,8 @@ struct HostHandoffState: Codable, Sendable {
     var webSessions: [String: Double]
     /// The web UI's setup code (issue 0035), so a hand-off keeps it; nil from images before 0035.
     var webSetupCode: WebAuthenticator.SetupCodeHandoff?
+    /// `ServerInfo.instanceID`, kept by the next image (issue 0097); nil from images before it.
+    var instanceID: String?
 }
 
 enum HostHandoffError: Error, CustomStringConvertible {

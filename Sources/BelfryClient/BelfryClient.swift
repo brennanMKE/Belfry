@@ -85,6 +85,22 @@ public final class BelfryClient: Sendable {
         return try await send(URLRequest(url: components.url!), need: .signedIn)
     }
 
+    /// One terminal's status by id (issue 0097; `ServerCapability.terminalStatus`): `running`,
+    /// `exited`, `lost` or `unknown`. One this device may not see is `unknown`.
+    public func terminalStatus(_ id: String) async throws -> TerminalRecordStatus {
+        try await get(BelfryPaths.terminal(id))
+    }
+
+    /// Up to `TerminalStatusRequest.maxIDs` terminals' statuses at once, in the order asked.
+    public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] {
+        var urlRequest = URLRequest(url: url(BelfryPaths.terminalStatus))
+        urlRequest.httpMethod = "POST"
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.httpBody = try BelfryJSON.encoder().encode(TerminalStatusRequest(ids: ids))
+        let response: TerminalStatusResponse = try await send(urlRequest, need: .signedIn)
+        return response.terminals
+    }
+
     /// This device as the server knows it, with the permissions the server's user gave it.
     public func device() async throws -> DeviceInfo {
         try await get(BelfryPaths.device)

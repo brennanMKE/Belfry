@@ -196,11 +196,11 @@ public final class FilePairedDeviceStore: PairedDeviceStore, @unchecked Sendable
 }
 
 /// Files only the user can read: 0600 in a 0700 folder, replaced atomically.
-enum PrivateFile {
+package enum PrivateFile {
     /// The file's bytes, or nil only when there is no file (ENOENT). Any other failure (no
     /// permission, a folder in its place) throws, so an existing file is never taken for a
     /// missing one.
-    static func read(_ url: URL) throws -> Data? {
+    package static func read(_ url: URL) throws -> Data? {
         let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
         if descriptor < 0 {
             let code = errno
@@ -211,7 +211,7 @@ enum PrivateFile {
         return try handle.readToEnd() ?? Data()
     }
 
-    static func write(_ data: Data, to url: URL) throws {
+    package static func write(_ data: Data, to url: URL) throws {
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])

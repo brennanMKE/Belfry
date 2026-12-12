@@ -255,8 +255,10 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
 | `GET /v1/terminals/{id}/output[?lines=N\|bytes=N][&format=text\|raw]` | recent output without attaching (see "Output reads"); gated like an observer attach (`404` when hidden) |
+| `GET /v1/terminals/{id}` | `200 TerminalRecordStatus`, always: `running`, `exited`, `lost` or `unknown` (hidden reads as `unknown`); see "Terminal status and records" |
+| `POST /v1/terminals/status` with `{"ids": [...]}` | `200 {"terminals": [TerminalRecordStatus]}`, one per id in order; `400` past 256 ids |
 
-An exited terminal stays listed (state `exited(code)`) until it is forgotten or evicted: providers keep a bounded number of ended records and evict the oldest (see "Limits"). Records live in the serving process: a restart of the server (belfry-host, BattyHost) loses them, so a client that finds an id gone (`404`, including on `forget`) should treat it as forgotten.
+An exited terminal stays listed (state `exited(code)`) until it is forgotten or evicted: providers keep a bounded number of ended records and evict the oldest (see "Limits"). The list lives in the serving process: a restart of the server loses it, so a client that finds an id gone from the list (`404`, including on `forget`) should treat it as forgotten. A server with `ServerCapability.terminalRecords` (belfry-host since issue 0097) also keeps a record of each terminal on disk, which `GET /v1/terminals/{id}` reads after a restart: see "Terminal status and records".
 
 Errors: JSON `ErrorBody { error }` with `400` (invalid body, labels or filter;
 `PTYProviderError.invalidRequest`), `404` (no such terminal, or one this device may not see),
@@ -301,6 +303,68 @@ unchanged. To recognise its own control, a device compares the key hash with its
 `DeviceInfo.keyHash` from `GET /v1/device` (`info.isControlled(byDevice: keyHash)`); a local
 client compares its client name (`info.isControlled(byLocalClient: "batty")`). Server side,
 `ClientIdentity.isController(of:)` applies the same rule as `isCreator(of:)`.
+
+## Terminal status and records (issue 0097)
+
+A client that remembers terminal ids (Batty's panes) asks the server about them by id instead of
+listing everything, and learns what happened to one that is gone.
+
+```http
+GET /v1/terminals/9f2c1a7b3e10
+POST /v1/terminals/status   {"ids": ["9f2c1a7b3e10", "0c4d2e9a11f7"]}
+```
+
+```json
+{"id": "9f2c1a7b3e10", "state": "exited",
+ "record": {"id": "9f2c1a7b3e10", "title": "zsh", "labels": {"batty.pane": "p1"},
+            "creator": {"type": "device", "deviceName": "book", "keyHash": "<hex pin>"},
+            "kind": "terminal", "purpose": "interactive", "createdAt": "2026-12-11T09:00:00Z",
+            "state": "exited", "endedAt": "2026-12-11T09:40:12Z", "exitCode": 137, "signal": 9,
+            "outputOffset": 48213},
+ "terminal": { "...": "TerminalInfo, while the server still lists it" }}
+{"id": "0c4d2e9a11f7", "state": "unknown"}
+```
+
+The batch answers `{"terminals": [...]}`, one entry per requested id in the same order (repeats
+included); at most `TerminalStatusRequest.maxIDs` (256) ids, else `400`. Both routes are on the
+TLS API and the local tier (where every terminal is visible).
+
+- `state` (`TerminalLifecycle`): `running`; `exited` (the record has `exitCode`, `signal` when a
+  signal ended it (the code is then 128 + N, as shells report it), and `endedAt`); `lost` (it was
+  running when the server stopped without a hand-off; `endedAt` is the next start); `unknown` (the
+  server never had the id, its record expired or was forgotten, or this device may not see it). A
+  value a client doesn't know decodes as `unknown`.
+- **Gating:** the same as `GET /v1/terminals` (`Caller.canSee`, by the record's creator). A hidden
+  terminal is `unknown`, byte for byte the same as one that never existed, and both answer `200`,
+  so neither route leaks existence.
+- `record` (`TerminalRecord`): id, title, labels, creator, kind, purpose, `createdAt`, state,
+  `endedAt`, `exitCode`, `signal`, `outputOffset` (bytes of output so far, issue 0086: live for a
+  running terminal, as of its exit otherwise). Omitted for `unknown`. `terminal` is the full
+  `TerminalInfo` while the server still lists it.
+- **Records:** belfry-host keeps them in its data folder in `terminal-records.json`
+  (`{"version": 1, "records": [TerminalRecord...]}`, 0600 in a 0700 folder, replaced atomically),
+  written when a terminal starts, its labels change, it exits or is forgotten, and at a hand-off.
+  They hold no output, environment or secrets. A record goes 7 days after its terminal ended, or
+  at `forget`; eviction from the list (see "Limits") keeps it. On startup, records of terminals
+  that were running and weren't adopted from a hand-off become `lost`. **Unreadable file:** the
+  store never treats it as empty (`TerminalRecordStore.Error.unreadable`); belfry-host moves it
+  aside to `terminal-records.unreadable-<time>.json`, logs an error and starts with no records
+  (so earlier terminals read `unknown`, never wrongly `lost`), and refuses to start only when it
+  can't even move it.
+- **Which server:** `ServerInfo.keyHash` is the server's lasting id (its pinned key; unchanged by
+  restarts and hand-offs). `ServerInfo.instanceID` is a random id made at each start and kept
+  across hand-offs: when it changes, the server restarted, and terminals that were running are now
+  `lost`. It is not `DataHello.epoch`, which also changes at a hand-off. `GET /v1/local/status`
+  carries it too.
+- **Support check:** `ServerCapability.terminalStatus` (`"terminals.status"`) for the routes,
+  `terminalRecords` (`"terminals.records"`) when records survive a restart (without it, an id from
+  before a restart is simply `unknown`), `serverInstanceID` (`"server.instanceID"`) when
+  `instanceID` is set. A server without `terminals.status` answers the GET `404`.
+- **Clients:** `BelfryClient.terminalStatus(_:)` / `terminalStatuses(_:)`;
+  `UnixSocketLocalTierClient.terminalStatus(_:)` / `terminalStatuses(_:)`.
+- **Batty flow:** on reconnect, compare `instanceID` with the one it saw; then send the pane ids in
+  one batch. `running`: reattach (with `since`, issue 0086). `exited`: show the exit status.
+  `lost`: show that the server restarted and the shell is gone. `unknown`: drop the pane's link.
 
 ## Stream
 
@@ -1098,8 +1162,9 @@ secret, not from an agent's process tree), but the CLI doesn't need a terminal f
    can't be adopted is logged and kept as an ended record (code 129). If exec fails, the host
    undoes it all and serves on.
 
-Clients reconnect and get the replay. Not carried: rate-limit buckets (a hand-off resets them), an
-open pairing window, the setup code. **Batty:** treat close reason "server restarting" as
+Clients reconnect and get the replay. Terminal records stay in the data folder, the adopted
+terminals stay `running` (never `lost`) and `ServerInfo.instanceID` is carried (issue 0097). Not
+carried: rate-limit buckets (a hand-off resets them), an open pairing window, the setup code. **Batty:** treat close reason "server restarting" as
 "reconnect", like a dropped connection; ids, secrets and labels are unchanged.
 
 ## Builds
@@ -1434,6 +1499,22 @@ revision of https://github.com/brennanMKE/Belfry.
   **Batty changes (#0935):** when `info.offers(ServerCapability.processesWorkingDirectory)`, show
   the folder for a followed server process. A client comparing `ServerInfo.capabilities` as a
   whole list sees the extra entry.
+
+- 2026-12-11 (#0097): terminal status by id and kept terminal records, see "Terminal status and
+  records". BelfryProtocol: `TerminalLifecycle`, `TerminalRecord`, `TerminalRecordStatus`,
+  `TerminalStatusRequest` (max 256 ids), `TerminalStatusResponse`, `BelfryPaths.terminalStatus`,
+  `ServerInfo.instanceID` (optional) and `makeInstanceID()`, `BelfryStatusReport.instanceID`
+  (optional), `ServerCapability.terminalStatus` (`"terminals.status"`), `terminalRecords`
+  (`"terminals.records"`) and `serverInstanceID` (`"server.instanceID"`); `ServerInfo.keyHash` is
+  documented as the lasting server id. BelfryServer: `GET /v1/terminals/{id}` and
+  `POST /v1/terminals/status` on the TLS API and the local tier, `TerminalStatusLookup`,
+  `TerminalRecordStore`, `Caller.canSee(creator:)`, `PTYProvider.terminalRecords(_:)` and
+  `keepsTerminalRecords` (defaults: none, false). BelfryShell: `ShellProvider.Configuration.records`,
+  `reconcileRecords(at:)`; hand-off state carries `endedAt` and `signal`. BelfryClient /
+  BelfryCLIKit: `terminalStatus(_:)`, `terminalStatuses(_:)`. Wire: two new routes and optional
+  fields; nothing removed. `ServerInfo.capabilities` gains `terminals.status` (every server),
+  `terminals.records` (belfry-host) and `server.instanceID` (belfry-host), so a client comparing the
+  list as a whole sees the extra entries.
 
 ## Later: multiplexed connection
 

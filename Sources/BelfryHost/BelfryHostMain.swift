@@ -205,7 +205,8 @@ public enum BelfryHostMain {
             advertise: options.advertise, opensPairingAtStart: options.pair)
         let configuration = HostConfiguration(variant: variant, serverName: serverName, data: options.data,
                                               socketPath: options.socketPath, webPort: options.port,
-                                              tailnetPort: options.localOnly ? nil : options.tailnetPort, relyingParty: relyingParty, owner: owner, api: api, shell: shell)
+                                              tailnetPort: options.localOnly ? nil : options.tailnetPort, relyingParty: relyingParty, owner: owner, api: api, shell: shell,
+                                              instanceID: BelfryHost.handedOffInstanceID(handedOff) ?? ServerInfo.makeInstanceID())
         let host: BelfryHost
         do {
             host = try BelfryHost(configuration: configuration)

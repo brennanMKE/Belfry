@@ -21,7 +21,7 @@ struct PTYProcessTests {
         for await event in process.events {
             switch event {
             case .output(let data): output.append(data)
-            case .exited(let exit): code = exit; exits += 1
+            case .exited(let exit, _): code = exit; exits += 1
             case .paused: break
             }
         }

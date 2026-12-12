@@ -35,6 +35,10 @@ public enum BelfryPaths {
     /// GET: the calling device as the server sees it, with its permissions (`DeviceInfo`).
     public static let device = "/v1/device"
 
+    /// POST `TerminalStatusRequest`, answered with `TerminalStatusResponse` (issue 0097).
+    public static let terminalStatus = "/v1/terminals/status"
+
+    /// GET answers `TerminalRecordStatus` (issue 0097); DELETE ends the terminal.
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
     /// POST: drop an exited terminal's record once the client has shown it.
     public static func forget(_ id: String) -> String { "\(terminals)/\(id)/forget" }
@@ -68,6 +72,15 @@ public enum ServerCapability {
     /// (`ProcessesService.Group.workingDirectory`). Listed only alongside a `processes/1` entry
     /// whose reader fills the group.
     public static let processesWorkingDirectory = "processes.workingDirectory"
+    /// `GET /v1/terminals/{id}` and `POST /v1/terminals/status` answer `TerminalRecordStatus`
+    /// (issue 0097). A server without it answers the GET 404 (no such route).
+    public static let terminalStatus = "terminals.status"
+    /// The server keeps terminal records in its data folder across restarts (7 days after they
+    /// end, or until forgotten), so a terminal from before a restart reads as `lost` or `exited`,
+    /// not `unknown`. Listed only alongside `terminalStatus`.
+    public static let terminalRecords = "terminals.records"
+    /// `ServerInfo.instanceID` is set.
+    public static let serverInstanceID = "server.instanceID"
 }
 
 extension ServerInfo {
@@ -80,7 +93,9 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     public var serverVersion: String
     public var protocolMin: Int
     public var protocolMax: Int
-    /// The server's pinned public-key hash, hex. See `KeyPin`.
+    /// The server's pinned public-key hash, hex. See `KeyPin`. Also its lasting id: it stays the
+    /// same across restarts and hand-offs for as long as the server keeps its key. Empty from a
+    /// local tier whose host serves no paired-device API (it has no key).
     public var keyHash: String
     /// Set when the server is bound to an owner's account: every request but this one needs a
     /// bearer token meeting these requirements. Nil (or missing) when it isn't.
@@ -92,9 +107,16 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     /// `ServerCapability`, which have no `/`. The same for every device. Nil from older servers.
     /// Clients ignore names they don't know.
     public var capabilities: [String]?
+    /// A random id made each time the server starts, kept across exec hand-offs (issue 0025): a
+    /// client that sees it change knows the server restarted, and that terminals it had running
+    /// are now `lost`. Not `DataHello.epoch`, which changes at a hand-off too. Nil from older
+    /// servers (`ServerCapability.serverInstanceID`).
+    public var instanceID: String?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,
-                keyHash: String, account: AccountRequirements? = nil, platform: ServerPlatform? = nil, capabilities: [String]? = nil) {
+                keyHash: String, account: AccountRequirements? = nil, platform: ServerPlatform? = nil, capabilities: [String]? = nil,
+                instanceID: String? = nil) {
+        self.instanceID = instanceID
         self.name = name
         self.serverVersion = serverVersion
         self.protocolMin = protocolRange.lowerBound
@@ -106,6 +128,9 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     }
 
     public var protocolRange: ClosedRange<Int> { protocolMin...max(protocolMin, protocolMax) }
+
+    /// A new random `instanceID`.
+    public static func makeInstanceID() -> String { UUID().uuidString.lowercased() }
 }
 
 /// The calling device as the server knows it. Only the server's user changes permissions.

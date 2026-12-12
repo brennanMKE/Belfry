@@ -414,7 +414,7 @@ extension DataPipe {
         let book = try DeviceIdentity.ephemeral(name: "book")
         try await LoopbackServer.with(pairedClients: [book], dataHub: fixture.hub) { server in
             let info = try await server.client(book).info()
-            #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, "logs/1+macos", ServerCapability.logsShowUntil])
+            #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, "logs/1+macos", ServerCapability.logsShowUntil])
             #expect(info.offers(ServerCapability.logsShowUntil))
             let connection = try await server.client(book).dataConnection()
             #expect(connection.hello.capabilities == ["logs/1+macos"])

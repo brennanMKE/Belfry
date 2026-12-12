@@ -253,6 +253,9 @@ public struct BelfryServer: Sendable {
         if let account { info.account = account.configuration.requirements }
         let capabilities = Self.features(of: provider) + dataHub.capabilities
         if !capabilities.isEmpty { info.capabilities = capabilities }
+        if info.instanceID != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstanceID) {
+            info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID]
+        }
         return info
     }
 
@@ -260,7 +263,8 @@ public struct BelfryServer: Sendable {
     static func features(of provider: any PTYProvider) -> [String] {
         (provider.attachesIfUncontrolled ? [ServerCapability.streamIfUncontrolled] : [])
             + (provider.tracksOutputOffsets ? [ServerCapability.streamReplayTruncation] : [])
-            + [ServerCapability.streamGeometryFirst]
+            + [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus]
+            + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
     }
 
     func makeRouter() throws -> Router {
@@ -316,6 +320,34 @@ public struct BelfryServer: Sendable {
                         try await provider.create(request, for: identity)
                     }
                     return try Self.json(created, status: .created)
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
+            GET("\(BelfryPaths.terminals)/:id") { _, context in
+                guard let id = context.params["id"] else {
+                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                }
+                do {
+                    let caller = try caller(context)
+                    let answers = await TerminalStatusLookup.statuses([id], in: provider) { caller.canSee(creator: $0) }
+                    return try Self.json(answers.first ?? .unknown(id))
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
+            POST(BelfryPaths.terminalStatus) { request, context in
+                guard let query: TerminalStatusRequest = try await Self.decode(request) else {
+                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
+                }
+                if let problem = TerminalStatusLookup.problem(with: query) {
+                    return try Self.json(ErrorBody(error: problem), status: .badRequest)
+                }
+                do {
+                    let caller = try caller(context)
+                    return try Self.json(TerminalStatusResponse(terminals: await TerminalStatusLookup.statuses(query.ids, in: provider) {
+                        caller.canSee(creator: $0)
+                    }))
                 } catch {
                     return try Self.failure(error)
                 }

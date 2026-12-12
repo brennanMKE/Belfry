@@ -195,11 +195,14 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
     public var origin: String?
     /// What the host runs on; nil from older servers.
     public var platform: ServerPlatform?
+    /// `ServerInfo.instanceID` (issue 0097); nil from older servers.
+    public var instanceID: String?
 
     public init(version: String = BelfryVersion.string, variant: String, name: String, pid: Int32, startedAt: Date,
                 uptimeSeconds: Int, ports: Ports, key: Key?, terminals: Terminals, limits: Limits, devices: [Device]?,
                 pairing: Pairing?, account: Account, handoffs: Int? = nil, origin: String? = nil,
-                platform: ServerPlatform? = nil) {
+                platform: ServerPlatform? = nil, instanceID: String? = nil) {
+        self.instanceID = instanceID
         self.version = version
         self.variant = variant
         self.name = name

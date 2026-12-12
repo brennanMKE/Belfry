@@ -52,6 +52,17 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         _ = try await send(.post, BelfryPaths.forget(Self.escape(id)), id: id)
     }
 
+    public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] {
+        let response: TerminalStatusResponse = try Self.decode(try await send(.post, BelfryPaths.terminalStatus,
+                                                                              body: TerminalStatusRequest(ids: ids)))
+        return response.terminals
+    }
+
+    /// `GET /v1/terminals/{id}` (issue 0097).
+    public func terminalStatus(_ id: String) async throws -> TerminalRecordStatus {
+        try Self.decode(try await send(.get, BelfryPaths.terminal(Self.escape(id))))
+    }
+
     public func signal(_ id: String, _ signal: Int32, secret: String?) async throws {
         _ = try await send(.post, BelfryLocalPaths.signal(Self.escape(id)), body: LocalSignalRequest(signal: signal),
                            secret: secret, id: id)

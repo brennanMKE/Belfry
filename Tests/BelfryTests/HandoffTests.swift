@@ -520,6 +520,35 @@ struct HostHandoffTests {
         #expect(host.process.isRunning && host.pid == pid)
     }
 
+    /// Issue 0097: records and the instance id survive a hand-off; adopted terminals stay running.
+    @Test func aHandOffKeepsTerminalRecordsRunningAndTheInstanceID() async throws {
+        let host = try HostUnderTest()
+        defer { host.stop() }
+        try await host.ready(1)
+        let client = host.client()
+        let cat = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"], labels: ["role": "cat"]))
+        let ended = try await client.create(LocalCreateRequest(arguments: ["/bin/sh", "-c", "read x; exit 3"]))
+        let endedStream = try await client.attach(ended.terminal.id, role: .controller, secret: nil)
+        try await endedStream.send(.input(Data("\n".utf8)))
+        _ = try await collect(endedStream) { frame, _ in isExit(frame) }
+        await endedStream.close()
+        let ids = [cat.terminal.id, ended.terminal.id, "nope"]
+        let before = try await client.terminalStatuses(ids)
+        #expect(before.map(\.state) == [.running, .exited, .unknown])
+        let instance = try #require(try await client.serverStatus().instanceID)
+
+        let handoff = try await host.cli(["handoff"])
+        #expect(handoff.exitCode == .ok, "\(handoff.stderr)")
+        try await host.ready(2)
+        #expect(try await client.serverStatus().handoffs == 1)
+        #expect(try await client.serverStatus().instanceID == instance)
+        let after = try await client.terminalStatuses(ids)
+        #expect(after.map(\.state) == [.running, .exited, .unknown])
+        #expect(after[0].record?.labels == ["role": "cat"] && after[1].exitCode == 3 && after[1].endedAt == before[1].endedAt)
+        let records = try Data(contentsOf: host.folder.appendingPathComponent(TerminalRecordStore.fileName))
+        #expect(String(decoding: records, as: UTF8.self).contains(cat.terminal.id))
+    }
+
     @Test func aBinaryThatCantAdoptLeavesTheHostAsItWas() async throws {
         let host = try HostUnderTest()
         defer { host.stop() }

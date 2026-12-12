@@ -18,7 +18,7 @@ struct GeometryFirstTests {
     @Test func theCapabilityIsPinned() {
         #expect(ServerCapability.streamGeometryFirst == "stream.geometryFirst")
         #expect(DataCapability(ServerCapability.streamGeometryFirst) == nil)
-        #expect(BelfryServer.features(of: EchoProvider()).last == ServerCapability.streamGeometryFirst)
+        #expect(BelfryServer.features(of: EchoProvider()).contains(ServerCapability.streamGeometryFirst))
     }
 
     @Test func theGridOpensTheStream() async throws {

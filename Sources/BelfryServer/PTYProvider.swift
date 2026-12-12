@@ -138,6 +138,13 @@ public protocol PTYProvider: Sendable {
     /// (or the terminal is unknown or has ended). `processes/1` calls it every tick to follow a
     /// terminal. The default is `TerminalInfo.foregroundPid`, as last sampled.
     func foregroundPid(of id: String) async -> Int32?
+    /// The kept records (issue 0097) of those of `ids` it has, including terminals it no longer
+    /// lists (`lost`, or ended and evicted). The default has none: the server answers status from
+    /// `terminals()` alone.
+    func terminalRecords(_ ids: [String]) async -> [String: TerminalRecord]
+    /// True when records outlive the process (a restart), so the server advertises
+    /// `ServerCapability.terminalRecords`. The default is false.
+    var keepsTerminalRecords: Bool { get }
 }
 
 extension PTYProvider {
@@ -158,6 +165,52 @@ extension PTYProvider {
     public var tracksOutputOffsets: Bool { false }
 
     public func outputOffset(of id: String) async -> UInt64? { nil }
+
+    public func terminalRecords(_ ids: [String]) async -> [String: TerminalRecord] { [:] }
+
+    public var keepsTerminalRecords: Bool { false }
+}
+
+/// Answers `GET /v1/terminals/{id}` and `POST /v1/terminals/status` from a provider's list and
+/// records (issue 0097). A terminal `canSee` refuses reads as `unknown`, exactly like one the
+/// server never had, so its existence doesn't leak.
+public enum TerminalStatusLookup {
+    public static func statuses(_ ids: [String], in provider: any PTYProvider,
+                                canSee: (TerminalCreator?) -> Bool) async -> [TerminalRecordStatus] {
+        let unique = Set(ids)
+        let wanted = Array(unique)
+        // Records first: a terminal created after this read is then live in the list below, and
+        // one that ended after it is listed as exited, so the list always wins.
+        let records = await provider.terminalRecords(wanted)
+        let live = Dictionary(await provider.terminals().filter { unique.contains($0.id) }.map { ($0.id, $0) },
+                              uniquingKeysWith: { first, _ in first })
+        var answers: [String: TerminalRecordStatus] = [:]
+        for id in wanted {
+            if let info = live[id] {
+                guard canSee(info.creator) else { continue }
+                var record = records[id] ?? TerminalRecord(info)
+                record.title = info.title
+                record.labels = info.labels
+                switch info.state {
+                case .running:
+                    record.state = .running
+                    if provider.tracksOutputOffsets, let offset = await provider.outputOffset(of: id) { record.outputOffset = offset }
+                case .exited(let code):
+                    record.state = .exited
+                    if record.exitCode == nil { record.exitCode = code }
+                }
+                answers[id] = TerminalRecordStatus(id: id, state: record.state, record: record, terminal: info)
+            } else if let record = records[id], canSee(record.creator) {
+                answers[id] = TerminalRecordStatus(id: id, state: record.state, record: record)
+            }
+        }
+        return ids.map { answers[$0] ?? .unknown($0) }
+    }
+
+    /// Why a batch is refused, or nil when it may be answered.
+    public static func problem(with request: TerminalStatusRequest) -> String? {
+        request.ids.count > TerminalStatusRequest.maxIDs ? "at most \(TerminalStatusRequest.maxIDs) ids" : nil
+    }
 }
 
 /// A suffix of a terminal's replay buffer, from `PTYProvider.outputTail`.

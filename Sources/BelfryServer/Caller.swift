@@ -45,8 +45,13 @@ public struct Caller: Sendable, Hashable {
     }
 
     public func canSee(_ terminal: TerminalInfo) -> Bool {
-        if owns(terminal) { return true }
-        return permissions.contains(terminal.creator?.keyHash == nil ? .observeLocal : .observeOthers)
+        canSee(creator: terminal.creator)
+    }
+
+    /// `canSee` for a terminal created by `creator`, which may no longer be listed (a record).
+    public func canSee(creator: TerminalCreator?) -> Bool {
+        if creator?.keyHash == device.pin.hex { return true }
+        return permissions.contains(creator?.keyHash == nil ? .observeLocal : .observeOthers)
     }
 
     public func checkCreate() throws(PTYProviderError) {

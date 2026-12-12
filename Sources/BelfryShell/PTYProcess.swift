@@ -10,7 +10,8 @@ import Foundation
 final class PTYProcess: @unchecked Sendable {
     enum Event: Sendable {
         case output(Data)
-        case exited(Int32)
+        /// The exit code (128 + N for signal N, as shells report it), and the signal when one ended it.
+        case exited(Int32, signal: Int32?)
         /// After `pause()`: every event before it has been delivered and no other follows until
         /// `resume()`.
         case paused
@@ -39,6 +40,7 @@ final class PTYProcess: @unchecked Sendable {
     private var finished = false
     /// Set by `finish`; reported once the master and the exit watch are closed.
     private var exitCode: Int32?
+    private var exitSignal: Int32?
 
     enum SpawnError: Error {
         case failed(Int32)
@@ -198,7 +200,7 @@ final class PTYProcess: @unchecked Sendable {
         sources.notify(queue: queue) { [weak self, master, exitQueue, continuation] in
             close(master)
             if exitQueue >= 0 { close(exitQueue) }
-            if let code = self?.exitCode { continuation.yield(.exited(code)) }
+            if let code = self?.exitCode { continuation.yield(.exited(code, signal: self?.exitSignal)) }
             continuation.finish()
         }
         if let adoptedStatus { finish(adoptedStatus) }
@@ -292,6 +294,8 @@ final class PTYProcess: @unchecked Sendable {
         writeSource = nil
         exitSource = nil
         exitCode = Self.exitCode(status)
+        let signal = status & 0x7f
+        exitSignal = signal == 0 ? nil : signal
     }
 
     private static func exitCode(_ status: Int32) -> Int32 {

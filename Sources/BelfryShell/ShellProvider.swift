@@ -32,13 +32,17 @@ public actor ShellProvider: LocalPTYProvider {
         /// Called with every terminal when one starts, exits, is forgotten, changes its title or is annotated.
         /// Runs on the provider's actor, so calls arrive in order; keep it quick.
         public var onChange: (@Sendable ([TerminalInfo]) -> Void)?
+        /// Where terminal records are kept (issue 0097): written when a terminal starts, its labels
+        /// change, it exits or is forgotten, and at a hand-off. Nil keeps none beyond the list.
+        public var records: TerminalRecordStore?
 
         public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
                     scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
                     outputLimits: FrameOutlet.Limits = FrameOutlet.Limits(), maxTerminals: Int = 128,
                     endedRetention: EndedTerminalRetention = EndedTerminalRetention(),
                     processSampling: ProcessSampling = ProcessSampling(),
-                    onChange: (@Sendable ([TerminalInfo]) -> Void)? = nil) {
+                    onChange: (@Sendable ([TerminalInfo]) -> Void)? = nil, records: TerminalRecordStore? = nil) {
+            self.records = records
             self.shell = shell
             self.loginShell = loginShell
             self.environment = environment
@@ -92,6 +96,9 @@ public actor ShellProvider: LocalPTYProvider {
         var ending: Task<Void, Never>?
         /// Order of exit, for evicting the oldest ended first.
         var endedOrder: Int?
+        /// When it exited, and the signal that ended it, for its record.
+        var endedAt: Date?
+        var exitSignal: Int32?
         /// The sampling clock's time of the latest output not yet followed by a sample.
         var outputAt: Duration?
         /// Waits for output to go quiet, then samples.
@@ -194,6 +201,7 @@ public actor ShellProvider: LocalPTYProvider {
     private func start(_ session: Session) {
         let id = session.info.id
         sessions[id] = session
+        saveRecord(id)
         changed()
         guard let process = session.process else { return }
         Task { [process] in
@@ -284,6 +292,7 @@ public actor ShellProvider: LocalPTYProvider {
         }
         send(frame, to: Array(session.attachments.keys), in: &session)
         sessions[id] = session
+        if case .labels = annotation { saveRecord(id) }
         changed()
     }
 
@@ -323,6 +332,11 @@ public actor ShellProvider: LocalPTYProvider {
         guard session.info.state != .running else { throw PTYProviderError.conflict("terminal \(id) is running") }
         sessions[id] = nil
         logger.notice("\(LogText.terminalForgotten(id, evicted: false), privacy: .public)")
+        do {
+            try configuration.records?.remove(id)
+        } catch {
+            logger.error("can't drop terminal \(id, privacy: .public)'s record")
+        }
         changed()
     }
 
@@ -337,6 +351,46 @@ public actor ShellProvider: LocalPTYProvider {
     public nonisolated var attachesIfUncontrolled: Bool { true }
 
     public nonisolated var tracksOutputOffsets: Bool { true }
+
+    public nonisolated var keepsTerminalRecords: Bool { configuration.records?.url != nil }
+
+    public func terminalRecords(_ ids: [String]) async -> [String: TerminalRecord] {
+        guard let store = configuration.records else { return [:] }
+        do {
+            try store.prune()
+        } catch {
+            logger.error("can't prune terminal records")
+        }
+        return store.records(ids)
+    }
+
+    /// At startup, once any hand-off has been adopted: the record of every terminal that was
+    /// running and isn't running here now becomes `lost`, ended at `date`. Returns their ids.
+    @discardableResult
+    public func reconcileRecords(at date: Date) -> [String] {
+        guard let store = configuration.records else { return [] }
+        let running = Set(sessions.values.filter { $0.info.state == .running }.map(\.info.id))
+        do {
+            let lost = try store.markLost(except: running, at: date)
+            if !lost.isEmpty { logger.notice("\(lost.count, privacy: .public) terminals from before this start are lost") }
+            return lost
+        } catch {
+            logger.error("can't save terminal records")
+            return []
+        }
+    }
+
+    private func saveRecord(_ id: String) {
+        guard let store = configuration.records, let session = sessions[id] else { return }
+        var record = TerminalRecord(session.info, outputOffset: session.outputOffset)
+        record.endedAt = session.endedAt
+        record.signal = session.exitSignal
+        do {
+            try store.save(record)
+        } catch {
+            logger.error("can't save terminal \(id, privacy: .public)'s record")
+        }
+    }
 
     public func outputOffset(of id: String) async -> UInt64? {
         sessions[id]?.outputOffset
@@ -392,6 +446,9 @@ public actor ShellProvider: LocalPTYProvider {
             public var endedOrder: Int?
             /// It was being ended (SIGHUP sent, SIGTERM and SIGKILL to follow).
             public var terminating: Bool
+            /// When it exited and the signal that ended it; nil from images before issue 0097.
+            public var endedAt: Date?
+            public var signal: Int32?
         }
 
         public var exits: Int
@@ -457,8 +514,11 @@ public actor ShellProvider: LocalPTYProvider {
                                          secrets: session.secrets, clientMetadata: session.clientMetadata,
                                          scrollback: session.scrollback, trimmed: session.trimmed,
                                          outputOffset: session.outputOffset, grid: session.grid,
-                                         endedOrder: session.endedOrder, terminating: running && session.ending != nil)
+                                         endedOrder: session.endedOrder, terminating: running && session.ending != nil,
+                                         endedAt: session.endedAt, signal: session.exitSignal)
         }
+        // The next image reads the same records file; bring running terminals' offsets up to date.
+        for terminal in terminals where terminal.info.state == .running { saveRecord(terminal.info.id) }
         return HandoffState(exits: exits, terminals: terminals)
     }
 
@@ -509,6 +569,8 @@ public actor ShellProvider: LocalPTYProvider {
             }
             var process: PTYProcess?
             var endedOrder = terminal.endedOrder
+            let kept = configuration.records?.record(info.id)
+            var endedAt = terminal.endedAt ?? kept?.endedAt
             if info.state == .running {
                 do {
                     guard let fd = terminal.masterFD, let pid = info.pid else { throw PTYProcess.AdoptError.badMaster }
@@ -524,6 +586,7 @@ public actor ShellProvider: LocalPTYProvider {
                     info.state = .exited(code: 129)
                     exits += 1
                     endedOrder = exits
+                    endedAt = Date()
                 }
             }
             var session = Session(info: info, process: process, secrets: terminal.secrets,
@@ -532,6 +595,8 @@ public actor ShellProvider: LocalPTYProvider {
             session.trimmed = terminal.trimmed
             session.outputOffset = terminal.outputOffset ?? UInt64(terminal.scrollback.count)
             session.endedOrder = endedOrder
+            session.endedAt = info.state == .running ? nil : (endedAt ?? Date())
+            session.exitSignal = terminal.signal ?? kept?.signal
             start(session)
             if let process {
                 if terminal.terminating { sessions[info.id]?.ending = escalate(process) }
@@ -653,7 +718,9 @@ public actor ShellProvider: LocalPTYProvider {
                 send(.metadata(TerminalMetadata(title: title)), to: Array(session.attachments.keys), in: &session)
                 notify = true
             }
-        case .exited(let code):
+        case .exited(let code, let signal):
+            session.endedAt = Date()
+            session.exitSignal = signal
             session.ending?.cancel()
             session.ending = nil
             session.stopSampling()
@@ -681,7 +748,10 @@ public actor ShellProvider: LocalPTYProvider {
             return
         }
         sessions[id] = session
-        if case .exited = event { evictEnded() }
+        if case .exited = event {
+            saveRecord(id)
+            evictEnded()
+        }
         if notify { changed() }
     }
 
