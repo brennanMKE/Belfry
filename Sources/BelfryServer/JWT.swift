@@ -1,8 +1,15 @@
 // JWT.swift
 
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+import CryptoExtras
+#endif
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 
 public enum JWTAlgorithm: String, Sendable, CaseIterable {
     case es256 = "ES256"
@@ -59,7 +66,7 @@ public struct JWT: Sendable {
         }
         func date(_ name: String) throws(AccountError) -> Date? {
             guard let value = payload[name] else { return nil }
-            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { throw .malformedToken }
+            guard let number = value as? NSNumber, !Self.isBoolean(value) else { throw .malformedToken }
             return Date(timeIntervalSince1970: number.doubleValue)
         }
         self.claims = Claims(issuer: payload["iss"] as? String, subject: payload["sub"] as? String, audience: audience,
@@ -68,6 +75,17 @@ public struct JWT: Sendable {
         self.signingInput = Data("\(parts[0]).\(parts[1])".utf8)
         self.signature = signature
     }
+
+    /// Whether a JSONSerialization value is a JSON `true` or `false`, which bridges to NSNumber.
+    private static func isBoolean(_ value: Any) -> Bool {
+        #if canImport(Darwin)
+        guard let number = value as? NSNumber else { return false }
+        return CFGetTypeID(number) == CFBooleanGetTypeID()
+        #else
+        // Untested off Apple platforms, like account binding there.
+        return type(of: value) == Bool.self || (value as? NSNumber).map { String(cString: $0.objCType) == "c" } == true
+        #endif
+    }
 }
 
 /// One public key from an issuer's JWKS: P-256 (`ES256`) or RSA of at least 2048 bits
@@ -75,7 +93,11 @@ public struct JWT: Sendable {
 public struct JWK: @unchecked Sendable {
     public enum Key {
         case p256(P256.Signing.PublicKey)
+        #if canImport(Security)
         case rsa(SecKey)
+        #else
+        case rsa(_RSA.Signing.PublicKey)
+        #endif
     }
 
     public let keyID: String?
@@ -114,7 +136,7 @@ public struct JWK: @unchecked Sendable {
             guard let modulus = (json["n"] as? String).flatMap({ Data(base64URL: $0) }),
                   let exponent = (json["e"] as? String).flatMap({ Data(base64URL: $0) }),
                   let key = Self.rsaKey(modulus: modulus, exponent: exponent),
-                  SecKeyGetBlockSize(key) * 8 >= 2048 else { return nil }
+                  Self.bits(of: key) >= 2048 else { return nil }
             self.key = .rsa(key)
         default:
             return nil
@@ -136,17 +158,32 @@ public struct JWK: @unchecked Sendable {
             guard let signature = try? P256.Signing.ECDSASignature(rawRepresentation: token.signature) else { return false }
             return key.isValidSignature(signature, for: token.signingInput)
         case .rsa(let key):
+            #if canImport(Security)
             return SecKeyVerifySignature(key, .rsaSignatureMessagePKCS1v15SHA256, token.signingInput as CFData,
                                          token.signature as CFData, nil)
+            #else
+            return key.isValidSignature(_RSA.Signing.RSASignature(rawRepresentation: token.signature),
+                                        for: token.signingInput, padding: .insecurePKCS1v1_5)
+            #endif
         }
     }
 
+    #if canImport(Security)
     /// An RSA public key from its modulus and exponent, through PKCS #1 `RSAPublicKey` DER.
     static func rsaKey(modulus: Data, exponent: Data) -> SecKey? {
         let der = DER.sequence(DER.integer(modulus) + DER.integer(exponent))
         let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic]
         return SecKeyCreateWithData(Data(der) as CFData, attributes as CFDictionary, nil)
     }
+
+    static func bits(of key: SecKey) -> Int { SecKeyGetBlockSize(key) * 8 }
+    #else
+    static func rsaKey(modulus: Data, exponent: Data) -> _RSA.Signing.PublicKey? {
+        try? _RSA.Signing.PublicKey(n: modulus, e: exponent)
+    }
+
+    static func bits(of key: _RSA.Signing.PublicKey) -> Int { key.keySizeInBits }
+    #endif
 }
 
 private enum DER {

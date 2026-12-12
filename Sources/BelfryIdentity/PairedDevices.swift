@@ -2,7 +2,9 @@
 
 import BelfryProtocol
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 public struct DevicePermissions: OptionSet, Codable, Sendable, Hashable {
     public let rawValue: Int

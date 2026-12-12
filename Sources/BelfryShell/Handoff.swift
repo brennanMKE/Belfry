@@ -3,7 +3,9 @@
 import BelfryProtocol
 import Darwin
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// The pieces of an exec hand-off (issue 0025): the running host writes its state to an unlinked
 /// file, keeps the PTY masters and that file open across `execv`, and becomes the new binary with

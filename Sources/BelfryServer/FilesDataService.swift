@@ -3,7 +3,9 @@
 import BelfryProtocol
 import BelfrySystem
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Synchronization
 
 /// `files/1` (see `FilesService`): `stat` and `list` requests on a request-only `paths`

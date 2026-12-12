@@ -29,8 +29,11 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-crypto.git", .upToNextMinor(from: "5.2.0")),
     ],
     targets: [
-        .target(name: "BelfryProtocol"),
-        .target(name: "BelfryIdentity", dependencies: ["BelfryProtocol"]),
+        // CryptoKit on Apple platforms, swift-crypto (the same API) on Linux.
+        .target(name: "BelfryProtocol",
+                dependencies: [.product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]),
+        .target(name: "BelfryIdentity",
+                dependencies: ["BelfryProtocol", .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]),
         // PIN pairing's PAKE. CryptoExtras is what builds swift-crypto's BoringSSL on Apple platforms too.
         .target(
             name: "BelfryPAKE",
@@ -47,6 +50,8 @@ let package = Package(
                 "BelfryIdentity",
                 "BelfryPAKE",
                 "BelfrySystem",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
+                .product(name: "CryptoExtras", package: "swift-crypto", condition: .when(platforms: [.linux])),
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTP1", package: "PhotonHTTP"),
                 .product(name: "HTTPServer", package: "PhotonHTTP"),
@@ -83,20 +88,20 @@ let package = Package(
             ]),
         // The executables add BelfryShell for `server start`'s launchctl.
         .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit", "BelfryShell"]),
-        // Belfry.app's logic (App/): agent registration, data migration, status, update hand-off.
+        // Belfry.app's logic (App/): agent registration, data migration, status, update hand-off. macOS only.
         .target(name: "BelfryAppKit", dependencies: ["BelfryProtocol", "BelfryIdentity", "BelfryCLIKit"]),
         // The beta build of the CLI: the same code with `.beta` compiled in.
         .executableTarget(name: "belfry-beta", dependencies: ["BelfryCLIKit", "BelfryShell"]),
         // belfry-host's startup and server assembly, by variant; the executables only pick one.
         .target(name: "BelfryHost",
-                dependencies: ["BelfryClient", "BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfrySystem", "BelfryWeb"]),
+                dependencies: ["BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfrySystem", "BelfryWeb"]),
         .executableTarget(name: "belfry-host", dependencies: ["BelfryHost"]),
         .executableTarget(name: "belfry-host-beta", dependencies: ["BelfryHost"]),
         .testTarget(
             name: "BelfryTests",
             dependencies: [
                 "BelfryProtocol", "BelfryIdentity", "BelfryPAKE", "BelfrySystem", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
-                "BelfryAppKit",
+                .target(name: "BelfryAppKit", condition: .when(platforms: [.macOS])),
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),

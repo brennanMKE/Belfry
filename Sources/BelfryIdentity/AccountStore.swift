@@ -2,7 +2,9 @@
 
 import BelfryProtocol
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// The account a server is bound to: an OpenID Connect issuer and the owner's subject there.
 public struct AccountOwner: Codable, Sendable, Hashable {

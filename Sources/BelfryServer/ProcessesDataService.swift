@@ -3,7 +3,9 @@
 import BelfryProtocol
 import BelfrySystem
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Synchronization
 
 /// `processes/1` (see `ProcessesService`), read in-process by a `ProcessReader`:

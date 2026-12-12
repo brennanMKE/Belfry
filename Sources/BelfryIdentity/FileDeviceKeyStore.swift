@@ -1,10 +1,23 @@
 // FileDeviceKeyStore.swift
 
 import BelfryProtocol
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(os)
 import os
+#endif
+#if canImport(Security)
 import Security
+#endif
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// The device key in a file only the user can read (0600 in a 0700 folder), for hosts without
 /// a keychain access group, such as a bare helper executable signed without entitlements.
@@ -14,6 +27,10 @@ import Security
 /// private key itself, protected only by file permissions. An existing file is loaded as
 /// whichever kind it holds, and never replaced: if it can't be loaded, `loadOrCreate` throws.
 /// `DeviceKey.protection` says which kind was used.
+///
+/// The format is one kind byte then the payload: `0x01` + the X9.63 private key (97 bytes) for
+/// a software key, `0x02` + CryptoKit's Secure Enclave key blob. Off Apple platforms there is no
+/// Secure Enclave: only software keys are made or loaded.
 public struct FileDeviceKeyStore: DeviceKeyStore {
     public enum Protection: Sendable {
         case secureEnclave
@@ -39,6 +56,7 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         if let data = try existingContents() {
             return try Self.key(from: data)
         }
+        #if canImport(Security)
         let wantsEnclave: Bool
         switch protection {
         case .secureEnclave:
@@ -62,10 +80,18 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
                 Self.logger.error("Secure Enclave device key unavailable, using a software key: \(String(describing: error), privacy: .public)")
             }
         }
+        #else
+        if protection == .secureEnclave { throw .secureEnclaveUnavailable }
+        let fallbackReason: String? = nil
+        #endif
         let data = Data([Kind.software.rawValue]) + P256.Signing.PrivateKey().x963Representation
         let key = try Self.key(from: data)
         try write(data)
+        #if canImport(Security)
         return DeviceKey(privateKey: key.privateKey, protection: .software, fallbackReason: fallbackReason)
+        #else
+        return DeviceKey(signer: key.signer, protection: .software, fallbackReason: fallbackReason)
+        #endif
     }
 
     public func delete() throws(DeviceIdentity.Error) {
@@ -80,6 +106,14 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
 
     private static var logger: Logger { BelfryLogging.logger("DeviceKey") }
 
+    /// The software key in a key file's bytes: what a `0x01` file holds on any platform.
+    public static func softwareSigner(from data: Data) throws(DeviceIdentity.Error) -> SoftwareDeviceSigner {
+        guard data.first == Kind.software.rawValue else { throw .file("not a software key file") }
+        do { return try SoftwareDeviceSigner(x963Representation: Data(data.dropFirst())) }
+        catch { throw .keyCreationFailed(error.reason) }
+    }
+
+    #if canImport(Security)
     private static func makeEnclaveKeyFile() throws(DeviceIdentity.Error) -> Data {
         guard SecureEnclave.isAvailable else { throw .secureEnclaveUnavailable }
         do {
@@ -88,6 +122,7 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
             throw .keyCreationFailed("\(error)")
         }
     }
+    #endif
 
     /// The file's bytes, or nil only when there is no file. Any other failure (no permission, a
     /// folder in its place) throws, so an existing key is never mistaken for a missing one.
@@ -129,6 +164,7 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         }
     }
 
+    #if canImport(Security)
     static func key(from data: Data) throws(DeviceIdentity.Error) -> DeviceKey {
         guard let first = data.first, let kind = Kind(rawValue: first) else { throw .file("unknown key file format") }
         let payload = Data(data.dropFirst())
@@ -155,4 +191,15 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
         }
         return DeviceKey(privateKey: key, protection: kind == .secureEnclave ? .secureEnclave : .software)
     }
+    #else
+    static func key(from data: Data) throws(DeviceIdentity.Error) -> DeviceKey {
+        guard let first = data.first, let kind = Kind(rawValue: first) else { throw .file("unknown key file format") }
+        switch kind {
+        case .software:
+            return DeviceKey(signer: try softwareSigner(from: data), protection: .software)
+        case .secureEnclave:
+            throw .file("the key file holds a Secure Enclave key, usable only on the Mac that made it")
+        }
+    }
+    #endif
 }
