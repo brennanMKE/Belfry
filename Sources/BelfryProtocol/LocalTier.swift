@@ -92,7 +92,7 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
 }
 
 public struct LocalSignalRequest: Codable, Sendable, Equatable {
-    /// The macOS signal number.
+    /// The signal number on the server's platform (the local tier is always the same machine).
     public var signal: Int32
 
     public init(signal: Int32) {

@@ -4,6 +4,9 @@ import BelfryCLIKit
 import BelfryProtocol
 @testable import BelfryServer
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 import Synchronization
 import Testing
 
@@ -405,8 +408,9 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["signal", created.id, "USR1"], env: ["BELFRY_CLIENT": "kolo"]).exitCode == .failed)
         let env = ["BELFRY_CLIENT": "kolo", "BELFRY_CONTROL_SECRET": created.secrets.control.value]
         #expect(await fixture.run(["signal", created.id, "SIGUSR1", "--json"], env: env).stdout
-            == #"{"id":"\#(created.id)","signal":30}"# + "\n")
-        #expect(await fixture.provider.signals.map(\.signal) == [30])
+            == #"{"id":"\#(created.id)","signal":\#(SIGUSR1)}"# + "\n")
+        // This platform's number: 30 on macOS, 10 on Linux.
+        #expect(await fixture.provider.signals.map(\.signal) == [SIGUSR1])
 
         let forgetRunning = await fixture.run(["forget", created.id])
         #expect(forgetRunning.exitCode == .failed)

@@ -2,6 +2,13 @@
 
 import BelfryProtocol
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// One run of a server verb.
 struct Command {
@@ -618,9 +625,10 @@ struct WaitResult: Encodable {
 }
 
 enum Signals {
+    /// The local tier signals a process on this machine, so the numbers are this platform's.
     static let names: [String: Int32] = [
-        "HUP": 1, "INT": 2, "QUIT": 3, "KILL": 9, "USR1": 30, "USR2": 31, "TERM": 15,
-        "STOP": 17, "TSTP": 18, "CONT": 19, "WINCH": 28,
+        "HUP": SIGHUP, "INT": SIGINT, "QUIT": SIGQUIT, "KILL": SIGKILL, "USR1": SIGUSR1, "USR2": SIGUSR2,
+        "TERM": SIGTERM, "STOP": SIGSTOP, "TSTP": SIGTSTP, "CONT": SIGCONT, "WINCH": SIGWINCH,
     ]
 
     static func number(_ text: String) -> Int32? {
