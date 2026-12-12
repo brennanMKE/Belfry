@@ -670,7 +670,8 @@ final class StatusReporter: Sendable {
         return BelfryStatusReport(
             variant: configuration.variantLabel.rawValue, name: configuration.serverName, pid: getpid(), startedAt: startedAt,
             uptimeSeconds: max(0, Int(Date().timeIntervalSince(startedAt))),
-            ports: .init(web: webPort ?? configuration.webPort, tailnet: configuration.tailnetPort,
+            ports: .init(web: configuration.servesWeb ? (webPort ?? configuration.webPort) : nil,
+                         tailnet: configuration.servesWeb ? configuration.tailnetPort : nil,
                          api: api == nil ? nil : (ready?.apiPort ?? configuration.api?.port), socket: configuration.socketPath),
             key: identity.map { .init(pinPrefix: String($0.pin.hex.prefix(prefix)), protection: (keyProtection ?? .software).rawValue,
                                        keyHash: $0.pin.hex) },

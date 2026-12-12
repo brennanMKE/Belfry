@@ -92,8 +92,11 @@ import Testing
         #expect((running.ready.apiPort ?? 0) > 0)
         let report = await running.host.statusReport()
         #expect(report.ports.api == running.ready.apiPort)
+        #expect(report.ports.web == nil)
+        #expect(report.ports.tailnet == nil)
         let status = await AdminCLI(socket: running.ready.socketPath).run(["status"])
         #expect(status.exitCode == .ok)
+        #expect(status.stdout.contains("web        off"))
         try await running.shutdown()
     }
 
