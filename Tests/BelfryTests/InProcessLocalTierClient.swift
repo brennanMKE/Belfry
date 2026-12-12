@@ -49,6 +49,10 @@ struct InProcessLocalTierClient: LocalTierClient {
         try await Self.map { try await tier.updateTags(id, request, by: identity, secret: secret) }
     }
 
+    func updateDescription(_ id: String, to description: String?, secret: String?) async throws -> String? {
+        try await Self.map { try await tier.updateDescription(id, to: description, by: identity, secret: secret) }
+    }
+
     func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal {
         try await Self.map { try await tier.create(request, for: identity) }
     }

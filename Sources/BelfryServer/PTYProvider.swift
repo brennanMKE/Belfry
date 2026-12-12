@@ -85,7 +85,8 @@ public enum PTYProviderError: Error, Sendable, Equatable {
 /// A change to a terminal's annotations, already validated and authorized by the server
 /// (`ProcessAccess`). The provider stores it and tells attached clients: `.labels` in a
 /// `metadata` frame, `.attention` and `.status` in a `status` frame, `.tags` in a `metadata` frame
-/// (`TerminalMetadata.tags`).
+/// (`TerminalMetadata.tags`), `.description` in a `metadata` frame
+/// (`TerminalMetadata.descriptionChanged(to:)`).
 public enum TerminalAnnotation: Sendable, Equatable {
     /// The complete new label set.
     case labels([String: String])
@@ -94,6 +95,8 @@ public enum TerminalAnnotation: Sendable, Equatable {
     case status(TerminalStatus?)
     /// The complete new tag set, unique and sorted (issue 0109).
     case tags([String])
+    /// The new description, already valid (`TerminalDescription`); nil clears it (issue 0110).
+    case description(String?)
 }
 
 /// The seam between Belfry and whatever owns the PTYs: Batty's BattyHost through a gateway, a
@@ -101,7 +104,7 @@ public enum TerminalAnnotation: Sendable, Equatable {
 public protocol PTYProvider: Sendable {
     func terminals() async -> [TerminalInfo]
     /// Records `client.creator`, `client.appName(declared: request.client)` as `TerminalInfo.client`,
-    /// the request's labels, tags (`TerminalTags.normalized`), kind and controller policy. Generates the
+    /// the request's labels, tags (`TerminalTags.normalized`), description, kind and controller policy. Generates the
     /// process's secrets (`ProcessSecrets.generate()`), puts the ones in `exportSecrets` and
     /// `BELFRY_TERMINAL_ID` in its environment, keeps them for `secrets(for:)`, and returns them
     /// only here. Throws `conflict` for a kind it can't host. Never logs secrets.
@@ -203,6 +206,7 @@ public enum TerminalStatusLookup {
                 record.labels = info.labels
                 record.client = info.client
                 record.tags = info.tags
+                record.description = info.description
                 switch info.state {
                 case .running:
                     record.state = .running

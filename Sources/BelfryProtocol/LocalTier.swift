@@ -28,6 +28,9 @@ public enum BelfryLocalPaths {
     /// client may tag; a `creatorOnly` process needs its creator with the control secret, as for
     /// signals.
     public static func tags(_ id: String) -> String { "\(terminal(id))/tags" }
+    /// PATCH `TerminalDescriptionRequest`, answered with `TerminalDescriptionResponse` (issue
+    /// 0110). The same rules as tags; running processes only.
+    public static func description(_ id: String) -> String { "\(terminal(id))/description" }
     /// PUT `LocalMetadataRequest`: the creator's opaque blob (at most
     /// `LocalMetadataRequest.maxBytes`); GET answers with the same body. Creator only.
     public static func metadata(_ id: String) -> String { "\(terminal(id))/metadata" }
@@ -61,13 +64,18 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
     /// See `TerminalTags`; missing from older clients. The terminal's `client` is the caller's
     /// `Belfry-Client` name.
     public var tags: [String]
+    /// `description` on the wire (`TerminalDescription`; issue 0110): this type's own
+    /// `description` is its redacted log text.
+    public var terminalDescription: String?
 
     public init(arguments: [String], environment: [String: String] = [:], workingDirectory: String? = nil,
                 displayName: String? = nil, id: String? = nil, clientMetadata: String? = nil, columns: Int = 80,
                 rows: Int = 24, pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:],
                 kind: TerminalKind = .terminal, controllerPolicy: ControllerPolicy = .any,
-                exportSecrets: [SecretScope] = [.status], purpose: TerminalPurpose? = nil, tags: [String] = []) {
+                exportSecrets: [SecretScope] = [.status], purpose: TerminalPurpose? = nil, tags: [String] = [],
+                terminalDescription: String? = nil) {
         self.tags = tags
+        self.terminalDescription = terminalDescription
         self.arguments = arguments
         self.environment = environment
         self.workingDirectory = workingDirectory
@@ -90,11 +98,13 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
         if arguments.isEmpty || arguments[0].isEmpty { return "arguments must name a program" }
         if columns < 1 || rows < 1 || columns > 4096 || rows > 4096 { return "grid out of range" }
         return TerminalLabels.problem(with: labels) ?? TerminalTags.problem(with: tags)
+            ?? terminalDescription.flatMap(TerminalDescription.problem(with:))
     }
 
     private enum CodingKeys: String, CodingKey {
         case arguments, environment, workingDirectory, displayName, id, clientMetadata, columns, rows, pixelWidth, pixelHeight
         case labels, kind, controllerPolicy, exportSecrets, purpose, tags
+        case terminalDescription = "description"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -112,7 +122,8 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
                   controllerPolicy: try c.decode(ControllerPolicy.self, forKey: .controllerPolicy),
                   exportSecrets: try c.decode([SecretScope].self, forKey: .exportSecrets),
                   purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
-                  tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
+                  tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
+                  terminalDescription: try c.decodeIfPresent(String.self, forKey: .terminalDescription))
     }
 
     public var description: String {

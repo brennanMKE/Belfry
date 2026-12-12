@@ -107,6 +107,12 @@ public struct LocalTier: Sendable {
         try await access.updateTags(id, add: request.add, remove: request.remove, by: client, secret: secret)
     }
 
+    /// The same rules as tags; running processes only. Nil clears it (issue 0110).
+    public func updateDescription(_ id: String, to description: String?, by client: ClientIdentity, secret: String?)
+        async throws -> String? {
+        try await access.updateDescription(id, to: description, by: client, secret: secret)
+    }
+
     /// The creator's metadata blob; only the creator (by local client name) may read or set it.
     public func metadata(_ id: String, by client: ClientIdentity) async throws -> String? {
         try await checkCreator(id, client)

@@ -328,6 +328,7 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `GET /v1/device` | `DeviceInfo`: the calling device's name, key hash, permission names and `usage` (see "Limits") |
 | `GET /v1/terminals[?label=k=v...][&tag=name...][&client=name]` | `[TerminalInfo]` the calling device may see; repeated `label` and `tag` filters and one `client` AND together (`400` if a label isn't `key=value` with a valid key, a tag isn't valid, or `client` repeats); see "Clients and tags" |
 | `PATCH /v1/terminals/{id}/tags` with `{"add": [...], "remove": [...]}` | `200 {"tags": [...]}`, the full new set; own terminals with `controlOwn` (`409` otherwise, `404` when hidden); `400` for an invalid tag or more than 32; see "Clients and tags" |
+| `PATCH /v1/terminals/{id}/description` with `{"description": "..." \| null}` | `200 {"description": "..." \| null}`; null clears. The same permission as the tags PATCH (`409` / `404`); `409 terminal <id> has exited` once ended; `400` for an invalid description or a body without the key; see "Descriptions" |
 | `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` and `usage`; `400 working directory not found` when `workingDirectory` isn't a directory on the server (no fallback to home; omit it for home); `429` / `503` when a limit refuses it (see "Limits") |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
@@ -348,13 +349,13 @@ client-certificate connection, Apple's URL loading reports any 403 as
 `pixelHeight`, `labels` (default empty), `kind` (`terminal` default, `pipe`), `controllerPolicy`
 (`any` default, `creatorOnly`), `exportSecrets` (`[status]` default; see "Agent processes"), `purpose`
 (`interactive` or `agent`; omitted takes the server's default, see "Limits"), `client` (the
-creating app's name) and `tags` (see "Clients and tags").
+creating app's name) and `tags` (see "Clients and tags"), and `description` (see "Descriptions").
 Every new field may be omitted. Remote clients never send argv or environment: the server builds
 the spawn environment (see "Local tier").
 
 `TerminalInfo`: `id`, `title`, `workingDirectory`, `command`, `pid`, `createdAt`, `lastOutputAt`,
 `columns`, `rows`, `pixelWidth`, `pixelHeight`, `controller` (display name, nil when none), `controlledBy`, `observerCount`, `state`
-(`running` / `exited(code)`), `creator`, `client`, `labels`, `tags`, `kind`, `controllerPolicy`, `attention`,
+(`running` / `exited(code)`), `creator`, `client`, `labels`, `tags`, `description`, `kind`, `controllerPolicy`, `attention`,
 `status`, `purpose`, `lastInputAt` (when any client, local or remote, last sent input), `lastAttentionAt`
 (when `attention` last changed), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
 missing, so older servers still decode.
@@ -415,13 +416,13 @@ TLS API and the local tier (where every terminal is visible).
 - **Gating:** the same as `GET /v1/terminals` (`Caller.canSee`, by the record's creator). A hidden
   terminal is `unknown`, byte for byte the same as one that never existed, and both answer `200`,
   so neither route leaks existence.
-- `record` (`TerminalRecord`): id, title, labels, creator, `client`, `tags`, kind, purpose, `createdAt`, state,
+- `record` (`TerminalRecord`): id, title, labels, creator, `client`, `tags`, `description`, kind, purpose, `createdAt`, state,
   `endedAt`, `exitCode`, `signal`, `outputOffset` (bytes of output so far, issue 0086: live for a
   running terminal, as of its exit otherwise). Omitted for `unknown`. `terminal` is the full
   `TerminalInfo` while the server still lists it.
 - **Records:** belfry-host keeps them in its data folder in `terminal-records.json`
   (`{"version": 1, "records": [TerminalRecord...]}`, 0600 in a 0700 folder, replaced atomically),
-  written when a terminal starts, its labels or tags change, it exits or is forgotten, and at a hand-off.
+  written when a terminal starts, its labels, tags or description change, it exits or is forgotten, and at a hand-off.
   They hold no output, environment or secrets. A record goes 7 days after its terminal ended, or
   at `forget`; eviction from the list (see "Limits") keeps it. On startup, records of terminals
   that were running and weren't adopted from a hand-off become `lost`. **Unreadable file:** the
@@ -467,7 +468,8 @@ Server to client, always in this order:
 4. `status(TerminalStatusReport)`, only when the terminal has attention or a status.
 5. Live frames: `output(Data)`, `geometry` (on every controller resize; observers render that
    exact grid), `metadata(TerminalMetadata)` (title, working directory, foreground process
-   group `foregroundPid`, the full new `labels` and/or the full new `tags` changed; JSON, nil fields unchanged), `status(TerminalStatusReport)` (attention or
+   group `foregroundPid`, the full new `labels`, the full new `tags` and/or the `description` changed; JSON, nil fields unchanged,
+   a cleared description is `"descriptionCleared": true`), `status(TerminalStatusReport)` (attention or
    status changed; JSON `{attention, status}`, the full current values), `inputAck(seq)` (to the
    sender only), `role(TerminalRole)` (this client's role changed),
    `exited(code, runtimeMilliseconds)`, `error(String)`.
@@ -742,6 +744,7 @@ interprets output, screens or the status body.
   `?label=k=v`. Keys `[a-z0-9._-]` 1 to 64 bytes, values up to 256 bytes, at most 32
   (`TerminalLabels`). Updated only on the local tier, with the control secret.
 - **Client and tags:** see "Clients and tags" below (issue 0109).
+- **Description:** see "Descriptions" below (issue 0110).
 - **`kind`:** `terminal` or `pipe`. Providers that can't host pipes refuse at create with
   `conflict` (409); `ShellProvider` does. Pipe hosting itself, and how pipe output carries its
   stdout/stderr tag, come later as added frame kinds.
@@ -823,6 +826,39 @@ Batty Beta and Agora on one Mac (one paired device) can be told apart, grouped a
   "this Mac"; shows tags as chips; filters by tag; **End all** per group and for the chosen tag,
   after one confirm, using the existing per-terminal `DELETE`.
 
+## Descriptions (issue 0110)
+
+Free text saying what a terminal is for, so a reconnect list can name terminals that were never
+shown in an app (agent terminals, say). `title` stays what the shell sets.
+
+- **`description`** (`TerminalInfo.description`, `String?`): 1 to 256 bytes of UTF-8, one line,
+  no control characters (Unicode `Cc`, which covers tab, CR, LF, ESC, DEL and C1) and no U+2028
+  or U+2029 (`TerminalDescription`); anything else is `400` with the reason. Nil when none was
+  given, and from older servers.
+- **At create:** `CreateTerminalRequest.description`; on the local tier
+  `LocalCreateRequest.description` on the wire, `terminalDescription` in Swift (that type's own
+  `description` is its redacted log text). Older servers ignore it.
+- **Change or clear:** `PATCH /v1/terminals/{id}/description` (device API) or
+  `PATCH /v1/local/terminals/{id}/description` (local tier) with `{"description": "..."}` or
+  `{"description": null}` (`TerminalDescriptionRequest`; the key is required, so `{}` is `400`
+  and never clears). Answer `200 {"description": "..." | null}` (`TerminalDescriptionResponse`).
+  The same permission as tags: device API, the creating device with `controlOwn` (`409` for
+  another device's or this Mac's terminal, `404` for one it may not see or that doesn't exist);
+  local tier, any local client, with the creator and control secret on `creatorOnly`.
+- **Running terminals only:** an ended terminal answers `409 terminal <id> has exited`, as
+  signals and attaches do. (The tags PATCH still accepts ended terminals.)
+- **Observers** get a `metadata` frame only when the value changed: `{"description": "..."}` when
+  set, `{"descriptionCleared": true}` when cleared. Neither key means unchanged.
+  `TerminalMetadata.descriptionChange` reads it as `.set(String)`, `.cleared` or nil.
+- **Records and hand-off:** `TerminalRecord.description` keeps the last value through exit and
+  `lost`; a hand-off carries it in the handed-off `TerminalInfo`.
+- **Support check:** `ServerCapability.terminalDescription` (`"terminals.description"`). A server
+  without it ignores the create field and answers the PATCH `404`.
+- **Clients:** `BelfryClient.updateDescription(_:to:) -> String?`;
+  `LocalTierClient.updateDescription(_:to:secret:)` (BelfryCLIKit).
+- **Web UI:** the list shows the description as the row's name when set (the title otherwise, and
+  as the tooltip).
+
 ## Local tier (built, issue 0011)
 
 BattyHost will speak Belfry's protocol locally over a Unix socket in place of HostProtocol v1,
@@ -889,6 +925,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `PUT /v1/local/terminals/{id}/status` | `LocalStatusRequest` → 204 | status or control secret |
 | `PATCH /v1/local/terminals/{id}/labels` | `LocalLabelsRequest` → `LocalLabelsResponse` | control secret |
 | `PATCH /v1/local/terminals/{id}/tags` | `TerminalTagsRequest` → `TerminalTagsResponse` | anyone; creator and control secret on `creatorOnly` |
+| `PATCH /v1/local/terminals/{id}/description` | `TerminalDescriptionRequest` → `TerminalDescriptionResponse` | as tags; running processes only (409 once ended) |
 | `GET`/`PUT /v1/local/terminals/{id}/metadata` | `LocalMetadataRequest` (≤ 64 KiB) | the creator (by client name) |
 | `GET /v1/local/usage` | → `TerminalUsage` for the caller's `Belfry-Client` name | |
 | `POST /v1/local/restore-complete` | `LocalRestoreCompleteRequest` → `LocalRestoreCompleteResponse` | ends only the caller's own unclaimed running processes |

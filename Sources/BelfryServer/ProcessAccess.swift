@@ -8,8 +8,9 @@ import Foundation
 ///
 /// - Attention and status need the process's status or control secret.
 /// - Labels need its control secret.
-/// - Tags need what controlling it needs (`checkControl`); the device API also checks the device
-///   may control it (`Caller.check(.control)`).
+/// - Tags and the description need what controlling it needs (`checkControl`); the device API
+///   also checks the device may control it (`Caller.check(.control)`). The description changes
+///   only while the process runs.
 /// - On a `creatorOnly` process, controller attach, input and signals need the creator: a device
 ///   creator by its key, a local creator by its client name and the control secret.
 /// - Ending a process is not gated here: the server's user may end any process.
@@ -63,6 +64,21 @@ public struct ProcessAccess: Sendable {
         if let problem = TerminalTags.problem(with: tags) { throw PTYProviderError.invalidRequest(problem) }
         if tags != terminal.tags { try await provider.annotate(id, .tags(tags)) }
         return tags
+    }
+
+    /// Sets (or with nil clears) the description of a running process, after `checkControl`;
+    /// returns the new value (issue 0110).
+    @discardableResult
+    public func updateDescription(_ id: String, to description: String?, by client: ClientIdentity, secret: String?)
+        async throws -> String? {
+        if let description, let problem = TerminalDescription.problem(with: description) {
+            throw PTYProviderError.invalidRequest(problem)
+        }
+        let terminal = try await BelfryServer.terminal(id, in: provider)
+        try Self.checkControl(terminal, by: client, secret: secret, secrets: await provider.secrets(for: id))
+        guard terminal.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        if description != terminal.description { try await provider.annotate(id, .description(description)) }
+        return description
     }
 
     /// For controller attach, input and signals.

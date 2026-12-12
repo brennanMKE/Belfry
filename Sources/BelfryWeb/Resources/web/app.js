@@ -220,7 +220,7 @@ function terminalRow(terminal) {
   const running = terminal.state.running !== undefined;
   const row = document.createElement('tr');
   const cells = [
-    terminal.title,
+    terminal.description || terminal.title,
     terminal.workingDirectory || '',
     running ? 'Running' : `Exited (${terminal.state.exited.code})`,
     [terminal.controller ? 'controlled' : '', terminal.observerCount ? `${terminal.observerCount} watching` : ''].filter(Boolean).join(', ') || '-',
@@ -235,6 +235,7 @@ function terminalRow(terminal) {
     } else {
       cell.textContent = text;
     }
+    if (index === 0 && terminal.description) cell.title = terminal.title;
     if (index === 1) cell.className = 'path';
     if (index === 2 && running) cell.className = 'state-running';
     row.append(cell);

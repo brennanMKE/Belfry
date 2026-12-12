@@ -33,6 +33,8 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
     public var client: String?
     /// `TerminalInfo.tags` as last set.
     public var tags: [String]
+    /// `TerminalInfo.description` as last set (issue 0110).
+    public var description: String?
     public var kind: TerminalKind
     public var purpose: TerminalPurpose
     public var createdAt: Date
@@ -51,9 +53,10 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
     public init(id: String, title: String, labels: [String: String] = [:], creator: TerminalCreator? = nil,
                 kind: TerminalKind = .terminal, purpose: TerminalPurpose = .interactive, createdAt: Date,
                 state: TerminalLifecycle = .running, endedAt: Date? = nil, exitCode: Int32? = nil, signal: Int32? = nil,
-                outputOffset: UInt64? = nil, client: String? = nil, tags: [String] = []) {
+                outputOffset: UInt64? = nil, client: String? = nil, tags: [String] = [], description: String? = nil) {
         self.client = client
         self.tags = tags
+        self.description = description
         self.id = id
         self.title = title
         self.labels = labels
@@ -74,11 +77,13 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
         if case .exited(let exit) = info.state { code = exit }
         self.init(id: info.id, title: info.title, labels: info.labels, creator: info.creator, kind: info.kind,
                   purpose: info.purpose, createdAt: info.createdAt, state: code == nil ? .running : .exited,
-                  exitCode: code, outputOffset: outputOffset, client: info.client, tags: info.tags)
+                  exitCode: code, outputOffset: outputOffset, client: info.client, tags: info.tags,
+                  description: info.description)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, labels, creator, kind, purpose, createdAt, state, endedAt, exitCode, signal, outputOffset, client, tags
+        case description
     }
 
     public init(from decoder: any Decoder) throws {
@@ -96,7 +101,8 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
                   signal: try c.decodeIfPresent(Int32.self, forKey: .signal),
                   outputOffset: try c.decodeIfPresent(UInt64.self, forKey: .outputOffset),
                   client: try c.decodeIfPresent(String.self, forKey: .client),
-                  tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
+                  tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
+                  description: try c.decodeIfPresent(String.self, forKey: .description))
     }
 }
 

@@ -319,7 +319,7 @@ public struct BelfryServer: Sendable {
         (provider.attachesIfUncontrolled ? [ServerCapability.streamIfUncontrolled] : [])
             + (provider.tracksOutputOffsets ? [ServerCapability.streamReplayTruncation] : [])
             + [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus,
-               ServerCapability.terminalTags, ServerCapability.terminalClient]
+               ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription]
             + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
     }
 
@@ -437,6 +437,23 @@ public struct BelfryServer: Sendable {
                     let tags = try await ProcessAccess(provider: provider)
                         .updateTags(id, add: change.add, remove: change.remove, by: caller.identity, secret: nil)
                     return try Self.json(TerminalTagsResponse(tags: tags))
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
+            PATCH("\(BelfryPaths.terminals)/:id/description") { request, context in
+                guard let id = context.params["id"] else {
+                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                }
+                guard let change: TerminalDescriptionRequest = try await Self.decode(request) else {
+                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
+                }
+                do {
+                    let caller = try caller(context)
+                    try caller.check(.control, on: try await Self.terminal(id, in: provider))
+                    let description = try await ProcessAccess(provider: provider)
+                        .updateDescription(id, to: change.description, by: caller.identity, secret: nil)
+                    return try Self.json(TerminalDescriptionResponse(description: description))
                 } catch {
                     return try Self.failure(error)
                 }
@@ -830,6 +847,7 @@ public struct BelfryServer: Sendable {
     public static func validate(_ request: CreateTerminalRequest) throws(PTYProviderError) {
         if let problem = TerminalLabels.problem(with: request.labels) { throw .invalidRequest(problem) }
         if let problem = request.clientAndTagsProblem { throw .invalidRequest(problem) }
+        if let problem = request.description.flatMap(TerminalDescription.problem(with:)) { throw .invalidRequest(problem) }
     }
 
     /// The `GET /v1/terminals` filters in a query (`TerminalFilter`).

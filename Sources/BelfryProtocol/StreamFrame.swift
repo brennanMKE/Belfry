@@ -18,7 +18,8 @@ public struct TerminalGrid: Sendable, Hashable, Codable {
     }
 }
 
-/// Live changes to a terminal's descriptive fields. Nil fields are unchanged.
+/// Live changes to a terminal's descriptive fields. Nil fields are unchanged; a cleared
+/// description is `descriptionCleared: true` (`descriptionChange`).
 public struct TerminalMetadata: Sendable, Hashable, Codable {
     public var title: String?
     /// The foreground process's working directory (the shell's when it can't be read).
@@ -29,14 +30,38 @@ public struct TerminalMetadata: Sendable, Hashable, Codable {
     public var foregroundPid: Int32?
     /// The full new tag set, when tags changed (issue 0109).
     public var tags: [String]?
+    /// The new description, when it was set (issue 0110).
+    public var description: String?
+    /// True when the description was cleared; absent otherwise (issue 0110). Never set together
+    /// with `description`.
+    public var descriptionCleared: Bool?
 
     public init(title: String? = nil, workingDirectory: String? = nil, labels: [String: String]? = nil,
-                foregroundPid: Int32? = nil, tags: [String]? = nil) {
+                foregroundPid: Int32? = nil, tags: [String]? = nil, description: String? = nil,
+                descriptionCleared: Bool? = nil) {
         self.tags = tags
+        self.description = description
+        self.descriptionCleared = descriptionCleared
         self.title = title
         self.workingDirectory = workingDirectory
         self.labels = labels
         self.foregroundPid = foregroundPid
+    }
+
+    /// A frame announcing a new description, or its clearing when `description` is nil.
+    public static func descriptionChanged(to description: String?) -> TerminalMetadata {
+        description.map { TerminalMetadata(description: $0) } ?? TerminalMetadata(descriptionCleared: true)
+    }
+
+    public enum DescriptionChange: Sendable, Hashable {
+        case set(String)
+        case cleared
+    }
+
+    /// What this frame says about the description; nil when it is unchanged.
+    public var descriptionChange: DescriptionChange? {
+        if let description { return .set(description) }
+        return descriptionCleared == true ? .cleared : nil
     }
 }
 

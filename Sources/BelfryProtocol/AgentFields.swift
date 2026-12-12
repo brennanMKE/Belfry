@@ -151,6 +151,30 @@ public enum TerminalTags {
     }
 }
 
+/// Free text naming a terminal's purpose (issue 0110), shown in place of its title: 1 to 256
+/// bytes of UTF-8 on one line, without control characters (and without U+2028 or U+2029).
+public enum TerminalDescription {
+    public static let maxBytes = 256
+
+    public static func isValid(_ description: String) -> Bool {
+        problem(with: description) == nil
+    }
+
+    /// Why `description` is invalid, or nil when it is valid.
+    public static func problem(with description: String) -> String? {
+        guard (1...maxBytes).contains(description.utf8.count) else {
+            return "a description is 1 to \(maxBytes) bytes of UTF-8"
+        }
+        let breaks = description.unicodeScalars.contains { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: true
+            default: false
+            }
+        }
+        return breaks ? "a description is one line without control characters" : nil
+    }
+}
+
 public enum AttentionLevel: String, Codable, Sendable, CaseIterable {
     case none, question, approval, review
 }

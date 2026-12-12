@@ -42,9 +42,9 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 |---|---|
 | `capabilities` | every verb with a one-line summary; `--json` adds flags. Batty's `capabilities` is the model |
 | `help <verb>`, `<verb> --help` | usage, every flag, two or three examples. Kept short: an agent pays for each line it reads |
-| `list [--label k=v]... [--tag name]... [--client name] [--creator name] [--kind terminal\|pipe]` | processes; filters AND together. Columns add `CLIENT` (the creating app) and `TAGS` (issue 0109) |
-| `info [id]` | one `TerminalInfo`: client, labels, tags, creator, controller, kind, attention, status, grid |
-| `create [--label k=v]... [--tag name]... [--display name] [--controller creator-only] [--cwd dir] -- argv...` | local spawn, verbatim argv/env/cwd (the CLI passes its own env only with `--env-inherit`, else `--env K=V`...). Prints the id |
+| `list [--label k=v]... [--tag name]... [--client name] [--creator name] [--kind terminal\|pipe]` | processes; filters AND together. Columns add `CLIENT` (the creating app) and `TAGS` (issue 0109), and `DESCRIPTION` after `TITLE` (issue 0110) |
+| `info [id]` | one `TerminalInfo`: description, client, labels, tags, creator, controller, kind, attention, status, grid |
+| `create [--label k=v]... [--tag name]... [--description text] [--display name] [--controller creator-only] [--cwd dir] -- argv...` | local spawn, verbatim argv/env/cwd (the CLI passes its own env only with `--env-inherit`, else `--env K=V`...). Prints the id |
 | `output [id] [--lines N \| --bytes N] [--raw]` | recent output, plain text, through `GET /v1/terminals/{id}/output` (issue 0022): never attaches, works after exit; `--raw` writes the buffer's bytes unaltered |
 | `send [id] <text> [--enter] [--stdin]` | an `input` frame; returns after `inputAck`, which means written, not acted on |
 | `wait [id] (--exit \| --attention \| --match <regex> \| --quiet <seconds>) [--timeout s]` | blocks on stream frames, never polls |
@@ -52,6 +52,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `status [id] --set <json-file \| ->` | posts the opaque status blob |
 | `label [id] k=v... [--remove k]` | updates labels |
 | `tag [id] [--add name]... [--remove name]...` | shows tags, or removes then adds them and prints the new set (issue 0109): any local client; the control secret on a creator-only process |
+| `describe [id] [--set text \| --clear]` | shows the description, or sets or clears it and prints the new one (issue 0110): the same rules as `tag`; running processes only |
 | `signal [id] INT\|TERM\|...` | sends a signal |
 | `close [id]`, `forget [id]` | ends a process; removes an exited one |
 
@@ -60,7 +61,7 @@ annotate.
 
 ### As built (0014)
 
-- `--secret-file <path>` on `send`, `attention`, `status`, `label`, `tag` and `signal` reads a bare
+- `--secret-file <path>` on `send`, `attention`, `status`, `label`, `tag`, `describe` and `signal` reads a bare
   secret, or the JSON `create --secrets-file` writes (the needed scope is picked). Otherwise
   `attention` and `status` use `BELFRY_STATUS_SECRET`, then `BELFRY_CONTROL_SECRET`; the control
   verbs use `BELFRY_CONTROL_SECRET`. There is no flag that takes a secret in argv.
@@ -141,7 +142,7 @@ annotate.
 - `--json` results: `list` an array of `TerminalInfo`; `info` and `create` one `TerminalInfo`;
   `output` `TerminalOutput` `{id, state, lastOutputAt?, truncated, text}`; `send` `{id, bytes}`; `wait` `{id, event: exit|attention|match|quiet,
   code?, attention?, text?}`; `attention` the `TerminalAttention`; `status` the `TerminalStatus`
-  or `null`; `label` `{labels}`; `tag` `{tags}`; `signal` `{id, signal}`; `close`, `forget` `{id}`.
+  or `null`; `label` `{labels}`; `tag` `{tags}`; `describe` `{description}` (null when none); `signal` `{id, signal}`; `close`, `forget` `{id}`.
 - A process's `client` is the CLI's `BELFRY_CLIENT` name (it creates on the local tier, which
   records the caller's name), so `create` has no client flag. Tags follow `[a-z0-9._-]`, 1 to 64
   bytes, at most 32.

@@ -106,6 +106,18 @@ public final class BelfryClient: Sendable {
         return response.tags
     }
 
+    /// Sets the description of a running terminal this device created (`controlOwn`), or clears it
+    /// with nil, and returns the new value. Observers get it in a `metadata` frame (issue 0110;
+    /// `ServerCapability.terminalDescription`: an older server answers 404).
+    public func updateDescription(_ id: String, to description: String?) async throws -> String? {
+        var urlRequest = URLRequest(url: url(BelfryPaths.description(id)))
+        urlRequest.httpMethod = "PATCH"
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.httpBody = try BelfryJSON.encoder().encode(TerminalDescriptionRequest(description: description))
+        let response: TerminalDescriptionResponse = try await send(urlRequest, need: .recentSignIn(maxAge: nil))
+        return response.description
+    }
+
     /// One terminal's status by id (issue 0097; `ServerCapability.terminalStatus`): `running`,
     /// `exited`, `lost` or `unknown`. One this device may not see is `unknown`.
     public func terminalStatus(_ id: String) async throws -> TerminalRecordStatus {

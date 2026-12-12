@@ -141,7 +141,10 @@ Those (0008, 0009) and the agent-PTY items (0010: labels, `creator` replacing `o
 frame kinds are only added after the freeze, and clients skip kinds they don't know. Fields are
 only added too, each optional on decode: 0109 added `TerminalInfo.client` and `tags`, the create
 fields that set them, `PATCH /v1/terminals/{id}/tags` and the `tag`/`client` list filters
-(capabilities `terminals.tags`, `terminals.client`; see `docs/batty-integration.md`).
+(capabilities `terminals.tags`, `terminals.client`; see `docs/batty-integration.md`). 0110 added
+`TerminalInfo.description`, set at create and changed with `PATCH /v1/terminals/{id}/description`
+(capability `terminals.description`; a cleared one is `descriptionCleared: true` in a metadata
+frame).
 
 ## Phases
 

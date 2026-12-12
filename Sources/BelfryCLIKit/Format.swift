@@ -45,7 +45,8 @@ enum Format {
 
     static func row(_ terminal: TerminalInfo, now: Date) -> [String] {
         [terminal.id, state(terminal.state), terminal.kind.rawValue, creator(terminal.creator), terminal.client ?? "-",
-         terminal.attention.level.rawValue, idle(terminal, now: now), oneLine(terminal.title), labels(terminal.labels),
+         terminal.attention.level.rawValue, idle(terminal, now: now), oneLine(terminal.title),
+         terminal.description.map(oneLine) ?? "-", labels(terminal.labels),
          tags(terminal.tags)]
     }
 
@@ -67,6 +68,7 @@ enum Format {
         var lines = [
             "id: \(terminal.id)",
             "title: \(oneLine(terminal.title))",
+            "description: \(terminal.description.map(oneLine) ?? "-")",
             "state: \(state(terminal.state))",
             "kind: \(terminal.kind.rawValue)",
             "creator: \(creator(terminal.creator))",

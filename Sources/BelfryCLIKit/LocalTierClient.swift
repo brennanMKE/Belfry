@@ -19,6 +19,8 @@ public protocol LocalTierClient: Sendable {
     func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo]
     /// `PATCH /v1/local/terminals/{id}/tags` (issue 0109): the new tag set.
     func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String]
+    /// `PATCH /v1/local/terminals/{id}/description` (issue 0110): nil clears; the new value.
+    func updateDescription(_ id: String, to description: String?, secret: String?) async throws -> String?
     /// `GET /v1/terminals/{id}/output`: recent output without attaching.
     func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult
     /// Frames in the order of `/v1/stream`: replay, `replayEnd`, geometry, status if set, live.
@@ -54,6 +56,9 @@ extension LocalTierClient {
     public func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode { throw Self.unsupported }
     public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] { throw Self.unsupported }
     public func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
+        throw Self.unsupported
+    }
+    public func updateDescription(_ id: String, to description: String?, secret: String?) async throws -> String? {
         throw Self.unsupported
     }
 

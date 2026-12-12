@@ -49,6 +49,9 @@ public enum BelfryPaths {
     /// same permission as controlling the terminal: on the device API, the creating device with
     /// `controlOwn`.
     public static func tags(_ id: String) -> String { "\(terminals)/\(id)/tags" }
+    /// PATCH `TerminalDescriptionRequest`, answered with `TerminalDescriptionResponse` (issue
+    /// 0110). The same permission as the tags PATCH; running terminals only (409 once ended).
+    public static func description(_ id: String) -> String { "\(terminals)/\(id)/description" }
 }
 
 /// Feature entries in `ServerInfo.capabilities`. A server that predates one ignores the request
@@ -100,6 +103,12 @@ public enum ServerCapability {
     /// (`CreateTerminalRequest.client`, or a local creator's name), filtered with `?client=`
     /// (issue 0109). A server without it ignores the create's `client`.
     public static let terminalClient = "terminals.client"
+    /// Terminals carry `TerminalInfo.description`: set at create
+    /// (`CreateTerminalRequest.description`), changed or cleared with
+    /// `PATCH /v1/terminals/{id}/description` (`BelfryPaths.description`), sent in a `metadata`
+    /// frame (`TerminalMetadata.description` / `descriptionCleared`) and kept in records (issue
+    /// 0110). A server without it ignores the create's `description` and answers the PATCH 404.
+    public static let terminalDescription = "terminals.description"
 }
 
 extension ServerInfo {
@@ -233,6 +242,10 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     public var labels: [String: String]
     /// Unique and sorted (`TerminalTags`); empty from older servers.
     public var tags: [String]
+    /// What the terminal is for, as its creator or a controlling client wrote it
+    /// (`TerminalDescription`); shown in place of `title` when set. Nil when none was given (or
+    /// from older servers).
+    public var description: String?
     public var kind: TerminalKind
     public var controllerPolicy: ControllerPolicy
     public var attention: TerminalAttention
@@ -251,7 +264,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, controller: String? = nil, controlledBy: TerminalCreator? = nil, observerCount: Int = 0, state: TerminalState = .running,
                 creator: TerminalCreator? = nil, client: String? = nil, labels: [String: String] = [:], tags: [String] = [],
-                kind: TerminalKind = .terminal,
+                description: String? = nil, kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
                 foregroundPid: Int32? = nil) {
@@ -274,6 +287,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         self.client = client
         self.labels = labels
         self.tags = tags
+        self.description = description
         self.kind = kind
         self.controllerPolicy = controllerPolicy
         self.attention = attention
@@ -312,7 +326,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
-        case lastInputAt, lastAttentionAt, foregroundPid, client, tags
+        case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description
     }
 
     public init(from decoder: any Decoder) throws {
@@ -340,6 +354,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         client = try c.decodeIfPresent(String.self, forKey: .client)
         labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? [:]
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        description = try c.decodeIfPresent(String.self, forKey: .description)
         kind = try c.decodeIfPresent(TerminalKind.self, forKey: .kind) ?? .terminal
         controllerPolicy = try c.decodeIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any
         attention = try c.decodeIfPresent(TerminalAttention.self, forKey: .attention) ?? .none
@@ -373,6 +388,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(client, forKey: .client)
         try c.encode(labels, forKey: .labels)
         try c.encode(tags, forKey: .tags)
+        try c.encodeIfPresent(description, forKey: .description)
         try c.encode(kind, forKey: .kind)
         try c.encode(controllerPolicy, forKey: .controllerPolicy)
         try c.encode(attention, forKey: .attention)
@@ -407,13 +423,16 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     public var client: String?
     /// See `TerminalTags` for the rules; repeats are dropped.
     public var tags: [String]
+    /// See `TerminalDescription` for the rules (issue 0110).
+    public var description: String?
 
     public init(workingDirectory: String? = nil, command: String? = nil, columns: Int = 80, rows: Int = 24,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:], kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, exportSecrets: [SecretScope] = [.status],
-                purpose: TerminalPurpose? = nil, client: String? = nil, tags: [String] = []) {
+                purpose: TerminalPurpose? = nil, client: String? = nil, tags: [String] = [], description: String? = nil) {
         self.client = client
         self.tags = tags
+        self.description = description
         self.workingDirectory = workingDirectory
         self.command = command
         self.columns = columns
@@ -429,7 +448,7 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case workingDirectory, command, columns, rows, pixelWidth, pixelHeight, labels, kind, controllerPolicy, exportSecrets, purpose
-        case client, tags
+        case client, tags, description
     }
 
     public init(from decoder: any Decoder) throws {
@@ -446,7 +465,8 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
                   exportSecrets: try c.decodeIfPresent([SecretScope].self, forKey: .exportSecrets) ?? [.status],
                   purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
                   client: try c.decodeIfPresent(String.self, forKey: .client),
-                  tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [])
+                  tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
+                  description: try c.decodeIfPresent(String.self, forKey: .description))
     }
 
     /// Why the client and tags are invalid, or nil.
@@ -484,6 +504,54 @@ public struct TerminalTagsResponse: Codable, Sendable, Equatable {
 
     public init(tags: [String]) {
         self.tags = tags
+    }
+}
+
+/// `PATCH /v1/terminals/{id}/description` and the local tier's
+/// `PATCH /v1/local/terminals/{id}/description` (issue 0110): `{"description": "..."}` sets it,
+/// `{"description": null}` clears it. The key is required, so an empty body never clears.
+public struct TerminalDescriptionRequest: Codable, Sendable, Equatable {
+    public var description: String?
+
+    public init(description: String?) {
+        self.description = description
+    }
+
+    private enum CodingKeys: String, CodingKey { case description }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard c.contains(.description) else {
+            throw DecodingError.keyNotFound(CodingKeys.description,
+                                            .init(codingPath: c.codingPath, debugDescription: "description is required (null clears)"))
+        }
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(description, forKey: .description)
+    }
+}
+
+/// The terminal's description after a change: `{"description": "..."}`, or
+/// `{"description": null}` when cleared.
+public struct TerminalDescriptionResponse: Codable, Sendable, Equatable {
+    public var description: String?
+
+    public init(description: String?) {
+        self.description = description
+    }
+
+    private enum CodingKeys: String, CodingKey { case description }
+
+    public init(from decoder: any Decoder) throws {
+        description = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .description)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(description, forKey: .description)
     }
 }
 

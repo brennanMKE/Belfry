@@ -51,7 +51,7 @@ actor EchoProvider: LocalPTYProvider {
                                                       columns: request.columns, rows: request.rows, labels: request.labels,
                                                       kind: request.kind, controllerPolicy: request.controllerPolicy,
                                                       exportSecrets: request.exportSecrets, purpose: request.purpose,
-                                                      tags: request.tags), for: client)
+                                                      tags: request.tags, description: request.terminalDescription), for: client)
         metadata[created.id] = request.clientMetadata
         return created
     }
@@ -94,7 +94,7 @@ actor EchoProvider: LocalPTYProvider {
                                 command: request.command, createdAt: Date(), columns: request.columns,
                                 rows: request.rows, pixelWidth: request.pixelWidth, pixelHeight: request.pixelHeight,
                                 creator: client.creator, client: client.appName(declared: request.client), labels: request.labels,
-                                tags: TerminalTags.normalized(request.tags), kind: request.kind,
+                                tags: TerminalTags.normalized(request.tags), description: request.description, kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .interactive)
         let secrets = ProcessSecrets.generate()
         terminals[id] = Terminal(info: info, secrets: secrets)
@@ -118,6 +118,9 @@ actor EchoProvider: LocalPTYProvider {
         case .tags(let tags):
             terminal.info.tags = tags
             frame = .metadata(TerminalMetadata(tags: tags))
+        case .description(let description):
+            terminal.info.description = description
+            frame = .metadata(.descriptionChanged(to: description))
         }
         for attachment in terminal.attachments.values { attachment.continuation.yield(frame) }
         terminals[id] = terminal

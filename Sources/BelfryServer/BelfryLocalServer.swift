@@ -343,6 +343,14 @@ public struct BelfryLocalServer: Sendable {
                     return try BelfryServer.json(TerminalTagsResponse(tags: tags))
                 }
             }
+            PATCH("\(BelfryLocalPaths.terminals)/:id/description") { request, context in
+                try await Self.respond {
+                    let body: TerminalDescriptionRequest = try await Self.body(request)
+                    let description = try await tier.updateDescription(try Self.id(context), to: body.description,
+                                                                       by: try Self.client(request), secret: Self.secret(request))
+                    return try BelfryServer.json(TerminalDescriptionResponse(description: description))
+                }
+            }
             GET("\(BelfryLocalPaths.terminals)/:id/metadata") { request, context in
                 try await Self.respond {
                     let metadata = try await tier.metadata(try Self.id(context), by: try Self.client(request))

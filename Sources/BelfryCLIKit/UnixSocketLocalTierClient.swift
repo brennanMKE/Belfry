@@ -58,6 +58,13 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         return response.tags
     }
 
+    public func updateDescription(_ id: String, to description: String?, secret: String?) async throws -> String? {
+        let response: TerminalDescriptionResponse = try Self.decode(
+            try await send(.patch, BelfryLocalPaths.description(Self.escape(id)), body: TerminalDescriptionRequest(description: description),
+                           secret: secret, id: id))
+        return response.description
+    }
+
     public func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal {
         try Self.decode(try await send(.post, BelfryLocalPaths.terminals, body: request))
     }

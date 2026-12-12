@@ -36,6 +36,7 @@ struct Command {
         case "status": try await status()
         case "label": try await label()
         case "tag": try await tag()
+        case "describe": try await describe()
         case "signal": try await signal()
         case "close": try await simple { try await client.terminate($0) }
         case "forget": try await simple { try await client.forget($0) }
@@ -158,7 +159,7 @@ struct Command {
         if json { return try BelfryCLI.encode(terminals) }
         guard !terminals.isEmpty else { return "" }
         let now = context.now()
-        let rows = [["ID", "STATE", "KIND", "CREATOR", "CLIENT", "ATTENTION", "IDLE", "TITLE", "LABELS", "TAGS"]]
+        let rows = [["ID", "STATE", "KIND", "CREATOR", "CLIENT", "ATTENTION", "IDLE", "TITLE", "DESCRIPTION", "LABELS", "TAGS"]]
             + terminals.map { Format.row($0, now: now) }
         return rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
     }
@@ -213,7 +214,8 @@ struct Command {
                                          displayName: parsed.value("display") ?? parsed.rest[0],
                                          labels: try labels(parsed.all("label"), flag: "--label"),
                                          kind: kind, controllerPolicy: policy, exportSecrets: exports,
-                                         tags: try tags(parsed.all("tag"), flag: "--tag"))
+                                         tags: try tags(parsed.all("tag"), flag: "--tag"),
+                                         terminalDescription: parsed.value("description"))
         if let problem = request.problem { throw UsageError(problem) }
         let created = try await client.create(request)
         if let path = parsed.value("secrets-file") {
@@ -444,6 +446,23 @@ struct Command {
         }
         if json { return try BelfryCLI.encode(TerminalTagsResponse(tags: tags)) }
         return tags.map { $0 + "\n" }.joined()
+    }
+
+    /// The same rules as `tag`; `--set` or `--clear` changes it, neither shows it.
+    func describe() async throws -> String {
+        try noExtraPositionals(1)
+        let id = try terminalID(parsed.positionals.first)
+        let text = parsed.value("set")
+        if text != nil && parsed.has("clear") { throw UsageError("describe takes --set or --clear, not both") }
+        if let text, let problem = TerminalDescription.problem(with: text) { throw UsageError("--set: \(problem)") }
+        let description: String?
+        if text != nil || parsed.has("clear") {
+            description = try await client.updateDescription(id, to: text, secret: try secret(.control))
+        } else {
+            description = try await fetch(id).description
+        }
+        if json { return try BelfryCLI.encode(TerminalDescriptionResponse(description: description)) }
+        return description.map { $0 + "\n" } ?? ""
     }
 
     func signal() async throws -> String {
