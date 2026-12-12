@@ -473,6 +473,8 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
         var listening: Set<UInt16> = []
         var lineage: [Int32] = [1]
         var tailscale = TailscaleSnapshot()
+        var hasBonjour = true
+        var interfaces: [InterfaceAddress] = []
 
         func run(_ arguments: [String], env: [String: String] = [:], variant: BelfryVariant = .prod) async -> CLIOutput {
             let sockets = sockets
@@ -482,6 +484,7 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
             let lineage = lineage
             let tailscale = tailscale
             let interactive = interactive
+            let interfaces = interfaces
             let context = CLIContext(
                 environment: env, variant: variant, defaultSocket: (try? registry.instance(variant.defaultInstance))??.socketPath,
                 sleep: { _ in },
@@ -491,7 +494,8 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
                 },
                 isInteractive: { interactive }, readLine: { answer },
                 stopper: stopper, lineage: { lineage }, registry: registry, services: services,
-                tailscale: { tailscale }, localHostName: { "mini" }, portListening: { listening.contains($0) },
+                tailscale: { tailscale }, localHostName: { "mini" }, hasBonjour: hasBonjour, interfaceAddresses: { interfaces },
+                portListening: { listening.contains($0) },
                 hostExecutable: "/opt/belfry/belfry-host")
             return await BelfryCLI.run(arguments, context: context)
         }
@@ -581,8 +585,67 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
                 && text.stdout.contains("device API          off"))
         let alphaText = await setup.run(["urls", "--instance", "alpha"])
         #expect(alphaText.stdout.contains("(not mapped by tailscale serve)") && alphaText.stdout.contains("to map it: tailscale serve"))
+        let betaText = await setup.run(["urls", "--instance", "beta"])
+        #expect(betaText.stdout.contains("  device API (add the server in Batty at one of these)\n"
+            + "    mini.tail.ts.net:7632  (recommended: tailnet name)\n    mini.local:7632        (Bonjour, same network)\n"))
         #expect(await setup.run(["urls", "--instance", "nope"]).exitCode == .notFound)
         #expect(await setup.run(["urls", "--instance", "No"]).exitCode == .usage)
+    }
+
+    /// Issue 0107: the device API addresses in `pair`'s order; no `.local` without Bonjour; no web
+    /// lines when the web UI is off (a running host without it, or a stopped one on Linux).
+    @Test func urlsListsEveryDeviceAddressAndLeavesOutAWebUIThatIsOff() async throws {
+        let registry = InstanceTests.registry(layout: .linux)
+        defer { InstanceTests.cleanUp(registry) }
+        try registry.create(try registry.plan("alpha"))
+        let beta = try #require(try registry.instance("beta"))
+        var report = Self.report(instance: "beta", tailnet: nil, web: 7631, api: 7632)
+        report.ports.web = nil
+        var setup = Setup(registry: registry, sockets: [beta.socketPath: InstanceSocket(report: report)])
+        setup.hasBonjour = false
+        setup.interfaces = [InterfaceAddress(interface: "eth0", address: "192.168.4.50"),
+                            InterfaceAddress(interface: "docker0", address: "172.17.0.1")]
+        setup.tailscale = TailscaleSnapshot(status: DeviceAddressesTests.yoyoStatus)
+        let text = await setup.run(["urls", "--instance", "beta"])
+        #expect(text.stdout == """
+            beta (running)
+              web                 off
+              device API (add the server in Batty at one of these)
+                yoyo.sawfish-byzantine.ts.net:7632  (recommended: tailnet name)
+                100.101.102.103:7632                (tailnet IPv4)
+                [fd7a:115c:a1e0::1234:5678]:7632    (tailnet IPv6)
+                192.168.4.50:7632                   (LAN IPv4)
+
+            """)
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(await setup.run(["urls", "--instance", "beta", "--json"]).stdout.utf8))
+            as? [String: Any])
+        #expect(json["web"] == nil)
+        let api = try #require(json["api"] as? [String: Any])
+        #expect(api["local"] == nil && api["tailnet"] as? String == "yoyo.sawfish-byzantine.ts.net:7632")
+        #expect((api["addresses"] as? [[String: Any]])?.count == 4)
+
+        let stopped = await setup.run(["urls", "--instance", "alpha"])
+        #expect(stopped.stdout.contains("alpha (stopped)\n  web                 off\n") && !stopped.stdout.contains("web, tailnet"))
+
+        setup.tailscale = TailscaleSnapshot()
+        let noTailscale = await setup.run(["urls", "--instance", "beta"])
+        #expect(noTailscale.stdout.contains("    192.168.4.50:7632  (recommended: LAN IPv4)\n"))
+        #expect(noTailscale.stdout.contains("Tailscale isn't available"))
+    }
+
+    @Test func instanceCreateSaysHowToPairAndWhere() async throws {
+        let registry = InstanceTests.registry()
+        defer { InstanceTests.cleanUp(registry) }
+        var setup = Setup(registry: registry, sockets: [:])
+        setup.tailscale = TailscaleSnapshot(status: DeviceAddressesTests.yoyoStatus)
+        let text = await setup.run(["instance", "create", "demo"])
+        #expect(text.stdout.contains("pair a device once it runs (a person, in a terminal): belfry --instance demo pair\n"
+            + "  in Batty: Settings › Remote Terminals › Add Server…, enter yoyo.sawfish-byzantine.ts.net:7662\n"
+            + "  every address: belfry urls --instance demo\n"))
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(await setup.run(["instance", "create", "other", "--json"]).stdout.utf8))
+            as? [String: Any])
+        #expect(json["pair"] as? String == "belfry --instance other pair")
+        #expect((json["deviceAddresses"] as? [[String: Any]])?.first?["address"] as? String == "yoyo.sawfish-byzantine.ts.net:7672")
     }
 
     @Test func instancePicksTheSocket() async throws {

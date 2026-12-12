@@ -104,10 +104,12 @@ Screen Sharing, or a Belfry browser shell on it):
 belfry pair                  # opens a two-minute window (--for 600 for longer)
 ```
 
-In Batty, add the server (`https://<mini>.<tailnet>.ts.net:7622`, or pick it from the Bonjour
-list) and start pairing. `belfry pair` prints the device's name, key-pin prefix and code and asks
-`[y/N]`; answer `y` when Batty shows the same code, and confirm in Batty too. It ends once the
-device has paired. Then:
+`belfry pair` first prints every address the server can be added at, the recommended one first
+(the tailnet name, e.g. `<mini>.<tailnet>.ts.net:7622`), and the next step: in Batty, Settings ›
+Remote Terminals › Add Server…, enter that address (or pick it from the Bonjour list). When Batty
+connects, `belfry pair` shows the device's name, key-pin prefix and a 4-digit PIN in large digits;
+type the PIN in Batty. It ends by itself once the device has paired; it never starts or stops the server, and Ctrl-C closes only the pairing window (`belfry urls` prints the addresses at any
+time). Then:
 
 ```bash
 belfry devices                                   # paired devices and their permissions

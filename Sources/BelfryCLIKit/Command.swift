@@ -2,6 +2,7 @@
 
 import BelfryProtocol
 import Foundation
+import Synchronization
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -469,7 +470,11 @@ extension Command {
         case "open":
             try noExtraPositionals(1)
             let state = try await client.openPairing(seconds: try windowSeconds())
-            return json ? try BelfryCLI.encode(state) : Self.describe(state)
+            let addresses = await pairingAddresses(report: try? await client.serverStatus())
+            if json { return try BelfryCLI.encode(PairingOpened(state: state, addresses: addresses)) }
+            guard let addresses, let first = addresses.recommended else { return Self.describe(state) }
+            return Self.describe(state) + "add this server on the other device at:\n" + addresses.lines().joined(separator: "\n")
+                + "\nIn Batty: Settings › Remote Terminals › Add Server…, enter \(first)\n"
         case "list":
             try noExtraPositionals(1)
             let state = try await client.pairingState(waitingUnlessChangedFrom: nil)
@@ -492,16 +497,47 @@ extension Command {
         }
     }
 
-    /// `pair` with no subcommand: opens the window, shows the PIN when a device pairs by PIN (a
-    /// new one when it replaces it), and ends when a device has paired or the window closes.
+    /// `pair` with no subcommand: says the server runs and that this only opens its pairing window,
+    /// opens it, says where to add the server (issue 0107), shows the PIN when a device pairs by PIN
+    /// (a new one when it replaces it), and ends when a device has paired, the window closes or
+    /// Ctrl-C closes it. Refuses, opening nothing, when the server isn't running.
     func converse(seconds: Int?) async throws {
         let write = context.write
+        let linux = context.registry.layout == .linux
+        let windowSeconds = seconds ?? Self.defaultPairingSeconds
+        let report: BelfryStatusReport?
+        do {
+            report = try await client.serverStatus()
+        } catch let error as LocalTierError {
+            guard case .unavailable = error else { throw error }
+            throw CLIFailure(code: .failed, message: Self.notRunningMessage(
+                instance: instance, host: context.localHostName() ?? "this machine", linux: linux, cli: context.cliName))
+        }
+        var service: String?
+        if let report {
+            let label = linux ? BelfryInstance.systemdUnit(instance) : BelfryInstance.launchAgentLabel(instance)
+            if let pid = await context.launchd.job(label: label).pid, pid == report.pid { service = label }
+        }
+        write(Self.pairingIntro(instance: instance, host: report?.name ?? context.localHostName() ?? "this machine",
+                                linux: linux, service: service, pid: report?.pid, uptimeSeconds: report?.uptimeSeconds,
+                                windowSeconds: windowSeconds))
         var state = try await client.openPairing(seconds: seconds)
-        let until = state.expiresAt.map { $0.formatted(date: .omitted, time: .standard) } ?? "?"
-        write("pairing open until \(until): start pairing on the other device; Ctrl-C to stop\n")
+        let interrupted = Mutex(false)
+        let client = self.client
+        let interrupts = context.interrupts()
+        let watcher = Task {
+            for await _ in interrupts {
+                interrupted.withLock { $0 = true }
+                try? await client.closePairing()
+                break
+            }
+        }
+        defer { watcher.cancel() }
+        let until = state.expiresAt.map { $0.formatted(date: .omitted, time: .shortened) } ?? "?"
+        write(DeviceAddresses.pairingHeader(await pairingAddresses(report: report), until: until, urlsCommand: urlsCommand))
         var shownPIN: LocalPINPairing?
         var pinDevices: [String: String] = [:]
-        while state.open {
+        while state.open, !interrupted.withLock({ $0 }) {
             if state.pin != shownPIN {
                 write(Self.describePINChange(from: shownPIN, to: state.pin))
                 shownPIN = state.pin
@@ -515,11 +551,80 @@ extension Command {
             state = try await client.pairingState(waitingUnlessChangedFrom: current.waitKnown)
         }
         let devices = try await client.devices()
-        if let name = pinDevices.first(where: { entry in devices.contains { $0.keyHash == entry.key } })?.value {
-            write("paired \"\(Format.oneLine(name))\"\n")
-        } else {
-            write("pairing window closed\n")
+        let paired = pinDevices.first(where: { entry in devices.contains { $0.keyHash == entry.key } })?.value
+        let expired = state.expiresAt.map { context.now() >= $0 } ?? false
+        let ending: PairingEnding = if let paired { .paired(paired) } else if interrupted.withLock({ $0 }) { .interrupted }
+            else if expired { .expired } else { .closed }
+        write(Self.describeEnding(ending, windowSeconds: windowSeconds))
+    }
+
+    enum PairingEnding: Equatable {
+        case paired(String)
+        case expired
+        /// Closed by someone else (Belfry.app, `pair close`).
+        case closed
+        /// Ctrl-C here.
+        case interrupted
+    }
+
+    static func describeEnding(_ ending: PairingEnding, windowSeconds: Int) -> String {
+        switch ending {
+        case .paired(let name): "Paired \"\(Format.oneLine(name))\". Pairing is closed; the server keeps running.\n"
+        case .expired: "Pairing window closed (\(DeviceAddresses.windowLength(seconds: windowSeconds)) passed); the server keeps running. Run this again to pair.\n"
+        case .closed: "Pairing window closed; the server keeps running. Run this again to pair.\n"
+        case .interrupted: "\nPairing window closed; the server keeps running.\n"
         }
+    }
+
+    /// The first thing `pair` says: the server already runs, this doesn't start it, and nothing
+    /// here stops it.
+    static func pairingIntro(instance: String, host: String, linux: Bool, service: String?, pid: Int32?, uptimeSeconds: Int?,
+                             windowSeconds: Int) -> String {
+        var how: [String] = []
+        if let service {
+            how.append(linux ? "systemd unit \(service.replacingOccurrences(of: ".service", with: ""))" : "LaunchAgent \(service)")
+        } else if let pid {
+            how.append("pid \(pid)")
+        }
+        if let uptimeSeconds { how.append("up \(Format.uptime(uptimeSeconds))") }
+        return "Belfry \(instance) is running on \(host)" + (how.isEmpty ? "" : " (\(how.joined(separator: ", ")))")
+            + ". This opens a \(DeviceAddresses.windowAdjective(seconds: windowSeconds)) pairing window on it;"
+            + " the server keeps running whatever happens here.\n\n"
+    }
+
+    /// Why `pair` opened nothing, and the exact command that starts the server.
+    static func notRunningMessage(instance: String, host: String, linux: Bool, cli: String) -> String {
+        let start = linux ? "systemctl --user start belfry-host@\(instance)" : "\(cli) --instance \(instance) server start"
+        return "Belfry \(instance) isn't running on \(host), so nothing can pair with it; this command doesn't start it. Start it with: \(start)"
+    }
+
+    static let defaultPairingSeconds = 120
+
+    var urlsCommand: String { "\(context.cliName) urls --instance \(instance)" }
+
+    /// Where devices reach this machine's API on `port`. Never fails: without Tailscale or
+    /// interfaces the list is shorter, and says why.
+    func deviceAddresses(port: UInt16, tailscale: TailscaleSnapshot? = nil) async -> DeviceAddresses {
+        let snapshot: TailscaleSnapshot
+        if let tailscale { snapshot = tailscale } else { snapshot = await context.tailscale() }
+        let (tailnet, note) = DeviceAddresses.tailnet(fromStatusJSON: snapshot.status)
+        return DeviceAddresses.make(port: port, tailnet: tailnet, tailscaleNote: note, interfaces: context.interfaceAddresses(),
+                                    bonjourName: context.hasBonjour ? context.localHostName() : nil)
+    }
+
+    /// The addresses for the server `pair` talks to: its API port from its status, else the
+    /// instance's configured one. Nil when its device API is off.
+    func pairingAddresses(report: BelfryStatusReport?) async -> DeviceAddresses? {
+        let port: UInt16
+        if let report {
+            guard let api = report.ports.api else { return nil }
+            port = api
+        } else if let configured = (try? context.registry.instance(instance))??.ports.api {
+            port = configured
+        } else {
+            port = context.variant.apiPort
+        }
+        return await deviceAddresses(port: port)
     }
 
     /// What `pair` writes when the PIN pairing changes: who asks and the PIN, large; a new PIN;
@@ -603,6 +708,21 @@ extension Command {
         [String(device.keyHash.prefix(16)), Format.oneLine(device.name),
          device.permissions.isEmpty ? "none" : device.permissions.joined(separator: ","),
          device.pairedAt.formatted(.iso8601), device.lastConnectedAt?.formatted(.iso8601) ?? "-"]
+    }
+}
+
+/// `pair open --json`: the pairing state, plus where devices reach the server (absent when its
+/// device API is off).
+struct PairingOpened: Encodable {
+    var state: LocalPairingState
+    var addresses: DeviceAddresses?
+
+    private enum CodingKeys: String, CodingKey { case addresses }
+
+    func encode(to encoder: any Encoder) throws {
+        try state.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(addresses, forKey: .addresses)
     }
 }
 

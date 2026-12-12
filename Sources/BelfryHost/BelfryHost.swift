@@ -111,6 +111,9 @@ public struct HostConfiguration: Sendable {
     public var cliCommand: String {
         instance == variant.defaultInstance ? variant.cliExecutableName : "\(variant.cliExecutableName) --instance \(instance)"
     }
+
+    /// The command that prints where devices reach this server.
+    public var urlsCommand: String { "\(variant.cliExecutableName) urls --instance \(instance)" }
 }
 
 /// belfry-host's servers over one `ShellProvider`: the browser UI (loopback), the local tier

@@ -92,8 +92,8 @@ import Testing
             let written = Transcript()
             let session = Task {
                 await cli.run(["pair", "--for", "60"], written: written) { text in
-                    if text.hasPrefix("pairing open until") { open.yield() }
-                    if text.contains("PIN") { change.yield(text) }
+                    if text.contains(DeviceAddresses.waitingLine) { open.yield() }
+                    if text.contains("PIN"), !text.contains(DeviceAddresses.waitingLine) { change.yield(text) }
                 }
             }
             for await _ in opened { break }
@@ -121,7 +121,7 @@ import Testing
             let server = try await pairing.submit(pin: newPIN)
             #expect(server.pin == running.host.identity?.pin)
             #expect(await session.value.exitCode == .ok)
-            #expect(written.value.hasSuffix("paired \"Batty on book\"\n"))
+            #expect(written.value.hasSuffix("Paired \"Batty on book\". Pairing is closed; the server keeps running.\n"))
             #expect(running.host.devices?.device(for: book.pin)?.name == "Batty on book")
         }
     }
@@ -141,13 +141,13 @@ import Testing
             let written = Transcript()
             let session = Task {
                 await cli.run(["pair"], written: written) { text in
-                    if text.hasPrefix("pairing open until") { open.yield() }
+                    if text.contains(DeviceAddresses.waitingLine) { open.yield() }
                 }
             }
             for await _ in opened { break }
             await running.host.pairing?.close()
             #expect(await session.value.exitCode == .ok)
-            #expect(written.value.hasSuffix("pairing window closed\n"))
+            #expect(written.value.hasSuffix("Pairing window closed; the server keeps running. Run this again to pair.\n"))
             #expect(running.host.devices?.all().isEmpty == true)
         }
     }

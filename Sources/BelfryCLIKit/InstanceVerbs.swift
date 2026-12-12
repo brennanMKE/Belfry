@@ -30,6 +30,8 @@ struct InstanceEntry: Encodable {
     var uptimeSeconds: Int?
     var ports: BelfryInstance.Ports
     var apiOff: Bool?
+    /// The web UI isn't served: the running host says so, or a stopped one on Linux (web off by default).
+    var webOff: Bool?
     var localOnly: Bool
     var origin: String?
     var terminals: Int?
@@ -43,7 +45,7 @@ struct InstanceEntry: Encodable {
     var note: String?
 
     private enum CodingKeys: String, CodingKey {
-        case tag, state, version, pid, startedAt, uptimeSeconds, ports, apiOff, localOnly, origin, terminals, pairedDevices
+        case tag, state, version, pid, startedAt, uptimeSeconds, ports, apiOff, webOff, localOnly, origin, terminals, pairedDevices
         case keyPinPrefix, dataFolder, socket, service, builtIn, configured, note
     }
 }
@@ -62,15 +64,19 @@ struct InstanceURLs: Encodable {
 
     struct API: Encodable {
         var port: UInt16
-        /// `<name>.local:<port>`.
+        /// `<name>.local:<port>`, where Bonjour exists.
         var local: String?
         /// `<tailnet name>:<port>`.
         var tailnet: String?
+        /// Every address a device can add, the recommended first (issue 0107).
+        var addresses: [DeviceAddresses.Address]
+        var tailscaleNote: String?
     }
 
     var tag: String
     var state: InstanceEntry.State
-    var web: Web
+    /// Nil when the web UI is off.
+    var web: Web?
     /// Nil when the device API is off.
     var api: API?
     var note: String?
@@ -124,12 +130,14 @@ extension Command {
             if let web = report.ports.web { entry.ports.web = web }
             if let tailnet = report.ports.tailnet { entry.ports.tailnet = tailnet }
             if let api = report.ports.api { entry.ports.api = api } else { entry.apiOff = true }
+            if report.ports.web == nil { entry.webOff = true }
             entry.localOnly = report.ports.tailnet == nil
             entry.origin = report.origin ?? entry.origin
             entry.terminals = report.terminals.running
             entry.pairedDevices = report.devices?.count
             entry.keyPinPrefix = report.key?.pinPrefix
         }
+        else if context.registry.layout == .linux { entry.webOff = true }
         return entry
     }
 
@@ -188,7 +196,6 @@ extension Command {
         }
         let tailscale = await context.tailscale()
         let tailnetName = tailscale.dnsName
-        let localName = context.localHostName()
         var results: [InstanceURLs] = []
         for entry in await entries(instances) {
             let ports = entry.ports
@@ -200,34 +207,51 @@ extension Command {
                                        tailscaleServe: mapping,
                                        serveCommand: mapping == .mapped || mapping == nil
                                            ? nil : "tailscale serve --bg --https=\(ports.tailnet) http://127.0.0.1:\(ports.web)")
-            let api = entry.apiOff == true ? nil
-                : InstanceURLs.API(port: ports.api, local: localName.map { "\($0).local:\(ports.api)" },
-                                   tailnet: tailnetName.map { "\($0):\(ports.api)" })
+            var api: InstanceURLs.API?
+            if entry.apiOff != true {
+                let addresses = await deviceAddresses(port: ports.api, tailscale: tailscale)
+                api = InstanceURLs.API(port: ports.api, local: addresses.addresses.first { $0.kind == .bonjour }?.address,
+                                       tailnet: addresses.addresses.first { $0.kind == .tailnetName }?.address,
+                                       addresses: addresses.addresses, tailscaleNote: addresses.tailscaleNote)
+            }
             var note = entry.note
-            if !entry.localOnly, tailnetName == nil, tailnet == nil {
+            if entry.webOff != true, !entry.localOnly, tailnetName == nil, tailnet == nil {
                 note = [note, "can't read Tailscale status, so no tailnet name"].compactMap { $0 }.joined(separator: "; ")
             }
-            results.append(InstanceURLs(tag: entry.tag, state: entry.state, web: web, api: api, note: note))
+            results.append(InstanceURLs(tag: entry.tag, state: entry.state, web: entry.webOff == true ? nil : web, api: api,
+                                        note: note))
         }
         if json { return try BelfryCLI.encode(tag == nil ? AnyEncodable(results) : AnyEncodable(results[0])) }
         var lines: [String] = []
         for result in results {
             lines.append("\(result.tag) (\(result.state.rawValue))")
-            lines.append("  web, this machine   \(result.web.local)")
-            if result.web.localOnly {
-                lines.append("  web, tailnet        local only")
-            } else {
-                let serve = switch result.web.tailscaleServe {
-                case .mapped?: "tailscale serve maps it"
-                case .elsewhere?: "tailscale serve sends port \(entryPort(result)) elsewhere"
-                case .notMapped?: "not mapped by tailscale serve"
-                case .unknown?, nil: "tailscale serve status unknown"
+            if let web = result.web {
+                lines.append("  web, this machine   \(web.local)")
+                if web.localOnly {
+                    lines.append("  web, tailnet        local only")
+                } else {
+                    let serve = switch web.tailscaleServe {
+                    case .mapped?: "tailscale serve maps it"
+                    case .elsewhere?: "tailscale serve sends port \(entryPort(web)) elsewhere"
+                    case .notMapped?: "not mapped by tailscale serve"
+                    case .unknown?, nil: "tailscale serve status unknown"
+                    }
+                    lines.append("  web, tailnet        \(web.tailnet ?? "unknown") (\(serve))")
+                    if let command = web.serveCommand { lines.append("    to map it: \(command)") }
                 }
-                lines.append("  web, tailnet        \(result.web.tailnet ?? "unknown") (\(serve))")
-                if let command = result.web.serveCommand { lines.append("    to map it: \(command)") }
+            } else {
+                lines.append("  web                 off")
             }
             if let api = result.api {
-                lines.append("  device API          \(api.local ?? "<name>.local:\(api.port)"), \(api.tailnet ?? "<tailnet name>:\(api.port)")")
+                let listed = DeviceAddresses(port: api.port, addresses: api.addresses, tailscale: api.tailscaleNote == nil,
+                                             tailscaleNote: api.tailscaleNote)
+                if api.addresses.isEmpty {
+                    lines.append("  device API          port \(api.port), no address found")
+                } else {
+                    lines.append("  device API (add the server in Batty at one of these)")
+                    lines += listed.lines(indent: "    ")
+                }
+                if let reason = api.tailscaleNote { lines.append("    \(Format.oneLine(reason)): no tailnet addresses") }
             } else {
                 lines.append("  device API          off")
             }
@@ -236,8 +260,8 @@ extension Command {
         return lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")
     }
 
-    private func entryPort(_ result: InstanceURLs) -> String {
-        result.web.tailnet.flatMap { URL(string: $0)?.port.map(String.init) } ?? "443"
+    private func entryPort(_ web: InstanceURLs.Web) -> String {
+        web.tailnet.flatMap { URL(string: $0)?.port.map(String.init) } ?? "443"
     }
 
     func instanceVerb() async throws -> String {
@@ -329,8 +353,11 @@ extension Command {
             }
         }
         let run = "\(host ?? context.variant.hostExecutableName) --instance \(tag)"
+        let addresses = await deviceAddresses(port: instance.ports.api)
         let created = CreatedInstance(instance: instance, service: plan, installed: installed, reusedData: reused,
-                                      run: run, tailscaleServe: instance.localOnly ? nil : instance.tailscaleServeCommand)
+                                      run: run, tailscaleServe: instance.localOnly ? nil : instance.tailscaleServeCommand,
+                                      deviceAddresses: addresses.addresses,
+                                      pair: "\(context.cliName) --instance \(tag) pair")
         if json { return try BelfryCLI.encode(created) }
         var lines = [
             (existing == nil ? "created \(tag)" : "\(tag) exists") + (reused ? " (reusing its data folder: same key and pairings)" : ""),
@@ -348,6 +375,11 @@ extension Command {
         }
         if !instance.localOnly { lines.append("share it on the tailnet: \(instance.tailscaleServeCommand)") }
         lines.append("reach it: \(context.cliName) --instance \(tag) diagnostics")
+        lines.append("pair a device\(installed ? "" : " once it runs") (a person, in a terminal): \(created.pair)")
+        if let first = addresses.recommended {
+            lines.append("  in Batty: Settings › Remote Terminals › Add Server…, enter \(first)")
+        }
+        lines.append("  every address: \(context.cliName) urls --instance \(tag)")
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -411,6 +443,10 @@ struct CreatedInstance: Encodable {
     /// The command that runs it by hand.
     var run: String
     var tailscaleServe: String?
+    /// Where devices add this server, the recommended first (issue 0107).
+    var deviceAddresses: [DeviceAddresses.Address]
+    /// The command that opens pairing and shows the PIN.
+    var pair: String
 }
 
 struct RemovedInstance: Encodable {

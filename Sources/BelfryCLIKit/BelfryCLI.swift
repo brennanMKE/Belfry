@@ -50,6 +50,13 @@ public struct CLIContext: Sendable {
     public var tailscale: @Sendable () async -> TailscaleSnapshot
     /// This machine's Bonjour name, without `.local`.
     public var localHostName: @Sendable () -> String?
+    /// Whether `<localHostName>.local` resolves for other devices (Bonjour): macOS, not Linux.
+    public var hasBonjour: Bool
+    /// This machine's interface addresses (`getifaddrs`), for the addresses `pair` and `urls` print.
+    public var interfaceAddresses: @Sendable () -> [InterfaceAddress]
+    /// Ctrl-C while `pair` waits: each SIGINT, caught only while the stream is iterated. `pair`
+    /// closes the pairing window on the first; the default never yields.
+    public var interrupts: @Sendable () -> AsyncStream<Void>
     /// Whether something accepts connections on 127.0.0.1 at a port (`instances` tells an old
     /// host without a socket from a stopped one).
     public var portListening: @Sendable (UInt16) -> Bool
@@ -76,12 +83,18 @@ public struct CLIContext: Sendable {
                 services: any InstanceServiceManager = UnavailableServiceManager(),
                 tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() },
                 localHostName: @escaping @Sendable () -> String? = { nil },
+                hasBonjour: Bool = CLIContext.platformHasBonjour,
+                interfaceAddresses: @escaping @Sendable () -> [InterfaceAddress] = { [] },
+                interrupts: @escaping @Sendable () -> AsyncStream<Void> = { AsyncStream { $0.finish() } },
                 portListening: @escaping @Sendable (UInt16) -> Bool = { _ in false },
                 hostExecutable: String? = nil) {
         self.registry = registry ?? .current(environment: environment)
         self.services = services
         self.tailscale = tailscale
         self.localHostName = localHostName
+        self.hasBonjour = hasBonjour
+        self.interfaceAddresses = interfaceAddresses
+        self.interrupts = interrupts
         self.portListening = portListening
         self.hostExecutable = hostExecutable
         self.environment = environment
@@ -104,6 +117,12 @@ public struct CLIContext: Sendable {
 
     public var cliName: String { variant.cliExecutableName }
 
+    #if os(macOS)
+    public static let platformHasBonjour = true
+    #else
+    public static let platformHasBonjour = false
+    #endif
+
     public static func live(variant: BelfryVariant = .prod, launchd: any LaunchdControl = UnavailableLaunchd(),
                             services: any InstanceServiceManager = UnavailableServiceManager(),
                             tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() }) -> CLIContext {
@@ -124,7 +143,23 @@ public struct CLIContext: Sendable {
                    readLine: { await Task.detached { Swift.readLine(strippingNewline: true) }.value },
                    launchd: launchd, stopper: SignalStopper(), appOpener: appOpener, registry: registry,
                    services: services, tailscale: tailscale, localHostName: LocalHost.bonjourName,
+                   interfaceAddresses: { NetworkInterfaces.current() }, interrupts: CLIContext.sigints,
                    portListening: LocalHost.isListening, hostExecutable: LocalHost.sibling(variant.hostExecutableName))
+    }
+
+    /// SIGINT as a stream: ignored by the default handler while iterated, restored after.
+    @Sendable public static func sigints() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            signal(SIGINT, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+            source.setEventHandler { continuation.yield() }
+            source.resume()
+            let box = SignalSourceBox(source)
+            continuation.onTermination = { _ in
+                box.source.cancel()
+                signal(SIGINT, SIG_DFL)
+            }
+        }
     }
 
     @Sendable public static func writePrivateFile(_ path: String, _ data: Data) throws {
@@ -133,6 +168,11 @@ public struct CLIContext: Sendable {
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         try handle.write(contentsOf: data)
     }
+}
+
+private final class SignalSourceBox: @unchecked Sendable {
+    let source: any DispatchSourceSignal
+    init(_ source: any DispatchSourceSignal) { self.source = source }
 }
 
 /// What a run printed and how it exited.
@@ -274,7 +314,7 @@ public enum BelfryCLI {
         if Command.needsPerson(verb.name, parsed) {
             guard context.isInteractive() else {
                 throw CLIFailure(code: .failed,
-                                 message: "`\(cli) \(verb.name)` needs a person: run it in a terminal on this Mac (stdin and stdout a terminal)")
+                                 message: "`\(cli) \(verb.name)` needs a person: run it in a terminal on this machine (stdin and stdout a terminal)")
             }
             clientName = BelfryLocalAdmin.client
         }

@@ -12,6 +12,9 @@ import Darwin
 @preconcurrency import Musl
 #endif
 import Foundation
+#if canImport(SystemConfiguration)
+import SystemConfiguration
+#endif
 
 /// belfry-host's command line. The executable picks the variant (`belfry-host` is `.prod`; there
 /// is no variant flag) and with it the default instance; `--instance <tag>` serves another, and
@@ -388,7 +391,7 @@ public enum BelfryHostMain {
         if let port = ready.apiPort, let identity = host.identity {
             let paired = host.devices?.all().count ?? 0
             let protection = host.keyProtection.map { $0 == .secureEnclave ? "Secure Enclave" : "software" } ?? "?"
-            lines.append("  device API port \(port) on every interface (mutual TLS; https://<this Mac's tailnet or .local name>:\(port))")
+            lines.append("  device API port \(port) on every interface (mutual TLS; `\(configuration.urlsCommand)` lists its addresses)")
             lines.append("  key pin    \(identity.pin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))… (\(protection) key)")
             lines.append("  paired     \(paired) device\(paired == 1 ? "" : "s")")
             if let oidc = configuration.api?.oidc { lines.append("  account    \(oidc.issuer) (audience \(oidc.audience))") }
@@ -398,7 +401,42 @@ public enum BelfryHostMain {
         if !options.localOnly, host.web != nil {
             lines.append("  tailnet    tailscale serve --bg --https=\(options.tailnetPort) http://127.0.0.1:\(options.port)")
         }
+        if options.pair, let port = ready.apiPort {
+            let (tailnet, note) = DeviceAddresses.tailnet(fromStatusJSON: TailscaleCLI.statusJSON())
+            let addresses = DeviceAddresses.make(port: port, tailnet: tailnet, tailscaleNote: note,
+                                                 interfaces: NetworkInterfaces.current(), bonjourName: bonjourName())
+            lines += pairingLines(addresses, showsPIN: options.pair && isatty(STDIN_FILENO) == 1, cli: configuration.cliCommand,
+                                  urlsCommand: configuration.urlsCommand)
+        }
         print(lines.joined(separator: "\n"))
+    }
+
+    /// `--pair`: where to add this server on the other device, and where its PIN will show.
+    static func pairingLines(_ addresses: DeviceAddresses, showsPIN: Bool, cli: String, urlsCommand: String) -> [String] {
+        var lines: [String] = []
+        if let note = addresses.tailscaleNote { lines.append("pairing: \(note), so only this network's addresses are listed") }
+        if let first = addresses.recommended {
+            lines.append("pairing: add this server on the other device at:")
+            lines += addresses.lines(indent: "  ")
+            lines.append("pairing: in Batty: Settings › Remote Terminals › Add Server…, enter \(first)")
+        } else {
+            lines.append("pairing: no address found for port \(addresses.port); `\(urlsCommand)` lists them")
+        }
+        lines.append(showsPIN ? "pairing: a 4-digit PIN will appear here when the device connects"
+                     : "pairing: a 4-digit PIN will appear in `\(cli) pair`, run in a terminal on this machine")
+        if showsPIN {
+            lines.append("pairing: this terminal runs the server itself: Ctrl-C here stops the server and ends its shells, "
+                         + "not just pairing (`\(cli) pair` in another terminal pairs without that)")
+        }
+        return lines
+    }
+
+    /// `<name>.local` names this machine for other devices only where Bonjour runs: macOS.
+    static func bonjourName() -> String? {
+        #if canImport(SystemConfiguration)
+        if let name = SCDynamicStoreCopyLocalHostName(nil) as String?, !name.isEmpty { return name }
+        #endif
+        return nil
     }
 
     static func printPairing(_ event: PairingCoordinator.Event, showsPIN: Bool, cli: String) {
@@ -411,7 +449,7 @@ public enum BelfryHostMain {
             if showsPIN {
                 print("pairing: \(who) wants to pair: type PIN \(request.pin) on it")
             } else {
-                print("pairing: \(who) wants to pair by PIN: see `\(cli) pair` in a terminal on this Mac")
+                print("pairing: \(who) wants to pair by PIN: see `\(cli) pair` in a terminal on this machine")
             }
         case .pinTryFailed(_, let triesLeft):
             print("pairing: wrong PIN, \(triesLeft) \(triesLeft == 1 ? "try" : "tries") left")

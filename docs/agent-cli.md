@@ -86,8 +86,23 @@ annotate.
   exclusive). Text is stripped as docs/batty-integration.md "Output reads" says; `--raw` writes the
   bytes exactly (no `--json`). `list` shows `IDLE` (time since the last input or output of a running
   process); `list --json` and `info --json` carry `lastInputAt` and `lastAttentionAt`.
-- `pair` and `devices` (issue 0024) are for the person, not agents: `pair` opens a pairing window;
-  when a device pairs by PIN (issue 0101) it prints who is pairing (name and key-pin prefix) and
+- `pair` and `devices` (issue 0024) are for the person, not agents: `pair` never starts or stops
+  the server. It first says the server is running and how (systemd unit, LaunchAgent or pid, and
+  uptime) and that only a pairing window opens; when the server isn't running it says so, prints
+  the start command (`systemctl --user start belfry-host@<tag>` on Linux, `belfry --instance <tag>
+  server start` on macOS) and exits 1 without opening anything. It opens a pairing window
+  and says where the other device adds this server (issue 0107): every address with the
+  server's device API port, the tailnet MagicDNS name first and marked recommended, then the tailnet
+  IPv4 and IPv6 (in brackets), `<name>.local` where Bonjour exists (macOS) and the LAN IPv4s (LAN
+  IPv6 only when there is no IPv4; loopback, link-local, container, VPN and tailnet interfaces left
+  out). Without Tailscale it says so and lists this network's addresses. Then the next step ("In
+  Batty: Settings › Remote Terminals › Add Server…, enter <first address>"), that a 4-digit PIN will
+  appear when the device connects, and the window ("open for 2 minutes, until 9:54 PM"). A failed
+  lookup never stops pairing. It says it ends by itself and that Ctrl-C closes only the pairing
+  window (it catches SIGINT and closes the window), and names each ending: paired, the window ran
+  out, closed elsewhere, or Ctrl-C, each with "the server keeps running". `pair open` prints the same addresses; `pair open --json` adds
+  `addresses: {port, addresses: [{address, kind, recommended}], tailscale, tailscaleNote?}` to the
+  pairing state (absent when the device API is off). When a device pairs by PIN (issue 0101) it prints who is pairing (name and key-pin prefix) and
   the 4-digit PIN in large block digits to type on that device, the tries left after each wrong
   try, and a new PIN, large again, when the old one ran out of tries. It ends when a device has
   paired or the window closes. `pair --instance <tag>` pairs with that server (`belfry-beta pair`
@@ -178,12 +193,12 @@ beta.
 - `urls [--instance <tag>] [--json]`: per instance, the web UI on this machine
   (`http://localhost:<web>`), on the tailnet (`https://<tailnet name>:<tailnet port>`, or local
   only) with whether `tailscale serve` maps it (`mapped`, `elsewhere`, `notMapped`, `unknown`) and
-  the `tailscale serve` command when it doesn't, and the device API at `<name>.local:<api>` and
-  `<tailnet name>:<api>` (nil when the API is off). The executables read `tailscale status --json`
+  the `tailscale serve` command when it doesn't (no web lines when the web UI is off, as on
+  Linux), and every device API address in the order `pair` lists them (nil when the API is off). The executables read `tailscale status --json`
   and `tailscale serve status --json` (read only, BelfryShell's `TailscaleCLI`); BelfryCLIKit only
-  parses the JSON (`TailscaleSnapshot`). JSON: an array of `{tag, state, web: {local, tailnet?,
-  localOnly, tailscaleServe?, serveCommand?}, api?: {port, local?, tailnet?}, note?}`, one object
-  with `--instance`.
+  parses the JSON (`TailscaleSnapshot`). JSON: an array of `{tag, state, web?: {local, tailnet?,
+  localOnly, tailscaleServe?, serveCommand?}, api?: {port, local?, tailnet?, addresses: [{address,
+  kind, recommended}], tailscaleNote?}, note?}`, one object with `--instance`.
 - `instance create <tag> [--local-only] [--port N] [--tailnet-port N] [--api-port N] [--origin URL]`:
   allocates ports (refusing ones another instance has, prod's and beta's included), writes the
   config, makes the data folder (0700; one left by `remove` is reused, key and pairings included)
@@ -192,9 +207,10 @@ beta.
   bootstrap gui/<uid>` (Linux: the `belfry-host@.service` user template, `systemctl --user
   daemon-reload` and `enable --now belfry-host@<tag>`); `create <tag> --install` on an existing
   instance installs it. On Linux, where no app registers them, that includes prod and beta
-  (issue 0103). `--host-executable` names the belfry-host (default: the one beside the
+  (issue 0103). It ends with how to pair a device: `belfry --instance <tag> pair`, the address to
+  enter in Batty and `belfry urls --instance <tag>` for every address. `--host-executable` names the belfry-host (default: the one beside the
   CLI). JSON: `{instance, service: {kind, label, file, contents, commands}, installed, reusedData,
-  run, tailscaleServe?}`.
+  run, tailscaleServe?, deviceAddresses, pair}`.
 - `instance remove <tag> [--delete-data]`: boots out and deletes its LaunchAgent (or disables the
   unit), stops a server still answering on its socket (SIGTERM, as `server stop`), and removes the
   config; the data folder stays unless `--delete-data`. JSON: `{tag, unregistered, stoppedPID?,
