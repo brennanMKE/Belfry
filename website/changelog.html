@@ -43,7 +43,7 @@
             <h3>Batty and paired devices</h3>
             <ul>
                 <li><strong>A paired-device API</strong> on port 7622, mutual TLS with self-signed certificates trusted only by their key pin, found over Bonjour or reached over Tailscale. <span class="refs">(#0007, #0012, #0023, #0031)</span></li>
-                <li><strong>Pairing</strong> confirmed on both screens with a six-digit code, opened and approved from Belfry.app or <code>belfry pair</code>. <span class="refs">(#0008, #0024)</span></li>
+                <li><strong>Pairing by PIN</strong>, as with AirPlay: open pairing from Belfry.app or <code>belfry pair</code>, and type the 4-digit PIN it shows into Batty. <span class="refs">(#0008, #0024, #0101, #0102)</span></li>
                 <li><strong>Per-device permissions</strong>: control its own terminals, observe others', observe the server's local terminals, read logs. <span class="refs">(#0009, #0053, #0072, #0074)</span></li>
                 <li><strong>Optional account binding</strong> to an OpenID Connect issuer you choose, off by default. <span class="refs">(#0013)</span></li>
             </ul>
@@ -69,7 +69,7 @@
             <h3>Belfry.app</h3>
             <ul>
                 <li><strong>A menu bar app</strong> that runs belfry-host at login, shows its status, pairs devices, manages their permissions, opens the web UI, and starts, stops and restarts the server. <span class="refs">(#0026, #0033)</span></li>
-                <li><strong>Pairing notifications</strong> with Approve and Reject when a request waits and the Pairing window isn't in front. <span class="refs">(#0034)</span></li>
+                <li><strong>Pairing notifications</strong> showing the PIN when a device asks to pair and the Pair a Device window isn't in front, without the PIN while the screen is locked. <span class="refs">(#0034, #0101)</span></li>
                 <li><strong>Updates</strong> with Sparkle, followed by an in-place hand-off so shells survive. <span class="refs">(#0026, #0025)</span></li>
             </ul>
 

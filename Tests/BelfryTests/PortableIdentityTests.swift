@@ -62,7 +62,7 @@ import Testing
                                                         serial: serial, sign: signer.signature(for:))
             let (signed, signature) = try #require(Self.split(certificate: der))
             #expect(signed == Data(tbs))
-            #expect(PairingCode.verify(signature, of: signed, publicKey: software.publicKeyBytes))
+            #expect(Self.verify(signature, of: signed, publicKey: software.publicKeyBytes))
             #expect(SecCertificateCreateWithData(nil, der as CFData) != nil)
             #expect(try KeyPin(certificateDER: der) == Self.fixturePin)
             #expect(SelfSignedCertificate.p256PublicKeyBytes(certificateDER: der) == software.publicKeyBytes)
@@ -79,14 +79,14 @@ import Testing
         #expect(SelfSignedCertificate.p256PublicKeyBytes(certificateDER: identity.certificateDER + Data([0])) == nil)
     }
 
-    @Test func pairingSignaturesVerifyFromEitherBackEnd() throws {
+    @Test func signaturesVerifyFromEitherBackEnd() throws {
         let software = try FileDeviceKeyStore.softwareSigner(from: Self.fixtureKeyFile)
         let secKey = try DeviceIdentity.secKey(software)
         let message = Data("belfry".utf8)
-        for signature in [PairingCode.sign(message, with: software), PairingCode.sign(message, with: secKey)] {
-            let signature = try #require(signature)
-            #expect(PairingCode.verify(signature, of: message, publicKey: software.publicKeyBytes))
-            #expect(!PairingCode.verify(signature, of: Data("other".utf8), publicKey: software.publicKeyBytes))
+        for signer in [software, SecKeyDeviceSigner(privateKey: secKey)] as [any DeviceSigner] {
+            let signature = try signer.signature(for: message)
+            #expect(Self.verify(signature, of: message, publicKey: software.publicKeyBytes))
+            #expect(!Self.verify(signature, of: Data("other".utf8), publicKey: software.publicKeyBytes))
         }
     }
 
@@ -107,6 +107,13 @@ import Testing
     }
 
     /// The tbsCertificate and the signature of a certificate built by `SelfSignedCertificate`.
+    /// Checks an X9.62 DER signature by the P-256 key whose X9.63 bytes are `publicKey`.
+    static func verify(_ signature: Data, of message: Data, publicKey: Data) -> Bool {
+        guard let key = try? P256.Signing.PublicKey(x963Representation: publicKey),
+              let parsed = try? P256.Signing.ECDSASignature(derRepresentation: signature) else { return false }
+        return key.isValidSignature(parsed, for: message)
+    }
+
     static func split(certificate der: Data) -> (Data, Data)? {
         func element(_ bytes: [UInt8], at offset: Int) -> (start: Int, end: Int)? {
             guard offset + 1 < bytes.count else { return nil }

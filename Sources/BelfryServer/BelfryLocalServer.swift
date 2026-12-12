@@ -221,29 +221,6 @@ public struct BelfryLocalServer: Sendable {
                     return HTTPResponse(status: .noContent)
                 }
             }
-            POST("\(BelfryLocalAdmin.pairing)/:id/confirm") { request, context in
-                try await Self.respond {
-                    let pairing = try await admin(request, context)
-                    let id = try Self.id(context)
-                    do {
-                        let device = try await pairing.confirm(id)
-                        return try BelfryServer.json(LocalPairingConfirmResponse(paired: device.map(LocalAdmin.device)))
-                    } catch let error as PairingError {
-                        return try BelfryServer.pairingFailure(error)
-                    }
-                }
-            }
-            POST("\(BelfryLocalAdmin.pairing)/:id/reject") { request, context in
-                try await Self.respond {
-                    let pairing = try await admin(request, context)
-                    let id = try Self.id(context)
-                    guard await pairing.requests.contains(where: { $0.id == id }) else {
-                        return try BelfryServer.pairingFailure(PairingError.unknownPairing)
-                    }
-                    await pairing.reject(id)
-                    return HTTPResponse(status: .noContent)
-                }
-            }
             GET(BelfryLocalAdmin.devices) { _, _ in
                 try BelfryServer.json(LocalAdmin.devices(api))
             }

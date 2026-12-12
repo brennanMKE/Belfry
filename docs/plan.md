@@ -35,7 +35,9 @@ is the tower where bats live: Batty's terminals live in it.
 3. **Pairing** is explicit and confirmed on both screens with a 6-digit code derived from both
    key pins and both nonces (`PairingCode`), so a machine in the middle produces mismatched
    codes. Pairing is possible only while the user has opened it on the server (about 2 minutes,
-   rate-limited).
+   rate-limited). *Superseded 2026-12-11 (issues 0101, 0102):* the server shows a 4-digit PIN that
+   the user types on the device, checked by SPAKE2+ bound to both TLS keys
+   (docs/design/pairing-pin.md); the code comparison and `PairingCode` are gone.
 4. **Separate package and repo** (this one), named Belfry. Batty pins a pushed revision.
 5. **Web UI** for managing PTYs and seeing their status, served by Belfry.
 6. **Observers.** One controller per terminal plus any number of read-only observers. The
@@ -83,7 +85,7 @@ the owner's bearer token. Contract: docs/batty-integration.md, "Account binding"
 | Product | Contents | State |
 |---|---|---|
 | `BelfryProtocol` | REST models, `StreamFrame` binary format, protocol version negotiation, paths, `BelfryServiceTXT` / `DNSTXTRecord` (discovery TXT) | done, tested |
-| `BelfryIdentity` | `KeyPin`, `PairingCode`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
+| `BelfryIdentity` | `KeyPin`, `PairedDevice`/permissions, device store protocol, `DeviceIdentity`, `SelfSignedCertificate`, `KeychainDeviceKey` | done and tested, except `KeychainDeviceKey` (needs a signed host with a keychain access group; untested) |
 | `BelfryServer` | `PTYProvider`/`TerminalAttachment` seam, `StreamGate` role enforcement, `TerminalLimiter` / `TerminalLimits` / `EndedTerminalRetention` (0020), `BelfryServer` (routes, WebSocket stream, mTLS check, replay ordering), `PairingCoordinator`, `LiveStreams` (unpair drops streams), `Caller` (per-device permissions, 0009), `BelfryAdvertiser` (Bonjour, 0012), `AccountBinding` / `JWKSCache` / `JWT` (OIDC account binding, 0013) | runs end to end over mTLS in tests, the caller identified by its client certificate (0007); new devices pair over TLS while the window is open |
 | `BelfryServer` (local tier) | `BelfryLocalServer` (Unix socket in a 0700 folder, peer uid check, `/v1/local` routes, 1 MiB create body), `LocalTier`, `LocalPTYProvider` (0011) | end to end over a real socket in tests; served by `belfry-host` |
 | `BelfryShell` | `ShellProvider` (real PTYs through `BelfryPTYShim`; `LocalPTYProvider` for verbatim argv/env and signals), `TerminalStatusFile` | used by `belfry-host`, tested on real PTYs |

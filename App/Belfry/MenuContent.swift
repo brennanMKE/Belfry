@@ -15,7 +15,7 @@ struct MenuContent: View {
             Text("Started by hand")
         }
         if model.status.waitingPairings > 0 {
-            Text(model.status.waitingPairings == 1 ? "1 pairing request waiting" : "\(model.status.waitingPairings) pairing requests waiting")
+            Text(model.status.waitingPairings == 1 ? "A device is pairing" : "\(model.status.waitingPairings) devices pairing")
         }
         if !model.agent.isInstalled {
             Text("Not set to run at login (Settings)")

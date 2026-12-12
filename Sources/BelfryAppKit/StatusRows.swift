@@ -97,7 +97,7 @@ public struct StatusRows: Sendable, Equatable {
         if pairing.open {
             parts.append(pairing.expiresAt.map { "open, \(PairingDisplay.remaining(until: $0, now: now))" } ?? "open")
         }
-        if pairing.waiting > 0 { parts.append(count(pairing.waiting, "request") + " waiting") }
+        if pairing.waiting > 0 { parts.append(count(pairing.waiting, "device") + " pairing") }
         return parts.joined(separator: " · ")
     }
 

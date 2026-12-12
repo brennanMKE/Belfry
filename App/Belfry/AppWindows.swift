@@ -75,11 +75,14 @@ final class AppWindows: NSObject, NSWindowDelegate {
         }
     }
 
-    /// The Pairing window in front takes its requests' notifications away.
+    /// The Pairing window in front takes the PIN notification away.
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, windows[.pairing] === window,
-              let requests = model.pairing?.requests else { return }
-        Task { await model.notifier.update(requests: requests, windowFrontmost: isFrontmost(.pairing)) }
+              model.notifier.shownPIN != nil else { return }
+        Task {
+            await model.notifier.updatePIN(model.pairing?.pin, windowFrontmost: isFrontmost(.pairing),
+                                           screenLocked: model.screenLocked())
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

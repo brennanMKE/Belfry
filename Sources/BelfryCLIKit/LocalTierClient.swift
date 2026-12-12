@@ -26,8 +26,6 @@ public protocol LocalTierClient: Sendable {
     func pairingState(waitingUnlessChangedFrom known: [String]?) async throws -> LocalPairingState
     func openPairing(seconds: Int?) async throws -> LocalPairingState
     func closePairing() async throws
-    func confirmPairing(_ id: String) async throws -> LocalPairingConfirmResponse
-    func rejectPairing(_ id: String) async throws
     func devices() async throws -> [LocalDevice]
     func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice
     func unpairDevice(_ keyHash: String) async throws
@@ -45,8 +43,6 @@ extension LocalTierClient {
     public func pairingState(waitingUnlessChangedFrom known: [String]?) async throws -> LocalPairingState { throw Self.unsupported }
     public func openPairing(seconds: Int?) async throws -> LocalPairingState { throw Self.unsupported }
     public func closePairing() async throws { throw Self.unsupported }
-    public func confirmPairing(_ id: String) async throws -> LocalPairingConfirmResponse { throw Self.unsupported }
-    public func rejectPairing(_ id: String) async throws { throw Self.unsupported }
     public func devices() async throws -> [LocalDevice] { throw Self.unsupported }
     public func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice { throw Self.unsupported }
     public func unpairDevice(_ keyHash: String) async throws { throw Self.unsupported }

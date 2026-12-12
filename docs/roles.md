@@ -48,7 +48,10 @@ for the app. Once registered, the server runs at login whether or not the app do
 **Decided 2026-12-09 (owner away; revisit).** Made on the owner's behalf by the Batty session;
 built in issue 0034.
 
-1. **Pairing notifications.** When a pairing request waits and Belfry.app's Pairing window isn't
+1. **Pairing notifications.** *Superseded (issues 0101, 0102): the notification is now "<device>
+   wants to pair: 1234" for a device pairing by PIN, without the PIN while the screen is locked,
+   and has no actions; a click opens Pair a Device. The code-comparison notification below, with
+   Approve and Reject, is gone.* When a pairing request waits and Belfry.app's Pairing window isn't
    frontmost, the app posts a notification on the server Mac: title "Belfry: pairing request",
    body "<device> wants to pair. Code 123 456. Approve only if the other device shows the same
    code.", with **Approve** (needs the Mac unlocked) and **Reject**, which call the same admin

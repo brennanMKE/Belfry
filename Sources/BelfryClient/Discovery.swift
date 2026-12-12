@@ -33,7 +33,7 @@ public struct DiscoveredServer: Sendable, Hashable {
         self.txt = txt
     }
 
-    /// `https://host:port`, for `BelfryClient(baseURL:serverPin:identity:)` or `BelfryPairing`.
+    /// `https://host:port`, for `BelfryClient(baseURL:serverPin:identity:)` or `BelfryPINPairing`.
     public var baseURL: URL {
         var components = URLComponents()
         components.scheme = "https"

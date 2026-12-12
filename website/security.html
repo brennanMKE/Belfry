@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Security: Belfry</title>
-    <meta name="description" content="How Belfry decides who reaches your terminals: pinned keys instead of certificate authorities, mutual TLS, pairing confirmed on both screens, per-device permissions, and a web UI behind Tailscale identity and passkeys.">
+    <meta name="description" content="How Belfry decides who reaches your terminals: pinned keys instead of certificate authorities, mutual TLS, pairing by a PIN the server shows, per-device permissions, and a web UI behind Tailscale identity and passkeys.">
     <link rel="canonical" href="https://belfry.sstools.co/security.html">
     <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
     <link rel="icon" type="image/png" sizes="256x256" href="assets/belfry-icon-256.png">
@@ -33,14 +33,13 @@
         <h2>Mutual TLS on every connection</h2>
         <p>Both sides present their certificates. A device the server hasn't paired with fails the TLS handshake before any HTTP is read. The one exception is while you have a pairing window open on the server: then an unpaired device can reach the server's info and the pairing routes, and nothing else. Every request is checked against the paired devices as it arrives, so an unpaired device's open connections stop working at once.</p>
 
-        <h2>Pairing you confirm on both screens</h2>
+        <h2>Pairing by a PIN the server shows</h2>
         <ol>
-            <li>On the server, you open pairing from Belfry.app on macOS or with <code>belfry pair</code>. The window lasts two minutes by default, allows a few attempts, and closes when one device has paired.</li>
-            <li>On your Mac, Batty starts pairing. The client commits to a random value before seeing the server's, then both sides derive a six-digit code from both keys and both random values.</li>
-            <li>You check that both screens show the same code, and confirm on each. A machine in the middle would have to present its own key, which produces different codes.</li>
+            <li>On the server, you open pairing from Belfry.app on macOS or with <code>belfry pair</code>. The window lasts two minutes by default and closes when one device has paired.</li>
+            <li>On your Mac, Batty asks to pair, and the server shows a fresh 4-digit PIN, as with AirPlay.</li>
+            <li>You type the PIN into Batty. Both sides prove they know it without sending it (SPAKE2+, RFC 9383), bound to both devices' keys, so a machine in the middle gets one guess per try and can't test PINs offline. Three wrong tries bring a new PIN; after three PINs the window closes.</li>
         </ol>
-        <p>Opening pairing and approving it need a person: the CLI insists on a terminal, and belfry-host refuses these requests from processes running inside its agent terminals. On Linux, in progress, pairing uses the same steps from <code>belfry pair</code>.</p>
-        <p>Coming, not built yet: a simpler pairing in which the server shows a 4-digit PIN and you type it into Batty, as with AirPlay. Until it ships, pairing works as described above.</p>
+        <p>Opening pairing and reading the PIN need a person: the CLI insists on a terminal, and belfry-host refuses these requests from processes running inside its agent terminals. On Linux, in progress, pairing uses the same steps from <code>belfry pair</code>.</p>
 
         <h2>Permissions per device</h2>
         <p>A paired device can do only what its permissions allow, and the server enforces them on every request. You change them in Belfry.app's Devices window on macOS or with <code>belfry devices</code>.</p>
@@ -66,7 +65,7 @@
             <li>The local socket used by the <code>belfry</code> CLI and Belfry.app sits in a folder only your user can open. The server checks each caller's user id, and the CLI checks the server's before it sends anything.</li>
             <li>Resources are bounded: running terminals per device and per server, how fast terminals can be created, and observers per terminal. A refusal says which limit was hit and when to try again.</li>
             <li>The server's private key is protected by the Secure Enclave on a Mac that has one. On Linux, which has no Secure Enclave, it will be a file only your user can read, so root or anyone signed in as you could read it.</li>
-            <li>Belfry never logs terminal input or output, pairing codes or secrets. Its logs record pairing steps, connections, refusals, and terminals starting and ending: in the unified log on macOS, and in the systemd journal on Linux.</li>
+            <li>Belfry never logs terminal input or output, pairing PINs or secrets. Its logs record pairing steps, connections, refusals, and terminals starting and ending: in the unified log on macOS, and in the systemd journal on Linux.</li>
         </ul>
 
         <h2>Optional: binding to your account</h2>

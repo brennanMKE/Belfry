@@ -22,7 +22,7 @@ import WebSockets
 /// request, so a key that isn't paired reaches only `GET /v1/info` and the pairing routes.
 /// Every terminal route and stream is checked against the calling device's
 /// `DevicePermissions` (see `Caller`). With a `PairingCoordinator`, the server also serves the
-/// pairing exchange (`/v1/pairing`). With an `AccountBinding`, every request but `GET /v1/info`
+/// PIN pairing exchange (`/v1/pairing/pin`). With an `AccountBinding`, every request but `GET /v1/info`
 /// also needs the owner's bearer token (see `AccountGate`).
 public struct BelfryServer: Sendable {
     public struct Configuration: Sendable {
@@ -437,52 +437,6 @@ public struct BelfryServer: Sendable {
                 await pairing.cancelPIN(id, connectionKey: Self.connectionPublicKey(context.connection))
                 return HTTPResponse(status: .noContent)
             }
-            POST(BelfryPaths.pairing) { request, context in
-                guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
-                guard pairing.offersCode else { return try Self.json(ErrorBody(error: "this server doesn't offer code pairing"), status: .notFound) }
-                guard let start: PairingStartRequest = try await Self.decode(request) else {
-                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
-                }
-                do {
-                    return try Self.json(try await pairing.start(start, connectionPin: Self.connectionPin(context.connection)), status: .created)
-                } catch {
-                    return try Self.pairingFailure(error)
-                }
-            }
-            POST("\(BelfryPaths.pairing)/:id/reveal") { request, context in
-                guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
-                guard pairing.offersCode else { return try Self.json(ErrorBody(error: "this server doesn't offer code pairing"), status: .notFound) }
-                guard let id = context.params["id"], let reveal: PairingRevealRequest = try await Self.decode(request) else {
-                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
-                }
-                do {
-                    try await pairing.reveal(id, reveal)
-                    return HTTPResponse(status: .noContent)
-                } catch {
-                    return try Self.pairingFailure(error)
-                }
-            }
-            POST("\(BelfryPaths.pairing)/:id/confirm") { _, context in
-                guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
-                guard pairing.offersCode else { return try Self.json(ErrorBody(error: "this server doesn't offer code pairing"), status: .notFound) }
-                guard let id = context.params["id"] else {
-                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
-                }
-                do {
-                    return try Self.json(try await pairing.clientConfirm(id))
-                } catch {
-                    return try Self.pairingFailure(error)
-                }
-            }
-            DELETE("\(BelfryPaths.pairing)/:id") { _, context in
-                guard let pairing else { return try Self.pairingFailure(PairingError.notOpen) }
-                guard pairing.offersCode else { return try Self.json(ErrorBody(error: "this server doesn't offer code pairing"), status: .notFound) }
-                guard let id = context.params["id"] else {
-                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
-                }
-                await pairing.cancel(id)
-                return HTTPResponse(status: .noContent)
-            }
             DELETE("\(BelfryPaths.terminals)/:id") { _, context in
                 guard let id = context.params["id"] else {
                     return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
@@ -866,26 +820,6 @@ public struct BelfryServer: Sendable {
         let body = try await request.body.collect(upTo: 64 * 1024)
         let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
         return try? BelfryJSON.decoder().decode(T.self, from: Data(bytes))
-    }
-
-    /// The HTTP response for a pairing error. Never 403 (see `failure`).
-    static func pairingFailure(_ error: any Error) throws -> HTTPResponse {
-        guard let error = error as? PairingError else { return try failure(error) }
-        let (status, message): (Int, String) = switch error {
-        case .notOpen: (409, "pairing is not open on this server")
-        case .tooManyAttempts: (429, "too many pairing attempts; open pairing again on the server")
-        case .unknownPairing: (404, "no such pairing")
-        case .invalidRequest(let why): (400, why)
-        case .commitmentMismatch: (400, "nonce does not match its commitment")
-        case .badSignature: (400, "signature does not match the key")
-        case .keyMismatch: (400, "the client certificate is not the key being paired")
-        case .rejected: (409, "pairing was rejected on the server")
-        case .cancelled: (409, "pairing was cancelled")
-        case .expired: (409, "the pairing window closed")
-        case .storeFailed: (500, "the server couldn't save the pairing")
-        }
-        logger.notice("\(LogText.refused(status, "pairing: " + message), privacy: .public)")
-        return try json(ErrorBody(error: message), status: HTTPStatus(code: status))
     }
 
     static var logger: Logger { BelfryLogging.logger("Server") }

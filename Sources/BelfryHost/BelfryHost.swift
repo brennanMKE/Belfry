@@ -29,13 +29,10 @@ public struct HostConfiguration: Sendable {
         public var pairingLimits: PairingCoordinator.Limits
         /// Opens a pairing window as soon as the API listens.
         public var opensPairingAtStart: Bool
-        /// The pairing methods offered: code and PIN (issue 0101) by default.
-        public var pairingMethods: Set<PairingMethod>
 
         public init(host: String = "0.0.0.0", port: UInt16, keyProtection: FileDeviceKeyStore.Protection = .preferSecureEnclave,
                     oidc: OIDCConfiguration? = nil, advertise: Bool = true, advertiseScope: DiscoveryScope = .allInterfaces,
-                    pairingLimits: PairingCoordinator.Limits = PairingCoordinator.Limits(), opensPairingAtStart: Bool = false,
-                    pairingMethods: Set<PairingMethod> = [.code, .pin]) {
+                    pairingLimits: PairingCoordinator.Limits = PairingCoordinator.Limits(), opensPairingAtStart: Bool = false) {
             self.host = host
             self.port = port
             self.keyProtection = keyProtection
@@ -44,7 +41,6 @@ public struct HostConfiguration: Sendable {
             self.advertiseScope = advertiseScope
             self.pairingLimits = pairingLimits
             self.opensPairingAtStart = opensPairingAtStart
-            self.pairingMethods = pairingMethods
         }
     }
 
@@ -278,8 +274,7 @@ public final class BelfryHost: Sendable {
                                   platform: platform, capabilities: [], instanceID: configuration.instanceID,
                                   instance: configuration.instance)
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
-                                             limits: options.pairingLimits, serverPublicKey: identity.publicKeyBytes,
-                                             methods: options.pairingMethods)
+                                             limits: options.pairingLimits, serverPublicKey: identity.publicKeyBytes)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
                                                         limits: configuration.limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
@@ -632,7 +627,7 @@ final class StatusReporter: Sendable {
         var pairing: BelfryStatusReport.Pairing?
         if let coordinator = api?.pairing {
             pairing = .init(open: await coordinator.isOpen, expiresAt: await coordinator.windowExpiresAt,
-                            waiting: await coordinator.requests.count)
+                            waiting: await coordinator.pinRequest == nil ? 0 : 1)
         }
         let data = await api?.dataHub.connectionStatus() ?? [:]
         let devices = api?.devices.all().sorted { $0.pairedAt < $1.pairedAt }.map {

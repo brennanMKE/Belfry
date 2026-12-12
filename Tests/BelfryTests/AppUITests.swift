@@ -142,7 +142,7 @@ final class FakeServer: ServerStopper, ServerProbe, @unchecked Sendable {
         #expect(values["Ports"] == "web 127.0.0.1:7621 · tailnet 7620 · device API 7622")
         #expect(values["Paired devices"] == "1 device")
         #expect(values["Terminals"] == "3 running (1 agent, 2 user), 1 ended")
-        #expect(values["Pairing"] == "open, 2:05 left · 1 request waiting")
+        #expect(values["Pairing"] == "open, 2:05 left · 1 device pairing")
     }
 
     @Test func listsDataSubscriptionsPerDeviceWithoutParams() {
@@ -183,13 +183,6 @@ final class FakeServer: ServerStopper, ServerProbe, @unchecked Sendable {
 }
 
 @Suite struct PairingDisplayTests {
-    @Test func groupsTheCode() {
-        #expect(PairingDisplay.code("123456") == "123 456")
-        #expect(PairingDisplay.code("012345") == "012 345")
-        #expect(PairingDisplay.code("12345") == "12345")
-        #expect(PairingDisplay.code("12a456") == "12a456")
-    }
-
     @Test func showsTimeLeft() {
         let now = Date(timeIntervalSince1970: 1000)
         #expect(PairingDisplay.remaining(until: now.addingTimeInterval(245), now: now) == "4:05 left")
@@ -198,21 +191,15 @@ final class FakeServer: ServerStopper, ServerProbe, @unchecked Sendable {
     }
 
     @Test func decidesThePollingStep() {
-        let request = LocalPairingRequest(id: "r1", deviceName: "MacBook", keyHash: "ab", code: "123456")
-        let open = LocalPairingState(open: true, expiresAt: .distantFuture, requests: [request])
+        let pin = LocalPINPairing(id: "p1", deviceName: "MacBook", keyHash: "ab", pin: "4821", triesLeft: 3, pinsLeft: 2)
+        let open = LocalPairingState(open: true, expiresAt: .distantFuture, pin: pin)
         let closed = LocalPairingState(open: false)
-        #expect(PairingDisplay.next(after: closed, mayOpen: true, awaitingApproval: false) == .open)
-        #expect(PairingDisplay.next(after: closed, mayOpen: false, awaitingApproval: false) == .pause(PairingDisplay.closedPause))
-        // Already open (say, from the CLI): never reopened, which would cancel its requests.
-        #expect(PairingDisplay.next(after: open, mayOpen: true, awaitingApproval: false) == .waitForChange(known: ["r1", "pin:"]))
-        #expect(PairingDisplay.next(after: open, mayOpen: false, awaitingApproval: true) == .pause(PairingDisplay.awaitingPause))
-    }
-
-    @Test func closesOnlyAWindowTheAppOpened() {
-        #expect(PairingDisplay.closesServerWindow(openedByApp: true, awaitingApproval: false))
-        #expect(!PairingDisplay.closesServerWindow(openedByApp: false, awaitingApproval: false))
-        #expect(!PairingDisplay.closesServerWindow(openedByApp: true, awaitingApproval: true))
-        #expect(PairingDisplay.approvedNotice("MacBook", paired: true) == "Paired MacBook.")
+        #expect(PairingDisplay.next(after: closed, mayOpen: true) == .open)
+        #expect(PairingDisplay.next(after: closed, mayOpen: false) == .pause(PairingDisplay.closedPause))
+        // Already open (say, from the CLI): never reopened, which would cancel a pairing under way.
+        #expect(PairingDisplay.next(after: open, mayOpen: true) == .waitForChange(known: ["pin:p1.2.3"]))
+        #expect(PairingDisplay.next(after: LocalPairingState(open: true), mayOpen: false) == .waitForChange(known: ["pin:"]))
+        #expect(PairingDisplay.pairedNotice("MacBook") == "Paired MacBook.")
     }
 }
 

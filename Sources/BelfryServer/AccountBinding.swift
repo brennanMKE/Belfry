@@ -69,7 +69,7 @@ public struct OIDCConfiguration: Sendable, Equatable {
 
 /// How fresh the caller's sign-in must be.
 public enum AccountNeed: Sendable, Equatable {
-    /// A valid token: listing, observing, the device's own info, pairing.
+    /// A valid token: listing, observing, the device's own info.
     case signedIn
     /// A valid token from a sign-in within `OIDCConfiguration.recentSignIn`: creating,
     /// controlling, ending or forgetting a terminal.

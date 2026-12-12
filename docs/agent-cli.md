@@ -89,11 +89,11 @@ annotate.
 - `pair` and `devices` (issue 0024) are for the person, not agents: `pair` opens a pairing window;
   when a device pairs by PIN (issue 0101) it prints who is pairing (name and key-pin prefix) and
   the 4-digit PIN in large block digits to type on that device, the tries left after each wrong
-  try, and a new PIN, large again, when the old one ran out of tries; for code pairing it shows
-  each request's device name, pin prefix and code and asks `[y/N]`. It ends when a device has
+  try, and a new PIN, large again, when the old one ran out of tries. It ends when a device has
   paired or the window closes. `pair --instance <tag>` pairs with that server (`belfry-beta pair`
-  is `--instance beta`). `pair list` also shows the PIN pairing under way; `pair open|list|
-  confirm <id>|reject <id>|close` script the same steps; `devices` lists paired devices,
+  is `--instance beta`). `pair list` shows the PIN pairing under way; `pair open|list|close`
+  script the same steps (the code-comparison `pair confirm` and `pair reject` were removed in
+  issue 0102); `devices` lists paired devices,
   `devices permissions <pin> +name -name` changes them, `devices unpair <pin>` removes one. All
   but `devices` (list) need stdin and stdout to be a terminal and are refused by the server from
   any process inside an `agent` terminal (docs/batty-integration.md, "Pairing and devices from the

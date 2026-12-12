@@ -43,17 +43,19 @@ What Batty relies on from Belfry. Kept current with every protocol or API change
 - `swift test` uses in-memory keys and temporary files only; nothing needs an entitlement.
 - Server: `try BelfryServer.Configuration(host:port:identity: deviceIdentity, info:)` (issue
   0019; throws if the identity can't be used for TLS). Client: `BelfryClient(baseURL:serverPin:
-  identity: deviceIdentity, token:)`; `BelfryPairing.start(baseURL:identity:deviceName:)` already
+  identity: deviceIdentity, token:)`; `BelfryPINPairing.start(baseURL:identity:deviceName:)`
   takes a `DeviceIdentity`. None of these needs `import NetworkTransport` or a PhotonHTTP
   dependency. The `TLSIdentity?` and `SecIdentity?` initializers remain (a nil identity is
   cleartext, for tests).
 
 ## Pairing
 
-Two ways, both over the same mutual-TLS pairing connection and the same window. **PIN pairing**
-(issue 0101) is the one to build on: the server shows a 4-digit PIN and the user types it on the
-client, like AirPlay with an Apple TV. **Code pairing** (both screens show a 6-digit code and both
-users confirm) is kept unchanged until Batty Beta has switched (issue 0102), then removed.
+One way: **PIN pairing** (issue 0101), over a mutual-TLS pairing connection while the server's
+pairing window is open. The server shows a 4-digit PIN and the user types it on the client, like
+AirPlay with an Apple TV. The older code comparison (both screens showed a 6-digit code and both
+users confirmed; `/v1/pairing`, `BelfryPairing`, `PairingCode`) was removed in issue 0102 with no
+backward compatibility. Devices paired either way stay paired: the paired-device stores are
+unchanged.
 
 ### PIN pairing (issue 0101)
 
@@ -112,8 +114,7 @@ machine in the middle gets one online guess per try and can't test PINs offline.
   account-bound server too (`AccountGate` treats `/v1/pairing/pin` and everything under it like
   `GET /v1/info`): the PIN proves presence at the server, and a client can't hold the owner's token
   for a server it hasn't paired with. The token still guards everything else, so a newly paired key
-  without it gets `401` on every terminal route and stream. (Code pairing still needs the token
-  until issue 0102 removes it.)
+  without it gets `401` on every terminal route and stream.
 - **Wire** (JSON, `Data` as base64), capability `pairing.pin` (`ServerCapability.pairingPIN`),
   Bonjour TXT `pairing=pin` (`BelfryServiceTXT.offersPINPairing`):
   - `POST /v1/pairing/pin` `PINPairingStartRequest { deviceName }` → `201 PINPairingStartResponse {
@@ -131,12 +132,14 @@ machine in the middle gets one online guess per try and can't test PINs offline.
   - The SPAKE2+ Context is the label `belfry-pin-pairing-v1 SPAKE2+-P256-SHA256-HKDF-SHA256-HMAC-SHA256`,
     then length-prefixed SHA-256 of the client key and of the server key, `serverName` and
     `pairingID`; each side takes both keys from the TLS connection, never from a body.
-- **Server:** `PairingCoordinator(serverName:serverPin:devices:limits:serverPublicKey:methods:)`.
+- **Server:** `PairingCoordinator(serverName:serverPin:devices:limits:serverPublicKey:)` with the
+  same `PairedDeviceStore` the server uses, passed as `BelfryServer(..., pairing:)`.
   `serverPublicKey` is the server's device key (X9.63, `DeviceIdentity.publicKeyBytes`); PIN
-  pairing is offered only with it and when `methods` (default `[.code, .pin]`) has `.pin`
-  (`offersPIN`). `[.code]` serves a code-only server: no `pairing.pin` capability, 404
-  `notOffered` on the PIN routes. `BelfryHost.Configuration.API.pairingMethods` passes it through.
-  `BelfryServer.servedInfo` is `GET /v1/info` as served (capabilities included).
+  pairing is offered only with it (`offersPIN`). Without it the server lists no `pairing.pin` and
+  answers 404 `notOffered` on the PIN routes. `open()` starts the window (`Limits.window`, 120 s),
+  `close()` ends it, a completed pairing closes it. A new device gets `DevicePermissions.standard`;
+  re-pairing a known key keeps its permissions. `BelfryServer.servedInfo` is `GET /v1/info` as
+  served (capabilities included).
 - **Server UI and tests:** `events()` sends `.pinIssued(PINRequest)` when a device asks and again
   when a new PIN replaces the old one (same `id`), `.pinTryFailed(id:triesLeft:)` per wrong try,
   then `.paired`, `.failed(id, .cancelled | .expired | .storeFailed)` or `.closed`. `PINRequest {
@@ -153,26 +156,8 @@ machine in the middle gets one online guess per try and can't test PINs offline.
   its PIN when the screen locks. The local tier's `LocalPairingState.pin` (`LocalPINPairing`)
   carries it (see "Pairing and devices from the local tier").
 
-### Code pairing (kept until issue 0102)
+### Stores, unpairing and TLS
 
-Built and tested (issues 0008, 0007), including pairing a new device over mutual TLS.
-
-- Server: create a `PairingCoordinator(serverName:serverPin:devices:)` with the same
-  `PairedDeviceStore` the server uses, and pass it as `BelfryServer(..., pairing:)`. Pairing is
-  refused (`409`) unless the user has opened it: `open()` starts a 2-minute window
-  (`Limits(window:maxAttempts:)`, default 120 s and 5 attempts; more attempts get `429`);
-  `close()` ends it; a completed pairing closes it (one device per window).
-- Server UI: subscribe to `events()` (`opened`, `request(Request)`, `clientConfirmed`,
-  `paired(PairedDevice)`, `failed(id, PairingError)`, `closed`). Show each `Request`'s
-  `deviceName` and `code`, then call `confirm(id)` or `reject(id)`. `requests` lists the ones
-  waiting. A new device gets `DevicePermissions.standard`; re-pairing a known key keeps its
-  permissions.
-- Client: `BelfryPairing.start(baseURL:identity:deviceName:)` runs the exchange up to the code.
-  Show `pairing.code` and `pairing.serverName`; when the user confirms, `try await
-  pairing.confirm()` waits for the server's user (until the window closes) and returns the
-  server as a `PairedDevice` with no permissions; on mismatch, `await pairing.cancel()`. A
-  rejection or expiry throws `BelfryClientError.http(409, reason)`. From then on use
-  `BelfryClient(baseURL:serverPin: pairing.serverPin, identity:)`.
 - Keep two stores on each Mac: the devices allowed to use this Mac's server, and the servers
   this Mac paired with. Pairing with a server never lets that server in.
   `FilePairedDeviceStore(url:)` persists either as JSON (0600 file in a 0700 folder, for example
@@ -182,30 +167,15 @@ Built and tested (issues 0008, 0007), including pairing a new device over mutual
   place, bad JSON), rather than starting empty. `save` and `remove` are `throws` on the
   `PairedDeviceStore` protocol: a failed write throws `.unwritable` and leaves the store as it
   was. A custom store must do the same.
-- A save failure when pairing completes fails that pairing with `PairingError.storeFailed`:
-  `confirm(id)` or the client's confirm (whichever comes last) throws it, the waiting side gets
-  it too, `events()` sends `failed(id, .storeFailed)`, the window stays open, and the client's
-  `pairing.confirm()` throws `BelfryClientError.http(500, "the server couldn't save the
-  pairing")`.
 - Unpair: `try BelfryServer.unpair(pin)` removes the device and drops its open streams (close code
   1008, "device unpaired"); its next handshake fails, and requests on a connection it already
   has open are refused (`409 not permitted: this device is not paired`), since every request is
   checked against the store. If the store can't be written it throws and drops nothing.
   Client-side unpair is removing the server from the client's store.
-- Wire (all JSON, `Data` as base64): `POST /v1/pairing` `PairingStartRequest { deviceName,
-  publicKey (X9.63), nonceCommitment (SHA-256 of the nonce) }` → `201 PairingStartResponse {
-  pairingID, serverName, serverKeyHash, serverNonce, expiresAt }`; `POST /v1/pairing/{id}/reveal`
-  `PairingRevealRequest { nonce, signature }` → `204`; `POST /v1/pairing/{id}/confirm` →
-  `PairingResult { serverName, serverKeyHash, pairedAt }` (waits for the server's user);
-  `DELETE /v1/pairing/{id}` → `204`. The code is `PairingCode.derive` over both pins and both
-  nonces; the client commits to its nonce before it sees the server's, so a machine in the middle
-  can't search for colliding codes, and signs the transcript with its device key, so it can only
-  pair a key it holds. Over HTTPS the client uses the server key from the handshake and refuses
-  if `serverKeyHash` differs; cleartext is accepted only on loopback (tests).
 - Over TLS (0007): the client presents its device certificate during pairing too (the
-  handshake proves it holds the key, and `start` refuses a request for any other key). While the
+  handshake proves it holds the key, and it is the key paired). While the
   window is open the server's TLS layer also admits keys that aren't paired yet; such a
-  connection reaches only `GET /v1/info` and the pairing routes, and every other request answers
+  connection reaches only `GET /v1/info` and the PIN pairing routes, and every other request answers
   `409 not permitted: this device is not paired` (streams: an `error` frame, then 1008). Once
   paired, the same key works at once, even on the connection it paired on. With the window
   closed an unknown key fails the handshake, as does a connection with no client certificate.
@@ -277,16 +247,15 @@ configured). The browser UI (BelfryWeb) is unchanged. A server without it behave
   `FilePairedDeviceStore` (empty only on ENOENT, otherwise throws), and `AccountStore.update` is
   `throws`. With binding configured and no owner, every request but
   `GET /v1/info` is refused (`409 not permitted: the server's owner hasn't signed in on it`).
-- **Every request but `GET /v1/info`** (terminal routes, `/v1/device`, `/v1/stream`, and every
-  `/v1/pairing` route) needs `Authorization: Bearer <token>`: signed by a key in the issuer's
+- **Every request but `GET /v1/info` and the PIN pairing routes** (terminal routes, `/v1/device`,
+  `/v1/stream`) needs `Authorization: Bearer <token>`: signed by a key in the issuer's
   JWKS, `iss` and `aud` as configured (`azp` too when `aud` has several), `exp` in the future,
   `nbf`/`iat` not in the future (each with the skew), `sub` the owner's. **Plus** the paired device
   key and permissions as before: the token never replaces the device key.
 - **Step-up:** `POST /v1/terminals`, `DELETE /v1/terminals/{id}`, `POST .../forget` and
   `/v1/stream?role=controller` need `auth_time` within `recentSignIn`. Listing, `/v1/device`,
-  observer streams and pairing need only a valid token. Pairing a new device by code needs the owner's
-  token plus the 6-digit code; pairing by PIN (issue 0101) needs no token, since account binding
-  applies only after pairing.
+  observer streams need only a valid token. Pairing by PIN (issue 0101) needs no token, since
+  account binding applies only after pairing.
 - **Refusals** (never 403): `401` with `WWW-Authenticate: Bearer realm="Belfry", ...`
   (`BelfryAuthChallenge`): no `error` for a missing token; `error="invalid_token"` for a
   malformed, badly signed, expired, other-issuer, other-audience or not-the-owner token;
@@ -306,8 +275,7 @@ configured). The browser UI (BelfryWeb) is unchanged. A server without it behave
   sign in. It comes over the pinned TLS connection.
 - **Client:** signing in is the host app's job (Batty's native sign-in); Belfry only attaches
   the token. Pass `token: BelfryTokenProvider` (`@Sendable (BelfryTokenNeed) async throws ->
-  String`) to `BelfryClient(baseURL:serverPin:identity:token:)` and to `BelfryPairing.start(...,
-  token:)`. It is called for every request (cache tokens), with `.signedIn`, or
+  String`) to `BelfryClient(baseURL:serverPin:identity:token:)` (`BelfryPINPairing.start` takes none). It is called for every request (cache tokens), with `.signedIn`, or
   `.recentSignIn(maxAge: nil)` for create, terminate, forget and controller streams. A REST
   request refused with `insufficient_user_authentication` is retried once with
   `.recentSignIn(maxAge: 600)` (the server's window): return a token from a fresh sign-in then.
@@ -882,7 +850,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 
   Bodies other than local create are limited to 64 KiB. A refused stream gets an `error` frame
   (`no terminal <id>`, or the reason) and close 1008 before any replay.
-- **Logging.** Never argv, env, secrets, pairing codes, tokens or terminal input/output.
+- **Logging.** Never argv, env, secrets, pairing PINs, tokens or terminal input/output.
   `LocalCreateRequest`'s descriptions are redacted. See "Logging" under belfry-host.
 - **Provider.** Verbatim spawn, signals and metadata need `LocalPTYProvider`: `createLocal`,
   `signal`, `clientMetadata(for:)`, `setClientMetadata(_:_:)`. `ShellProvider` adopts it: argv as
@@ -1158,7 +1126,7 @@ codes may set a reason later; treat an unknown or missing reason as the plain co
 ## belfry-host (issue 0023)
 
 belfry-host (and Belfry.app's agent, 0026) serves the same paired-device API as BattyGateway, so
-a Batty client connects to a Mac mini with the same `BelfryClient` / `BelfryPairing` code.
+a Batty client connects to a Mac mini with the same `BelfryClient` / `BelfryPINPairing` code.
 
 - One `ShellProvider` (real login shells) behind three front ends: the browser UI (loopback,
   behind Tailscale Serve), the local tier (Unix socket, the `belfry` CLI) and the TLS API. They
@@ -1188,12 +1156,13 @@ a Batty client connects to a Mac mini with the same `BelfryClient` / `BelfryPair
   | Socket | `<data>/run/belfry.sock` | same, in its own data folder |
   | TXT `variant`, log subsystem | `prod`, `co.sstools.Belfry` | `beta`, `co.sstools.Belfry.beta` |
 
-- Pairing: the host's user opens the window and confirms the code on the server Mac, with
-  `belfry pair` (`belfry-beta pair`) in any terminal on that Mac, a Belfry browser shell included
-  (issue 0024; see "Pairing and devices from the local tier"). `belfry-host --pair` still opens a
-  window at startup and asks `[y/N]` on its own stdin when run in a terminal. The client side is
-  unchanged: `BelfryPairing.start(baseURL: https://<mini>:7622, identity:, deviceName:)`, show
-  `code`, `confirm()`, keep `serverPin`, then `BelfryClient(baseURL:serverPin:identity:)`.
+- Pairing: the host's user opens the window and reads the PIN on the server Mac, with
+  `belfry pair` (`belfry-beta pair`) in any terminal on that Mac, a Belfry browser shell included,
+  or Belfry.app's Pair a Device window (issue 0024; see "Pairing and devices from the local
+  tier"). `belfry-host --pair` still opens a window at startup and prints the PIN on its own
+  stdout when run in a terminal. The client side: `BelfryPINPairing.start(baseURL:
+  https://<mini>:7622, identity:, deviceName:)`, `submit(pin:)` with the PIN the user types, keep
+  `serverPin`, then `BelfryClient(baseURL:serverPin:identity:)` (see "Pairing").
 
 ### Pairing and devices from the local tier (issue 0024)
 
@@ -1202,11 +1171,9 @@ server's `PairingCoordinator` and device store (`BelfryLocalAdmin`, BelfryProtoc
 
 | Route | Body → answer |
 |---|---|
-| `GET /v1/local/pairing[?wait=1&known=id,...]` | → `LocalPairingState` (open, expiresAt, requests with device name, key hash and code, and `pin`: the PIN pairing under way with device name, key hash, PIN, tries and PINs left). With `wait`, answers once the window closes or its waiting requests differ from `known`, or after 30 s. A `known` list that has a `pin:` entry (`LocalPairingState.waitKnown`) also wakes on a new PIN or a failed try |
+| `GET /v1/local/pairing[?wait=1&known=...]` | → `LocalPairingState` (open, expiresAt, and `pin`: the PIN pairing under way with device name, key hash, PIN, tries and PINs left). With `wait` and `known` = `LocalPairingState.waitKnown`, answers once the window closes, a PIN is issued or replaced, a try fails or the pairing ends, or after 30 s |
 | `POST /v1/local/pairing/open` | `LocalPairingOpenRequest` (seconds, 10-600; default 120) → `LocalPairingState` |
 | `POST /v1/local/pairing/close` | → 204 |
-| `POST /v1/local/pairing/{id}/confirm` | → `LocalPairingConfirmResponse` (`paired` once the other side confirmed too) |
-| `POST /v1/local/pairing/{id}/reject` | → 204; 404 for an unknown request |
 | `GET /v1/local/devices` | → `[LocalDevice]` (name, key hash, paired/last-connected dates, permission names). Not an admin route |
 | `PUT /v1/local/devices/{keyHash}/permissions` | `LocalDevicePermissionsRequest` (the whole set) → `LocalDevice`; drops the device's streams when a permission is removed |
 | `DELETE /v1/local/devices/{keyHash}` | → 204: unpaired, streams dropped |
@@ -1216,11 +1183,11 @@ server's `PairingCoordinator` and device store (`BelfryLocalAdmin`, BelfryProtoc
 must not be, or descend from, the process of a running terminal of this server whose purpose is
 `agent`. The CLI sends `belfry-admin` only when its stdin and stdout are a terminal, and ignores
 `BELFRY_CLIENT` for these verbs. So an agent started through the local tier (`belfry create`,
-kolo) can't open a window, read codes or confirm its own pairing; a person in an interactive
-shell, a Belfry browser shell included, can. Limits, stated plainly: a same-user process can leave
-its parent chain (re-parent to launchd) or fake a terminal, and an agent the person starts by hand
-in an interactive shell is indistinguishable from the person. The real check is the code: the
-other device's user must confirm it too, so a server-side approval alone pairs nothing.
+kolo) can't open a window or read the PIN; a person in an interactive shell, a Belfry browser
+shell included, can. Limits, stated plainly: a same-user process can leave its parent chain
+(re-parent to launchd) or fake a terminal, and an agent the person starts by hand in an
+interactive shell is indistinguishable from the person. The real check is the PIN: it must be
+typed on the other device, so reading it on the server alone pairs nothing.
 
 ### Logging and status (issue 0029)
 
@@ -1229,8 +1196,8 @@ other device's user must confirm it too, so a server-side approval alone pairs n
   belfry-host and the CLI use `BelfryVariant.logSubsystem` (`co.sstools.Belfry`,
   `co.sstools.Belfry.beta`). Unconfigured (an embedding app such as Batty), it is `Belfry`; Batty
   may call `configure` with its own subsystem.
-- Notice level (persisted): pairing window open/close, each pairing's start, request (code shown,
-  never the code), confirmations by either side, completion and failure with the reason; each TLS
+- Notice level (persisted): pairing window open/close, each pairing's start, each PIN shown (its
+  count, never the PIN), wrong tries, completion and failure with the reason; each TLS
   client handshake (pin prefix; admitted as a paired device, admitted to pair, or refused); TLS
   stream open/close (terminal, role, client, duration); refused requests (status and the message
   sent, never a token); limit refusals; terminal create (id, kind, purpose, creator), exit, forget
@@ -1656,6 +1623,43 @@ revision of https://github.com/brennanMKE/Belfry.
   BelfryClient and BelfryServer now depend on `BelfryPAKE` (swift-crypto). The PIN routes need no
   owner token on an account-bound server (`AccountGate`); everything after pairing still does.
   Code pairing and `BelfryPairing` are unchanged.
+- 2026-12-11: **breaking:** code-comparison pairing removed (issue 0102); PIN pairing (issue 0101)
+  is the only way to pair. No backward compatibility; existing pairings stay valid (the
+  paired-device stores and their format are unchanged, as are unpair and device permissions).
+  Removed:
+  - Wire: `POST /v1/pairing`, `POST /v1/pairing/{id}/reveal`, `POST /v1/pairing/{id}/confirm`,
+    `DELETE /v1/pairing/{id}` (now 404, or 401 first on an account-bound server without a token);
+    there was never a `pairing.code` capability or Bonjour TXT entry, so `pairing.pin` and
+    `pairing=pin` stay the signal. Local tier: `POST /v1/local/pairing/{id}/confirm` and
+    `POST /v1/local/pairing/{id}/reject`; `LocalPairingState.requests` (the field is gone from the
+    JSON; `waitKnown` is now just the `pin:` entry and a wait wakes on PIN changes only).
+  - BelfryClient: `BelfryPairing`, `BelfryPairingError`.
+  - BelfryIdentity: `PairingCode` (`derive`, `makeNonce`, `commitment`, `proofMessage`, `sign`,
+    `verify`, `digits`, `nonceLength`).
+  - BelfryProtocol: `BelfryPaths.pairing`, `pairing(_:)`, `pairingReveal(_:)`, `pairingConfirm(_:)`;
+    `PairingStartRequest`, `PairingStartResponse`, `PairingRevealRequest`; `LocalPairingRequest`,
+    `LocalPairingConfirmResponse`, `BelfryLocalAdmin.confirm(_:)`, `reject(_:)`;
+    `LocalPairingState.init(open:expiresAt:requests:pin:)` loses `requests:`. `PairingResult` stays
+    (the PIN confirm returns it). `BelfryStatusReport.Pairing.waiting` stays and now counts the PIN
+    pairing under way (0 or 1).
+  - BelfryServer: `PairingMethod` and `PairingCoordinator(...methods:)`, `methods`, `offersCode`
+    (PIN pairing is on whenever the coordinator has `serverPublicKey`); `PairingCoordinator.Request`,
+    `requests`, `confirm(_:)`, `reject(_:)`, `start(_:connectionPin:)`, `reveal(_:_:)`,
+    `clientConfirm(_:)`, `cancel(_:)`; events `request` and `clientConfirmed`;
+    `Limits.maxAttempts` (and `Limits.init(maxAttempts:)`); `PairingError` keeps only `cancelled`,
+    `expired` and `storeFailed` (the reasons a PIN pairing reports in `.failed`).
+    `BelfryHost.Configuration.API.pairingMethods`.
+  - BelfryCLIKit: `belfry pair confirm <id>` and `belfry pair reject <id>` (now a usage error);
+    `pair` and `pair list` show only the PIN; `LocalTierClient.confirmPairing(_:)`,
+    `rejectPairing(_:)`. `belfry-host --pair` prints the PIN instead of asking `[y/N]`.
+  - BelfryAppKit: `PairingNotification` (and its Approve/Reject actions and `Response`),
+    `PairingNotificationCenter.post(_: PairingNotification)`, `PairingNotifier.update(requests:
+    windowFrontmost:)`, `plan`, `Plan`, `answered(_:)`, `handled`, `shown`; `PairingDisplay.code`,
+    `awaitingPause`, `closesServerWindow`, `next(after:mayOpen:awaitingApproval:)` (now
+    `next(after:mayOpen:)`), `approvedNotice` (now `pairedNotice`). Belfry.app's Pair a Device
+    window and notifications show only the PIN.
+  **Batty changes:** none beyond #0936, which is PIN-only and no longer calls `BelfryPairing` or
+  the code routes.
 
 ## Later: multiplexed connection
 

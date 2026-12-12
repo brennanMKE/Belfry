@@ -405,7 +405,7 @@ extension String {
         #expect(AccountGate.need(method: .get, path: BelfryPaths.info, query: "") == nil)
         #expect(AccountGate.need(method: .get, path: BelfryPaths.terminals, query: "") == .signedIn)
         #expect(AccountGate.need(method: .get, path: BelfryPaths.device, query: "") == .signedIn)
-        #expect(AccountGate.need(method: .post, path: BelfryPaths.pairing, query: "") == .signedIn)
+        #expect(AccountGate.need(method: .post, path: BelfryPaths.pairingPIN, query: "") == nil)
         #expect(AccountGate.need(method: .post, path: BelfryPaths.terminals, query: "") == .recentSignIn)
         #expect(AccountGate.need(method: .delete, path: BelfryPaths.terminal("t"), query: "") == .recentSignIn)
         #expect(AccountGate.need(method: .post, path: BelfryPaths.forget("t"), query: "") == .recentSignIn)
@@ -537,53 +537,6 @@ final class TokenSource: Sendable {
             let tokens = TokenSource(issuer: issuer)
             _ = try await server.client(book, token: tokens.provider).create(CreateTerminalRequest())
             _ = try await server.client(book).terminals()
-        }
-    }
-
-    @Test func pairingNeedsTheOwnersToken() async throws {
-        let issuer = FakeIssuer(clock: clock)
-        let pairingTests = PairingEndToEndTests()
-        let serverIdentity = try DeviceIdentity.ephemeral(name: "mini")
-        let clientIdentity = try DeviceIdentity.ephemeral(name: "book")
-        let devices = InMemoryPairedDeviceStore()
-        let coordinator = PairingCoordinator(serverName: "mini", serverPin: serverIdentity.pin, devices: devices)
-        let events = await coordinator.events()
-        await coordinator.open()
-        let running = try await PairingServer.start(
-            try pairingTests.makeServer(identity: serverIdentity, devices: devices, tls: true, pairing: coordinator,
-                                        account: issuer.boundBinding()))
-        do {
-            await #expect(throws: BelfryClientError.unauthorized(BelfryAuthChallenge(description: "sign in: this server needs its owner's token"))) {
-                _ = try await BelfryPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook")
-            }
-            let mallory = TokenSource(issuer: issuer, subject: "mallory")
-            await #expect(throws: BelfryClientError.self) {
-                _ = try await BelfryPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook",
-                                                  token: mallory.provider)
-            }
-            #expect(devices.all().isEmpty)
-
-            let serverSide = pairingTests.answer(coordinator, events: events, accept: true)
-            let pairing = try await BelfryPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook",
-                                                        token: TokenSource(issuer: issuer).provider)
-            _ = try await pairing.confirm()
-            #expect(try await serverSide.value == pairing.code)
-            #expect(devices.device(for: clientIdentity.pin)?.name == "MacBook")
-
-            // The newly paired device needs both its key and the owner's token.
-            let tokens = TokenSource(issuer: issuer)
-            let client = BelfryClient(baseURL: running.url, serverPin: pairing.serverPin, identity: clientIdentity,
-                                      token: tokens.provider)
-            let created = try await client.create(CreateTerminalRequest(command: "echo"))
-            #expect(created.creator == .device(name: "MacBook", keyHash: clientIdentity.pin.hex))
-            let anonymous = BelfryClient(baseURL: running.url, serverPin: pairing.serverPin, identity: clientIdentity)
-            await #expect(throws: BelfryClientError.unauthorized(BelfryAuthChallenge(description: "sign in: this server needs its owner's token"))) {
-                _ = try await anonymous.terminals()
-            }
-            try await running.shutdown()
-        } catch {
-            try? await running.shutdown()
-            throw error
         }
     }
 }

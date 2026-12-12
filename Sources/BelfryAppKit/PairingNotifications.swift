@@ -4,54 +4,6 @@ import BelfryProtocol
 import Foundation
 import os
 
-/// One pairing request as a notification: who asks and the code to compare, with Approve and
-/// Reject. Its identifier is the request's id.
-public struct PairingNotification: Sendable, Equatable {
-    public static let category = "belfry.pairing-request"
-    public static let approveAction = "belfry.pairing.approve"
-    public static let rejectAction = "belfry.pairing.reject"
-
-    public let request: LocalPairingRequest
-    public let title: String
-    public let body: String
-
-    public init(request: LocalPairingRequest, variant: BelfryVariant) {
-        self.request = request
-        title = "\(variant.displayName): pairing request"
-        body = "\(request.deviceName) wants to pair. Code \(PairingDisplay.code(request.code)). Approve only if the other device shows the same code."
-    }
-
-    public var identifier: String { request.id }
-
-    /// What the notification carries, so an action answers the request without asking again.
-    public var userInfo: [String: String] {
-        ["id": request.id, "deviceName": request.deviceName, "keyHash": request.keyHash, "code": request.code]
-    }
-
-    public static func request(userInfo: [AnyHashable: Any]) -> LocalPairingRequest? {
-        guard let id = userInfo["id"] as? String, let name = userInfo["deviceName"] as? String,
-              let keyHash = userInfo["keyHash"] as? String, let code = userInfo["code"] as? String else { return nil }
-        return LocalPairingRequest(id: id, deviceName: name, keyHash: keyHash, code: code)
-    }
-
-    /// What a click on the notification or one of its buttons does.
-    public enum Response: Sendable, Equatable {
-        case approve(LocalPairingRequest)
-        case reject(LocalPairingRequest)
-        /// The notification itself: show the Pairing window.
-        case show
-    }
-
-    public static func response(action: String, userInfo: [AnyHashable: Any]) -> Response {
-        guard let request = request(userInfo: userInfo) else { return .show }
-        switch action {
-        case approveAction: return .approve(request)
-        case rejectAction: return .reject(request)
-        default: return .show
-        }
-    }
-}
-
 /// A device pairing by PIN (issue 0101) as a notification: "<device> wants to pair: 1234". With
 /// the screen locked the PIN is left out ("open Pair a Device to see the PIN"), so it never shows on the lock
 /// screen. No actions: a click opens the Pair a Device window, which shows the PIN.
@@ -76,7 +28,7 @@ public struct PINNotification: Sendable, Equatable {
     /// One per pairing: a new PIN replaces the notification in place.
     public var identifier: String { "pin-\(pairing.id)" }
 
-    /// Carries no PIN, so a click (`PairingNotification.response`) only shows the window.
+    /// Carries no PIN: a click only shows the window.
     public var userInfo: [String: String] { ["pinPairing": pairing.id] }
 }
 
@@ -86,7 +38,6 @@ public struct PINNotification: Sendable, Equatable {
 public protocol PairingNotificationCenter: AnyObject {
     /// Asks the user for permission (alerts and sounds); false when refused or unavailable.
     func requestAuthorization() async -> Bool
-    func post(_ notification: PairingNotification) async
     /// Posts or replaces (same identifier) a PIN notification; `silently` for a replacement that
     /// only hides the PIN.
     func post(_ notification: PINNotification, silently: Bool) async
@@ -111,18 +62,14 @@ public struct DefaultsNotificationPermissionStore: NotificationPermissionStore, 
     public func setAskedForPermission() { defaults.set(true, forKey: key) }
 }
 
-/// Posts one notification per waiting pairing request while the Pairing window isn't in front,
-/// and takes each away once its request is gone (approved, rejected, expired or the window
-/// closed). A request seen in the window, or already notified, never gets one later.
+/// Posts a notification for a device pairing by PIN while the Pairing window isn't in front, and
+/// takes it away once the pairing ends, the window closes or the Pairing window comes to the
+/// front. A pairing seen in the window, or already notified, never gets one later.
 @MainActor
 public final class PairingNotifier {
     private let center: any PairingNotificationCenter
     private let permission: any NotificationPermissionStore
     private let variant: BelfryVariant
-    /// Request ids notified or seen in the window; pruned to the waiting ones.
-    public private(set) var handled: Set<String> = []
-    /// Notifications on screen (as far as the app knows).
-    public private(set) var shown: Set<String> = []
     /// The PIN notification on screen, if any.
     public private(set) var shownPIN: PINNotification?
     /// PIN pairings seen in the window or notified; a later PIN for one is notified only if a
@@ -134,35 +81,6 @@ public final class PairingNotifier {
         self.center = center
         self.permission = permission
         self.variant = variant
-    }
-
-    public struct Plan: Sendable, Equatable {
-        public var post: [LocalPairingRequest]
-        public var remove: [String]
-    }
-
-    /// `requests` are the waiting ones; `windowFrontmost` is the Pairing window being key in
-    /// the active app.
-    public static func plan(requests: [LocalPairingRequest], handled: Set<String>, shown: Set<String>,
-                            windowFrontmost: Bool) -> Plan {
-        let waiting = Set(requests.map(\.id))
-        let remove = shown.filter { windowFrontmost || !waiting.contains($0) }.sorted()
-        let post = windowFrontmost ? [] : requests.filter { !handled.contains($0.id) }
-        return Plan(post: post, remove: remove)
-    }
-
-    public func update(requests: [LocalPairingRequest], windowFrontmost: Bool) async {
-        let plan = Self.plan(requests: requests, handled: handled, shown: shown, windowFrontmost: windowFrontmost)
-        if !plan.remove.isEmpty {
-            center.remove(identifiers: plan.remove)
-            shown.subtract(plan.remove)
-        }
-        handled = Set(requests.map(\.id))
-        for request in plan.post {
-            shown.insert(request.id)
-            await center.post(PairingNotification(request: request, variant: variant))
-            Self.logger.info("notified pairing request \(request.id, privacy: .public)")
-        }
     }
 
     /// What to do with the PIN notification.
@@ -209,12 +127,6 @@ public final class PairingNotifier {
             await center.post(notification, silently: silently)
             Self.logger.info("notified PIN pairing \(notification.pairing.id, privacy: .public)")
         }
-    }
-
-    /// The request was answered from a notification or the window.
-    public func answered(_ id: String) {
-        handled.insert(id)
-        if shown.remove(id) != nil { center.remove(identifiers: [id]) }
     }
 
     /// Asks for permission the first time pairing is opened from the app; never again after.

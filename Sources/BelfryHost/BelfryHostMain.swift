@@ -6,7 +6,6 @@ import BelfryShell
 import BelfryWeb
 import Darwin
 import Foundation
-import Synchronization
 
 /// belfry-host's command line. The executable picks the variant (`belfry-host` is `.prod`; there
 /// is no variant flag) and with it the default instance; `--instance <tag>` serves another, and
@@ -178,7 +177,7 @@ public struct HostOptions: Sendable, Equatable {
               --api-port N      the paired-device API (mutual TLS), on every interface (default \(variant.apiPort); 0 picks one)
               --api-off         serve no paired-device API
               --no-advertise    don't advertise the API over Bonjour (_belfry._tcp)
-              --pair            open a pairing window at startup; confirm codes on stdin when it is a terminal
+              --pair            open a pairing window at startup; show the PIN when run in a terminal
               --oidc-issuer URL, --oidc-audience ID
                                 bind the API to the owner's account (off by default; owner kept in <data>/account.json)
 
@@ -290,9 +289,9 @@ public enum BelfryHostMain {
 
         let setupCode = await host.authenticator.currentSetupCode
         let passkeys = await host.authenticator.status(cookieHeader: nil).passkeyCount
-        let prompt = options.pair && isatty(STDIN_FILENO) == 1 ? PairingPrompt(host: host) : nil
+        let showsPIN = options.pair && isatty(STDIN_FILENO) == 1
         while true {
-            await serve(host, options: options, variant: variant, setupCode: setupCode, passkeys: passkeys, prompt: prompt,
+            await serve(host, options: options, variant: variant, setupCode: setupCode, passkeys: passkeys, showsPIN: showsPIN,
                         stop: stop)
             guard let executable = host.pendingHandoff else { break }
             print("\(variant.hostExecutableName): handing off to \(executable)")
@@ -312,7 +311,7 @@ public enum BelfryHostMain {
     }
 
     static func serve(_ host: BelfryHost, options: HostOptions, variant: BelfryVariant, setupCode: String?, passkeys: Int,
-                      prompt: PairingPrompt?, stop: StopSignal) async {
+                      showsPIN: Bool, stop: StopSignal) async {
         do {
             try await host.run(onEvent: { event in
                 switch event {
@@ -324,7 +323,7 @@ public enum BelfryHostMain {
                 case .advertiseFailed(let reason):
                     print("  bonjour    not advertised: \(reason)")
                 case .pairing(let event):
-                    printPairing(event, prompt: prompt, cli: host.configuration.cliCommand)
+                    printPairing(event, showsPIN: showsPIN, cli: host.configuration.cliCommand)
                 }
             }, until: {
                 await stop.wait()
@@ -375,29 +374,20 @@ public enum BelfryHostMain {
         print(lines.joined(separator: "\n"))
     }
 
-    static func printPairing(_ event: PairingCoordinator.Event, prompt: PairingPrompt?, cli: String) {
+    static func printPairing(_ event: PairingCoordinator.Event, showsPIN: Bool, cli: String) {
         switch event {
         case .opened(let expiresAt):
             print("pairing: window open until \(expiresAt.formatted(date: .omitted, time: .standard))")
-        case .request(let request):
-            print("pairing: \"\(request.deviceName)\" (\(request.pin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…) shows code \(request.code)")
-            if let prompt {
-                prompt.offer(request)
-            } else {
-                print("pairing: confirm it with `\(cli) pair` in a terminal on this Mac")
-            }
         case .pinIssued(let request):
             // Under launchd stdout is a log file: the PIN only goes to a person's terminal.
             let who = "\"\(request.deviceName)\" (\(request.keyPin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…)"
-            if prompt != nil {
+            if showsPIN {
                 print("pairing: \(who) wants to pair: type PIN \(request.pin) on it")
             } else {
                 print("pairing: \(who) wants to pair by PIN: see `\(cli) pair` in a terminal on this Mac")
             }
         case .pinTryFailed(_, let triesLeft):
             print("pairing: wrong PIN, \(triesLeft) \(triesLeft == 1 ? "try" : "tries") left")
-        case .clientConfirmed:
-            print("pairing: the other device confirmed the code")
         case .paired(let device):
             print("pairing: paired \"\(device.name)\" (\(device.pin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…)")
         case .failed(_, let error):
@@ -410,44 +400,5 @@ public enum BelfryHostMain {
     static func fail(_ variant: BelfryVariant, _ message: String) -> Never {
         FileHandle.standardError.write(Data("\(variant.hostExecutableName): \(message)\n".utf8))
         exit(2)
-    }
-}
-
-/// Confirms pairing codes typed on this host's terminal, for a host run in the foreground with
-/// `--pair` (`belfry pair` does the same from any terminal on this Mac).
-final class PairingPrompt: Sendable {
-    private let latest = Mutex<PairingCoordinator.Request?>(nil)
-
-    init(host: BelfryHost) {
-        Task.detached { [weak self] in
-            do {
-                for try await line in FileHandle.standardInput.bytes.lines {
-                    guard let self, let request = self.take() else { continue }
-                    let answer = line.trimmingCharacters(in: .whitespaces).lowercased()
-                    if answer == "y" || answer == "yes" {
-                        do {
-                            try await host.pairing?.confirm(request.id)
-                        } catch {
-                            print("pairing: can't confirm: \(error)")
-                        }
-                    } else {
-                        await host.pairing?.reject(request.id)
-                    }
-                }
-            } catch {}
-        }
-    }
-
-    private func take() -> PairingCoordinator.Request? {
-        latest.withLock { current in
-            defer { current = nil }
-            return current
-        }
-    }
-
-    func offer(_ request: PairingCoordinator.Request) {
-        latest.withLock { $0 = request }
-        print("pairing: does \"\(request.deviceName)\" show \(request.code)? [y/N] ", terminator: "")
-        fflush(stdout)
     }
 }

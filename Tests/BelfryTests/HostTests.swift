@@ -229,21 +229,11 @@ struct RunningHost {
             let early = BelfryClient(baseURL: running.apiURL, serverPin: serverPin, identity: book)
             await #expect(throws: (any Error).self) { try await early.info() }
 
-            let events = await pairing.events()
             await pairing.open()
-            let serverSide = Task {
-                var iterator = events.makeAsyncIterator()
-                guard case .request(let request) = await nextEvent(&iterator, where: {
-                    if case .request = $0 { true } else { false }
-                }) else { return "" }
-                try await pairing.confirm(request.id)
-                return request.code
-            }
-            let started = try await BelfryPairing.start(baseURL: running.apiURL, identity: book, deviceName: "Batty on book")
+            let started = try await BelfryPINPairing.start(baseURL: running.apiURL, identity: book, deviceName: "Batty on book")
             #expect(started.serverPin == serverPin)
             #expect(started.serverName == "mini")
-            let server = try await started.confirm()
-            #expect(try await serverSide.value == started.code)
+            let server = try await started.submit(pin: try #require(await pairing.currentPIN))
             #expect(server.pin == serverPin)
             let saved = try FilePairedDeviceStore(url: URL(fileURLWithPath: running.folder + "/paired-devices.json"))
             #expect(saved.device(for: book.pin)?.name == "Batty on book")

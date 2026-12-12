@@ -57,21 +57,17 @@ struct PINTry {
                                        connectionKey: (key ?? client).publicKeyBytes)
     }
 
-    @Test func offersPINOnlyWithTheServersKeyAndTheMethod() {
+    @Test func offersPINOnlyWithTheServersKey() {
         #expect(coordinator.offersPIN)
         #expect(!PairingCoordinator(serverName: "mini", serverPin: server.pin, devices: devices).offersPIN)
-        let codeOnly = PairingCoordinator(serverName: "mini", serverPin: server.pin, devices: devices,
-                                          serverPublicKey: server.publicKeyBytes, methods: [.code])
-        #expect(!codeOnly.offersPIN && codeOnly.offersCode)
     }
 
-    @Test func refusesWhileClosedAndOnACodeOnlyServer() async throws {
+    @Test func refusesWhileClosedAndWithoutTheServersKey() async throws {
         await #expect(throws: PINPairingFailure.notOpen) { _ = try await start() }
-        let codeOnly = PairingCoordinator(serverName: "mini", serverPin: server.pin, devices: devices,
-                                          serverPublicKey: server.publicKeyBytes, methods: [.code])
-        await codeOnly.open()
+        let keyless = PairingCoordinator(serverName: "mini", serverPin: server.pin, devices: devices)
+        await keyless.open()
         await #expect(throws: PINPairingFailure.notOffered) {
-            _ = try await codeOnly.startPIN(PINPairingStartRequest(deviceName: "MacBook"), connectionKey: client.publicKeyBytes)
+            _ = try await keyless.startPIN(PINPairingStartRequest(deviceName: "MacBook"), connectionKey: client.publicKeyBytes)
         }
     }
 
@@ -277,10 +273,10 @@ struct StubTLSServer {
         clientIdentity = try DeviceIdentity.ephemeral(name: "book")
     }
 
-    func coordinator(_ devices: any PairedDeviceStore, methods: Set<PairingMethod> = [.code, .pin],
-                     serverPin: KeyPin? = nil) -> PairingCoordinator {
+    /// `offersPIN` false leaves out the server's key, so PIN pairing isn't served.
+    func coordinator(_ devices: any PairedDeviceStore, offersPIN: Bool = true, serverPin: KeyPin? = nil) -> PairingCoordinator {
         PairingCoordinator(serverName: "mini", serverPin: serverPin ?? serverIdentity.pin, devices: devices,
-                           serverPublicKey: serverIdentity.publicKeyBytes, methods: methods)
+                           serverPublicKey: offersPIN ? serverIdentity.publicKeyBytes : nil)
     }
 
     /// Runs `body` against a TLS BelfryServer with `coordinator`, shutting it down after.
@@ -417,9 +413,9 @@ struct StubTLSServer {
         }
     }
 
-    @Test func aCodeOnlyServerIsNotOfferedAndAnswers404() async throws {
+    @Test func aServerWithoutPINPairingIsNotOfferedAndAnswers404() async throws {
         let devices = InMemoryPairedDeviceStore()
-        let coordinator = coordinator(devices, methods: [.code])
+        let coordinator = coordinator(devices, offersPIN: false)
         await coordinator.open()
         try await withServer(coordinator, devices: devices) { running in
             let anyKey = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
@@ -436,8 +432,6 @@ struct StubTLSServer {
             let (data, response) = try await session.data(for: request)
             #expect((response as? HTTPURLResponse)?.statusCode == 404)
             #expect(try BelfryJSON.decoder().decode(PINPairingRefusal.self, from: data).reason == PINPairingReason.notOffered)
-            // Code pairing still works there.
-            _ = try await BelfryPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook")
         }
         // A server that offers PIN lists the capability.
         let pinServer = self.coordinator(InMemoryPairedDeviceStore())
@@ -446,6 +440,27 @@ struct StubTLSServer {
             let anyKey = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
             let info = try await anyKey.info()
             #expect(info.offers(ServerCapability.pairingPIN))
+        }
+    }
+
+    @Test func theCodeComparisonRoutesAreGone() async throws {
+        let devices = InMemoryPairedDeviceStore()
+        let coordinator = coordinator(devices)
+        await coordinator.open()
+        try await withServer(coordinator, devices: devices) { running in
+            let delegate = PairingTrustDelegate(identity: clientIdentity.secIdentity)
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            for (method, path) in [("POST", "/v1/pairing"), ("POST", "/v1/pairing/p1/reveal"), ("POST", "/v1/pairing/p1/confirm"),
+                                   ("DELETE", "/v1/pairing/p1")] {
+                var request = URLRequest(url: running.url.appending(path: path))
+                request.httpMethod = method
+                request.httpBody = Data("{}".utf8)
+                let (_, response) = try await session.data(for: request)
+                #expect((response as? HTTPURLResponse)?.statusCode == 404, "\(method) \(path)")
+            }
+            #expect(try await BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
+                .info().capabilities?.contains("pairing.code") != true)
         }
     }
 
@@ -493,12 +508,12 @@ struct StubTLSServer {
         }
     }
 
-    @Test func thePINRoutesNeedNoTokenAndCodePairingStillDoes() {
+    @Test func thePINRoutesNeedNoTokenAndEverythingElseDoes() {
         #expect(AccountGate.need(method: .post, path: BelfryPaths.pairingPIN, query: "") == nil)
         #expect(AccountGate.need(method: .post, path: BelfryPaths.pairingPINShare("p"), query: "") == nil)
         #expect(AccountGate.need(method: .post, path: BelfryPaths.pairingPINConfirm("p"), query: "") == nil)
         #expect(AccountGate.need(method: .delete, path: BelfryPaths.pairingPIN("p"), query: "") == nil)
-        #expect(AccountGate.need(method: .post, path: BelfryPaths.pairing, query: "") == .signedIn)
+        #expect(AccountGate.need(method: .post, path: "/v1/pairing", query: "") == .signedIn)
         #expect(AccountGate.need(method: .post, path: "/v1/pairing/pinX", query: "") == .signedIn)
     }
 

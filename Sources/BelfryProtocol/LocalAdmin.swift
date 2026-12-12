@@ -3,10 +3,11 @@
 import Foundation
 
 /// The local tier's pairing and device routes (issue 0024), for `belfry pair` and `belfry
-/// devices`. The server's user confirms pairings here, so every route but `GET devices` is an
-/// admin route: refused (409) unless the request names `BelfryLocalAdmin.client` in
-/// `Belfry-Client`, carries no `Belfry-Secret`, and comes from a process that doesn't descend
-/// from a running `agent` terminal of this server (checked by the socket peer's pid).
+/// devices`. The server's user opens pairing and sees the PIN here, so every route but
+/// `GET devices` is an admin route: refused (409) unless the request names
+/// `BelfryLocalAdmin.client` in `Belfry-Client`, carries no `Belfry-Secret`, and comes from a
+/// process that doesn't descend from a running `agent` terminal of this server (checked by the
+/// socket peer's pid).
 public enum BelfryLocalAdmin {
     /// The `Belfry-Client` of admin requests. The CLI sends it only when stdin and stdout are a
     /// terminal; the server never accepts it from an agent's process tree.
@@ -15,8 +16,8 @@ public enum BelfryLocalAdmin {
     public static let maxWaitSeconds = 30
     public static let windowSeconds = 10...600
 
-    /// GET `LocalPairingState`. `?wait=1&known=id,id` holds the answer until the window closes or
-    /// its waiting requests are no longer `known` (at most `maxWaitSeconds`).
+    /// GET `LocalPairingState`. `?wait=1&known=<waitKnown>` holds the answer until the window
+    /// closes or its PIN pairing is no longer `known` (at most `maxWaitSeconds`).
     public static let pairing = "/v1/local/pairing"
     /// POST `LocalPairingOpenRequest` → `LocalPairingState`: opens (or restarts) the window.
     public static let pairingOpen = "/v1/local/pairing/open"
@@ -33,15 +34,11 @@ public enum BelfryLocalAdmin {
 
     /// GET → `LocalWebSetupCode` (issue 0035): the web UI's one-time setup code for adding a
     /// passkey without one, and whether any passkey exists. Admin, like pairing: the code grants a
-    /// passkey the way a confirmed pairing grants a device.
+    /// passkey the way a pairing PIN grants a device.
     public static let webSetupCode = "/v1/local/admin/web/setup-code"
     /// POST → `LocalWebSetupCode`: replaces the code with a new one (after it was used or locked).
     public static let webSetupCodeNew = "/v1/local/admin/web/setup-code/new"
 
-    /// POST → `LocalPairingConfirmResponse`.
-    public static func confirm(_ id: String) -> String { "\(pairing)/\(id)/confirm" }
-    /// POST → 204.
-    public static func reject(_ id: String) -> String { "\(pairing)/\(id)/reject" }
     /// PUT `LocalDevicePermissionsRequest` → `LocalDevice`; DELETE on `device(_:)` unpairs (204).
     public static func permissions(_ keyHash: String) -> String { "\(device(keyHash))/permissions" }
     public static func device(_ keyHash: String) -> String { "\(devices)/\(keyHash)" }
@@ -53,22 +50,6 @@ public struct LocalPairingOpenRequest: Codable, Sendable, Equatable {
 
     public init(seconds: Int? = nil) {
         self.seconds = seconds
-    }
-}
-
-/// A pairing whose code both screens show, waiting for the server's user.
-public struct LocalPairingRequest: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    public var deviceName: String
-    public var keyHash: String
-    /// Shown to the person to compare with the other screen; never logged.
-    public var code: String
-
-    public init(id: String, deviceName: String, keyHash: String, code: String) {
-        self.id = id
-        self.deviceName = deviceName
-        self.keyHash = keyHash
-        self.code = code
     }
 }
 
@@ -100,25 +81,22 @@ public struct LocalPINPairing: Codable, Sendable, Equatable, Identifiable {
 public struct LocalPairingState: Codable, Sendable, Equatable {
     public var open: Bool
     public var expiresAt: Date?
-    public var requests: [LocalPairingRequest]
-    /// The PIN pairing under way, if any. Nil from servers before issue 0101.
+    /// The PIN pairing under way, if any.
     public var pin: LocalPINPairing?
 
-    public init(open: Bool, expiresAt: Date? = nil, requests: [LocalPairingRequest] = [], pin: LocalPINPairing? = nil) {
+    public init(open: Bool, expiresAt: Date? = nil, pin: LocalPINPairing? = nil) {
         self.open = open
         self.expiresAt = expiresAt
-        self.requests = requests
         self.pin = pin
     }
 
-    /// Prefixes the PIN entry in a wait's `known` list; request ids are UUIDs, so never clash.
+    /// Prefixes the PIN entry in a wait's `known` list.
     public static let pinKnownPrefix = "pin:"
 
-    /// What to pass as `known` to wait for any change: a request coming or going, a PIN issued
-    /// or replaced, a failed try, or the window closing. Callers that pass only request ids (from
-    /// before issue 0101) aren't woken by PIN changes.
+    /// What to pass as `known` to wait for any change: a PIN issued or replaced, a failed try, the
+    /// pairing ending, or the window closing.
     public var waitKnown: [String] {
-        requests.map(\.id) + [Self.pinKnownPrefix + (pin?.waitToken ?? "")]
+        [Self.pinKnownPrefix + (pin?.waitToken ?? "")]
     }
 }
 
@@ -136,15 +114,6 @@ public struct LocalDevice: Codable, Sendable, Equatable {
         self.pairedAt = pairedAt
         self.lastConnectedAt = lastConnectedAt
         self.permissions = permissions
-    }
-}
-
-/// `paired` is set once the other device's user has confirmed too; nil while that is awaited.
-public struct LocalPairingConfirmResponse: Codable, Sendable, Equatable {
-    public var paired: LocalDevice?
-
-    public init(paired: LocalDevice?) {
-        self.paired = paired
     }
 }
 

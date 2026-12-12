@@ -5,14 +5,6 @@ import BelfryPAKE
 import BelfryProtocol
 import Foundation
 
-/// How a server lets devices pair.
-public enum PairingMethod: String, Sendable, Hashable, CaseIterable {
-    /// Both screens show a 6-digit code and both users confirm (`/v1/pairing`).
-    case code
-    /// The server shows a 4-digit PIN that the user types on the device (`/v1/pairing/pin`).
-    case pin
-}
-
 /// Why a PIN pairing request was refused. `BelfryServer` answers each with a `PINPairingRefusal`.
 public enum PINPairingFailure: Error, Sendable, Equatable {
     /// The server doesn't offer PIN pairing (404).
@@ -82,10 +74,8 @@ public enum PINPairingFailure: Error, Sendable, Equatable {
 }
 
 extension PairingCoordinator {
-    /// Whether PIN pairing is served: `methods` has `.pin` and the server's key is known.
-    public nonisolated var offersPIN: Bool { methods.contains(.pin) && serverPublicKey != nil }
-
-    public nonisolated var offersCode: Bool { methods.contains(.code) }
+    /// Whether PIN pairing is served: the server's key is known.
+    public nonisolated var offersPIN: Bool { serverPublicKey != nil }
 
     /// The PIN showing now, nil when no device is pairing by PIN. For tests and UIs.
     public var currentPIN: String? { pinState?.pin }

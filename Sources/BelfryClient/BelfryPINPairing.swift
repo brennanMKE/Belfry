@@ -4,6 +4,7 @@ import BelfryIdentity
 import BelfryPAKE
 import BelfryProtocol
 import Foundation
+import Security
 import Synchronization
 
 public enum BelfryPINPairingError: Error, Sendable, Equatable {
@@ -256,5 +257,64 @@ public final class BelfryPINPairing: Sendable {
         if status == 429 { return .rateLimited }
         let message = refusal?.reason ?? (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? ""
         return .http(status: status, reason: message)
+    }
+}
+
+/// Accepts whatever key the server presents and records it, for the PIN exchange to bind and
+/// confirm. Used only by `BelfryPINPairing`; every other connection pins a known key
+/// (`PinningDelegate`).
+final class PairingTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, Sendable {
+    nonisolated(unsafe) let identity: SecIdentity
+    private let observed = Mutex<KeyPin?>(nil)
+    private let observedBytes = Mutex<Data?>(nil)
+    private let refusedChange = Mutex(false)
+
+    init(identity: SecIdentity) {
+        self.identity = identity
+    }
+
+    var observedPin: KeyPin? { observed.withLock { $0 } }
+    /// The server's key from the first handshake, X9.63: what PIN pairing binds into the PAKE.
+    var observedKey: Data? { observedBytes.withLock { $0 } }
+    /// A later handshake presented a different key, and was cancelled.
+    var sawKeyChange: Bool { refusedChange.withLock { $0 } }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
+        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        handle(challenge)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge) async
+        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        handle(challenge)
+    }
+
+    private func handle(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        switch challenge.protectionSpace.authenticationMethod {
+        case NSURLAuthenticationMethodServerTrust:
+            guard let trust = challenge.protectionSpace.serverTrust,
+                  let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+                  let leaf = chain.first, let key = SecCertificateCopyKey(leaf),
+                  let bytes = SecKeyCopyExternalRepresentation(key, nil) as Data? else {
+                return (.cancelAuthenticationChallenge, nil)
+            }
+            let pin = KeyPin(publicKeyBytes: bytes)
+            // One server per pairing: a different key later in the exchange fails it.
+            let accepted = observed.withLock { current in
+                if let current { return current == pin }
+                current = pin
+                observedBytes.withLock { $0 = bytes }
+                return true
+            }
+            guard accepted else {
+                refusedChange.withLock { $0 = true }
+                return (.cancelAuthenticationChallenge, nil)
+            }
+            return (.useCredential, URLCredential(trust: trust))
+        case NSURLAuthenticationMethodClientCertificate:
+            return (.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
+        default:
+            return (.performDefaultHandling, nil)
+        }
     }
 }

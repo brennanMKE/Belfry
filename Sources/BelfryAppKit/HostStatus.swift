@@ -59,6 +59,6 @@ public enum HostStatus: Sendable, Equatable {
         return nil
     }
 
-    /// Pairing requests waiting for the server's user, for a badge on the menu item.
+    /// Devices pairing now (0 or 1), for a badge on the menu item.
     public var waitingPairings: Int { report?.pairing?.waiting ?? 0 }
 }

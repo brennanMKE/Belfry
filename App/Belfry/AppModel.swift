@@ -26,7 +26,7 @@ final class AppModel {
     /// Who started the running host; nil until launchd has been asked (or nothing runs).
     private(set) var origin: ServerOrigin?
     private(set) var pairing: LocalPairingState?
-    /// The last approval's outcome, shown under the requests.
+    /// The device that paired while the window showed.
     private(set) var pairingNotice: String?
     private(set) var devices: [LocalDevice] = []
     private(set) var legacyTerminals: Int?
@@ -54,8 +54,6 @@ final class AppModel {
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var pairingWatch: Task<Void, Never>?
     @ObservationIgnored private var openedPairing = false
-    /// Approved on this Mac, still confirming on the device: key hash → name.
-    @ObservationIgnored private var awaiting: [String: String] = [:]
     /// Devices seen pairing by PIN while the window shows: key hash → name.
     @ObservationIgnored private var pinDevices: [String: String] = [:]
     private static let logger = Logger(subsystem: AppVariant.current.bundleIdentifier, category: "app")
@@ -71,10 +69,7 @@ final class AppModel {
         updater = Updater()
         let center: any PairingNotificationCenter = readOnly ? NoNotifications() : UserNotificationCenter()
         notifier = PairingNotifier(center: center, permission: DefaultsNotificationPermissionStore(), variant: variant)
-        (center as? UserNotificationCenter)?.onResponse = { [weak self] response in
-            guard let self else { return }
-            if response == .show { showWindow(.pairing) } else { Task { await self.handle(response) } }
-        }
+        (center as? UserNotificationCenter)?.onClick = { [weak self] in self?.showWindow(.pairing) }
         if !readOnly { observeScreenLock() }
         if BelfryVariant(bundleIdentifier: Bundle.main.bundleIdentifier) != variant {
             Self.logger.fault("bundle id \(Bundle.main.bundleIdentifier ?? "-", privacy: .public) doesn't match the \(self.variant.rawValue, privacy: .public) build")
@@ -213,8 +208,8 @@ final class AppModel {
     // MARK: - Pairing
 
     /// Watches the server's pairing state while the window shows, opening the server's window
-    /// first when it's closed and `mayOpen` (never when it's already open: that would cancel its
-    /// requests).
+    /// first when it's closed and `mayOpen` (never when it's already open: that would cancel a
+    /// pairing under way).
     func startPairing(mayOpen: Bool = true) {
         pairingWatch?.cancel()
         pairingWatch = Task { [weak self] in await self?.watchPairing(mayOpen: mayOpen) }
@@ -238,13 +233,11 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 pairing = state
                 lastError = nil
-                await notifier.update(requests: state.open ? state.requests : [], windowFrontmost: pairingWindowFrontmost())
                 await notifier.updatePIN(state.open ? state.pin : nil, windowFrontmost: pairingWindowFrontmost(),
                                          screenLocked: screenLocked())
                 if let pin = state.pin { pinDevices[pin.keyHash] = pin.deviceName }
                 if !pinDevices.isEmpty { await checkPINPaired(windowOpen: state.open) }
-                if !awaiting.isEmpty { await checkAwaited(windowOpen: state.open) }
-                let next = PairingDisplay.next(after: state, mayOpen: mayOpen, awaitingApproval: !awaiting.isEmpty)
+                let next = PairingDisplay.next(after: state, mayOpen: mayOpen)
                 mayOpen = false
                 step = next
                 if case .pause(let pause) = next { try await Task.sleep(for: pause) }
@@ -264,31 +257,16 @@ final class AppModel {
         guard !windowOpen, let paired = try? await client.devices() else { return }
         devices = paired
         if let name = pinDevices.first(where: { entry in paired.contains { $0.keyHash == entry.key } })?.value {
-            pairingNotice = PairingDisplay.approvedNotice(name, paired: true)
+            pairingNotice = PairingDisplay.pairedNotice(name)
         }
         pinDevices.removeAll()
-    }
-
-    /// Reports approved devices that finished pairing, and those the window closed on.
-    private func checkAwaited(windowOpen: Bool) async {
-        guard let paired = try? await client.devices() else { return }
-        devices = paired
-        for (hash, name) in awaiting where paired.contains(where: { $0.keyHash == hash }) {
-            awaiting[hash] = nil
-            pairingNotice = PairingDisplay.approvedNotice(name, paired: true)
-        }
-        if !windowOpen, let name = awaiting.values.first {
-            awaiting.removeAll()
-            pairingNotice = "\(name) didn't finish pairing before the window closed."
-        }
     }
 
     func stopPairing() {
         pairingWatch?.cancel()
         pairingWatch = nil
-        let close = !readOnly && PairingDisplay.closesServerWindow(openedByApp: openedPairing, awaitingApproval: !awaiting.isEmpty)
+        let close = !readOnly && openedPairing
         openedPairing = false
-        awaiting.removeAll()
         pinDevices.removeAll()
         pairing = nil
         pairingNotice = nil
@@ -298,41 +276,10 @@ final class AppModel {
         }
     }
 
-    func confirm(_ request: LocalPairingRequest) async {
-        guard !readOnly else { return }
-        do {
-            let response = try await client.confirmPairing(request.id)
-            notifier.answered(request.id)
-            pairing?.requests.removeAll { $0.id == request.id }
-            if let device = response.paired {
-                pairingNotice = PairingDisplay.approvedNotice(device.name, paired: true)
-                await loadDevices()
-            } else {
-                awaiting[request.keyHash] = request.deviceName
-                pairingNotice = PairingDisplay.approvedNotice(request.deviceName, paired: false)
-            }
-            lastError = nil
-        } catch {
-            lastError = Self.describe(error)
-        }
-    }
-
-    func reject(_ request: LocalPairingRequest) async {
-        guard !readOnly else { return }
-        do {
-            try await client.rejectPairing(request.id)
-            notifier.answered(request.id)
-            pairing?.requests.removeAll { $0.id == request.id }
-            pairingNotice = "Rejected \(request.deviceName)."
-        } catch {
-            lastError = Self.describe(error)
-        }
-    }
-
     // MARK: - Pairing notifications
 
-    /// While the server's pairing window is open, follows its requests so each one that arrives
-    /// while the Pairing window isn't in front gets a notification; clears them once it closes.
+    /// While the server's pairing window is open, follows it so a PIN pairing that starts while
+    /// the Pairing window isn't in front gets a notification; clears it once the window closes.
     private func watchForNotifications() {
         guard !readOnly else { return }
         let open = status.report?.pairing?.open == true
@@ -341,9 +288,8 @@ final class AppModel {
                 await self?.followPairingForNotifications()
                 self?.notificationWatch = nil
             }
-        } else if !open, notificationWatch == nil, !notifier.shown.isEmpty || notifier.shownPIN != nil {
+        } else if !open, notificationWatch == nil, notifier.shownPIN != nil {
             Task {
-                await notifier.update(requests: [], windowFrontmost: pairingWindowFrontmost())
                 await notifier.updatePIN(nil, windowFrontmost: pairingWindowFrontmost(), screenLocked: screenLocked())
             }
         }
@@ -364,20 +310,10 @@ final class AppModel {
         var known: [String]?
         while !Task.isCancelled {
             guard let state = try? await client.pairingState(waitingUnlessChangedFrom: known) else { return }
-            await notifier.update(requests: state.open ? state.requests : [], windowFrontmost: pairingWindowFrontmost())
             await notifier.updatePIN(state.open ? state.pin : nil, windowFrontmost: pairingWindowFrontmost(),
                                      screenLocked: screenLocked())
             guard state.open else { return }
             known = state.waitKnown
-        }
-    }
-
-    /// Approve or Reject from a notification: the same routes as the Pairing window.
-    func handle(_ response: PairingNotification.Response) async {
-        switch response {
-        case .approve(let request): await confirm(request)
-        case .reject(let request): await reject(request)
-        case .show: break
         }
     }
 

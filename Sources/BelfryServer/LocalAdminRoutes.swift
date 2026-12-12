@@ -32,25 +32,21 @@ enum LocalAdmin {
 
     static func state(_ pairing: PairingCoordinator) async -> LocalPairingState {
         await pairing.expireIfNeeded()
-        let requests = await pairing.requests.sorted { $0.id < $1.id }.map {
-            LocalPairingRequest(id: $0.id, deviceName: $0.deviceName, keyHash: $0.pin.hex, code: $0.code)
-        }
         let pin = await pairing.pinRequest.map {
             LocalPINPairing(id: $0.id, deviceName: $0.deviceName, keyHash: $0.keyPin.hex, pin: $0.pin,
                             triesLeft: $0.triesLeft, pinsLeft: $0.pinsLeft)
         }
-        return LocalPairingState(open: await pairing.isOpen, expiresAt: await pairing.windowExpiresAt, requests: requests,
-                                 pin: pin)
+        return LocalPairingState(open: await pairing.isOpen, expiresAt: await pairing.windowExpiresAt, pin: pin)
     }
 
-    /// The state once the window has closed or its waiting requests aren't `known`, or after
-    /// `BelfryLocalAdmin.maxWaitSeconds` whatever it is.
+    /// The state once the window has closed or its PIN pairing isn't `known` (a PIN issued or
+    /// replaced, a failed try, the pairing ending), or after `BelfryLocalAdmin.maxWaitSeconds`
+    /// whatever it is.
     static func wait(_ pairing: PairingCoordinator, known: Set<String>, limit: Duration = .seconds(BelfryLocalAdmin.maxWaitSeconds))
         async -> LocalPairingState {
         let events = await pairing.events()
-        let tracksPIN = known.contains { $0.hasPrefix(LocalPairingState.pinKnownPrefix) }
         func changed(_ state: LocalPairingState) -> Bool {
-            !state.open || Set(tracksPIN ? state.waitKnown : state.requests.map(\.id)) != known
+            !state.open || Set(state.waitKnown) != known
         }
         let now = await state(pairing)
         if changed(now) { return now }

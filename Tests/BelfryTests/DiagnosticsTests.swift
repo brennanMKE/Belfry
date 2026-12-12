@@ -18,13 +18,11 @@ import Testing
         #expect(BelfryVariant.beta.logSubsystem == "co.sstools.Belfry.beta")
     }
 
-    @Test func pairingLinesNeverCarryTheCodeOrTheWholeKey() {
-        let code = "482913"
-        let id = UUID().uuidString
+    @Test func pairingLinesNeverCarryThePINOrTheWholeKey() {
+        let pin = "4829"
+        let id = "FACEFEED-EEEE-4EEE-AEEE-EEEEEEEEEEEE"
         let lines = [
             LogText.pairingStarted(id, device: "Batty on book", pinHex: fullHash),
-            LogText.pairingRequest(id, device: "Batty on book", pinHex: fullHash),
-            LogText.pairingConfirmed(id, by: "server's user"),
             LogText.paired("Batty on book", pinHex: fullHash),
             LogText.pairingFailed(id, PairingCoordinator.reason(.storeFailed("/Users/x/secret/paired-devices.json"))),
             LogText.pairingOpened(seconds: 120),
@@ -33,14 +31,14 @@ import Testing
             LogText.tlsClient(pinHex: fullHash, admitted: nil),
         ]
         for line in lines {
-            #expect(!line.contains(code))
+            #expect(!line.contains(pin))
             #expect(!line.contains(fullHash))
             #expect(!line.contains(id), "a pairing id is shortened")
             #expect(!line.contains("secret"))
         }
-        #expect(lines[1].contains("pin 0123456789abcdef…") && lines[1].contains("\"Batty on book\""))
+        #expect(lines[0].contains("pin 0123456789abcdef…") && lines[0].contains("\"Batty on book\""))
         #expect(lines[0].contains("pairing " + id.prefix(8)))
-        #expect(lines[8].hasSuffix("refused: not paired and pairing is closed"))
+        #expect(lines[6].hasSuffix("refused: not paired and pairing is closed"))
     }
 
     @Test func peerNamesStayOnOneLine() {

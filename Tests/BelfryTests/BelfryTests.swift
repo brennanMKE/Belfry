@@ -56,27 +56,6 @@ import Testing
     }
 }
 
-@Suite struct PairingCodeTests {
-    let server = KeyPin(publicKeyBytes: Data("server".utf8))
-    let client = KeyPin(publicKeyBytes: Data("client".utf8))
-    let nonceA = Data(repeating: 1, count: 32)
-    let nonceB = Data(repeating: 2, count: 32)
-
-    @Test func sameInputsSameCode() {
-        let a = PairingCode.derive(serverPin: server, clientPin: client, serverNonce: nonceA, clientNonce: nonceB)
-        let b = PairingCode.derive(serverPin: server, clientPin: client, serverNonce: nonceA, clientNonce: nonceB)
-        #expect(a == b)
-        #expect(a.count == PairingCode.digits)
-    }
-
-    @Test func machineInTheMiddleChangesTheCode() {
-        let attacker = KeyPin(publicKeyBytes: Data("attacker".utf8))
-        let clientSees = PairingCode.derive(serverPin: attacker, clientPin: client, serverNonce: nonceA, clientNonce: nonceB)
-        let serverSees = PairingCode.derive(serverPin: server, clientPin: attacker, serverNonce: nonceA, clientNonce: nonceB)
-        #expect(clientSees != serverSees)
-    }
-}
-
 @Suite struct ServerHelperTests {
     @Test func parsesQuery() {
         let items = BelfryServer.queryItems("terminal=abc%2D1&role=observer&flag")

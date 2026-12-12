@@ -430,8 +430,8 @@ From the imports and calls in `Sources/`:
 | Dependency | Where | Linux replacement |
 |---|---|---|
 | `os.Logger` | `BelfryProtocol/Logging.swift` and about 25 files | `BelfryLogging.logger(_:)` returns a small Belfry `Logger` on Linux with the same call shape (levels, `privacy:` interpolation). It writes one line per entry to stderr, which journald keeps, and redacts `.private` values. No swift-log dependency. |
-| CryptoKit | `AgentFields`, `KeyPin`, `PairingCode`, `FileDeviceKeyStore`, `JWT`, `WebAuthn`, `WebAuthenticator` | **swift-crypto** (`Crypto`, the same API; `_CryptoExtras` for RSA in `JWT`), a Linux-only dependency picked by `#if canImport(CryptoKit)` |
-| Security `SecKey`, `SecCertificate`, `SecIdentity` | `DeviceIdentity`, `KeyPin`, `SelfSignedCertificate`, `PairingCode`, `FileDeviceKeyStore`, `JWT`, `BelfryClient` | A platform-neutral identity: a `DeviceSigner` (a P-256 key that signs and gives its public key, whether software or Secure Enclave) plus the certificate DER. `SelfSignedCertificate` already builds DER and needs only a signing closure. `KeyPin` hashes the 65 public-key bytes. `SecIdentity` is made only on Apple platforms, at the TLS and URLSession edges. |
+| CryptoKit | `AgentFields`, `KeyPin`, `FileDeviceKeyStore`, `JWT`, `WebAuthn`, `WebAuthenticator` | **swift-crypto** (`Crypto`, the same API; `_CryptoExtras` for RSA in `JWT`), a Linux-only dependency picked by `#if canImport(CryptoKit)` |
+| Security `SecKey`, `SecCertificate`, `SecIdentity` | `DeviceIdentity`, `KeyPin`, `SelfSignedCertificate`, `FileDeviceKeyStore`, `JWT`, `BelfryClient` | A platform-neutral identity: a `DeviceSigner` (a P-256 key that signs and gives its public key, whether software or Secure Enclave) plus the certificate DER. `SelfSignedCertificate` already builds DER and needs only a signing closure. `KeyPin` hashes the 65 public-key bytes. `SecIdentity` is made only on Apple platforms, at the TLS and URLSession edges. |
 | Secure Enclave | `FileDeviceKeyStore`, `BelfryHost` | None on a Pi. The software key file (0600 in a 0700 folder) is the protection. Its format (`0x01` + X9.63 private key) is already portable. |
 | Keychain (`KeychainDeviceKey`) | `DeviceIdentity.swift` (deprecated) | compiled out |
 | TLS identity for PhotonHTTP | `BelfryServer.Configuration(identity:)` | Linux: `TLSIdentity(pkcs12:password:)` from in-memory PEM bytes (the certificate, then the key from swift-crypto's `pemRepresentation`). Nothing is written to disk. |
@@ -477,10 +477,10 @@ x86_64, with OpenSSL).
 
 ### Pairing without the Mac app
 
-Already there. On yoyo, `belfry-beta pair` (or `belfry pair`) shows each request's device name, pin
-prefix and 6-digit code and asks `[y/N]`. Run it over SSH or in a terminal on another Belfry server.
-`belfry-host --pair` does the same on its own stdin. Batty Beta adds `yoyo:7632` by hand or as a
-tailnet candidate and shows the same code. Nothing new is needed beyond the CLI building on Linux.
+Already there. On yoyo, `belfry-beta pair` (or `belfry pair`) shows the pairing device's name, pin
+prefix and the 4-digit PIN to type on it (issues 0101, 0102). Run it over SSH or in a terminal on
+another Belfry server. `belfry-host --pair` prints it on its own stdout. Batty Beta adds `yoyo:7632`
+by hand or as a tailnet candidate and asks for the PIN. Nothing new is needed beyond the CLI building on Linux.
 
 ### Order of work, and the first milestone
 
@@ -488,7 +488,7 @@ tailnet candidate and shows the same code. Nothing new is needed beyond the CLI 
 2. L2: Belfry compiles for Linux under the musl check (logging shim, `canImport` guards, `/proc`
    replacements, `TailnetStatus` moved, Mac-only targets left out).
 3. L3: identity on swift-crypto. Tests check that one key gives byte-identical certificates and
-   pins on both back ends, and that pairing codes match.
+   pins on both back ends.
 4. L4: BelfryShell on Linux: the shim with `pidfd`, `PTYProcess`, hand-off fd listing, systemd
    `ServiceControl`, the CLI's signal numbers.
 5. L5: belfry-host on Linux: `TLSSocketListener`, `--web-off`, the XDG data folder,
@@ -573,7 +573,7 @@ keeps Batty from assuming macOS. **[Batty]** marks a piece that ships with a Bat
 |---|---|---|
 | L1 | PhotonHTTP: mTLS and `peerCertificateChain` on `TLSSocketListener`; tested on yoyo; release 0.0.4; bump the pin | — |
 | L2 | Musl compile check, logging shim, `canImport` guards, `/proc` `ProcessAncestry`, `TailnetStatus` moved, Mac-only targets left out | — |
-| L3 | Identity on swift-crypto: `DeviceSigner`, neutral `DeviceIdentity`, `KeyPin`, `PairingCode`, `FileDeviceKeyStore`, PEM `TLSIdentity`; byte-identical tests on both back ends | — |
+| L3 | Identity on swift-crypto: `DeviceSigner`, neutral `DeviceIdentity`, `KeyPin`, `FileDeviceKeyStore`, PEM `TLSIdentity`; byte-identical tests on both back ends | — |
 | L4 | BelfryShell on Linux: shim (`<pty.h>`, `pidfd`), `PTYProcess`, hand-off fd listing, systemd `ServiceControl`, `tailscale` path, CLI signal numbers | — |
 | L5 | belfry-host and `belfry` on Linux: `TLSSocketListener` API, `--web-off`, XDG data folder, hostname, `scripts/linux/build.sh`, the systemd unit, a Linux section in `docs/batty-integration.md` | — |
 | L6 | Swift on yoyo; the test target builds on Linux; `swift test -j 2` passes | — |

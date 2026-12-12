@@ -48,7 +48,7 @@
         <p>The files that matter are readable only by your user. Terminal scrollback is kept in belfry-host's memory and is gone when the terminal is forgotten or belfry-host stops. The one exception is a restart that keeps your shells: belfry-host hands its state, scrollback included, to the new binary in a file it deletes from the folder before writing, so no other program can open it by name. Web UI sessions also live only in memory. On macOS, Belfry.app keeps a few preferences in user defaults, such as which pairing requests it has already notified you about.</p>
 
         <h2>Logs</h2>
-        <p>On macOS, belfry-host writes to the unified log under the subsystem <code>co.sstools.Belfry</code>. On Linux it will write to standard error, which the systemd journal keeps, with private values redacted. Either way it records pairing steps, connections, refusals, and terminals starting and ending, and never logs terminal input or output, pairing codes or secrets. The logs stay on the server unless you share them.</p>
+        <p>On macOS, belfry-host writes to the unified log under the subsystem <code>co.sstools.Belfry</code>. On Linux it will write to standard error, which the systemd journal keeps, with private values redacted. Either way it records pairing steps, connections, refusals, and terminals starting and ending, and never logs terminal input or output, pairing PINs or secrets. The logs stay on the server unless you share them.</p>
 
         <h2>This website</h2>
         <p>Static pages with no cookies, analytics, trackers or third-party scripts. The web server keeps standard access logs (IP address, time, the page requested, status, size, referrer and browser user agent) for 14 days, then deletes them.</p>

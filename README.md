@@ -9,7 +9,7 @@ Batty, a macOS terminal multiplexer.
 | Product | What it is |
 |---|---|
 | `BelfryProtocol` | REST models, the binary `StreamFrame` format, protocol version negotiation |
-| `BelfryIdentity` | Key pins, pairing codes, paired devices and their permissions |
+| `BelfryIdentity` | Key pins, paired devices and their permissions |
 | `BelfryServer` | REST + WebSocket terminal streams on [PhotonHTTP](https://github.com/brennanMKE/PhotonHTTP), mutual TLS with self-signed, key-pinned certificates; the local tier on a Unix socket for same-user clients (`BelfryLocalServer`) |
 | `BelfryClient` | List, create, attach to (controller or read-only observer), detach from and end terminals on another Mac |
 | `BelfryShell` | A `PTYProvider` that runs the user's shell on real PTYs (the only target that spawns processes) |

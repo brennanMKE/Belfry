@@ -4,10 +4,8 @@ import BelfryAppKit
 import BelfryProtocol
 import SwiftUI
 
-/// While shown, the server's pairing window is open (opened here if it wasn't) and its requests
-/// are watched, so a new one appears by itself. A device pairing by PIN gets the PIN shown large
-/// (a new one replaces it); each code request must match the other device's screen before it is
-/// approved.
+/// While shown, the server's pairing window is open (opened here if it wasn't) and watched, so a
+/// device pairing by PIN appears by itself with the PIN shown large (a new one replaces it).
 struct PairingView: View {
     let model: AppModel
 
@@ -29,13 +27,8 @@ struct PairingView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if let pin = pairing.pin {
                         PINBox(pairing: pin)
-                    }
-                    if pairing.requests.isEmpty && pairing.pin == nil {
-                        HStack { ProgressView().controlSize(.small); Text("Waiting for a device…") }
                     } else {
-                        ForEach(pairing.requests) { request in
-                            RequestRow(request: request, model: model, isDefault: request.id == pairing.requests.first?.id)
-                        }
+                        HStack { ProgressView().controlSize(.small); Text("Waiting for a device…") }
                     }
                 } else {
                     Text("Pairing is closed.").foregroundStyle(.secondary)
@@ -74,36 +67,6 @@ private struct PINBox: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
-            .padding(6)
-        }
-    }
-}
-
-private struct RequestRow: View {
-    let request: LocalPairingRequest
-    let model: AppModel
-    /// One Approve answers Return: the first request's.
-    let isDefault: Bool
-
-    var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(request.deviceName).font(.headline)
-                Text(PairingDisplay.code(request.code))
-                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Code \(request.code.map(String.init).joined(separator: " "))")
-                Text("Approve only if the other device shows the same code.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Spacer()
-                    Button("Reject", role: .destructive) { Task { await model.reject(request) } }
-                    Button("Approve") { Task { await model.confirm(request) } }
-                        .keyboardShortcut(isDefault ? .defaultAction : nil)
-                }
-            }
             .padding(6)
         }
     }

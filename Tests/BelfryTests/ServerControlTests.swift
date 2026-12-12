@@ -323,7 +323,6 @@ final class FakeHost: LocalTierClient, ServerStopper, LaunchdControl, AppOpener,
 /// Records what the notifier asks of Notification Center; never posts anything.
 @MainActor
 final class FakeNotificationCenter: PairingNotificationCenter {
-    var posted: [PairingNotification] = []
     var removed: [String] = []
     var authorizationRequests = 0
 
@@ -332,7 +331,6 @@ final class FakeNotificationCenter: PairingNotificationCenter {
         return true
     }
 
-    func post(_ notification: PairingNotification) async { posted.append(notification) }
     var postedPINs: [(PINNotification, Bool)] = []
     func post(_ notification: PINNotification, silently: Bool) async { postedPINs.append((notification, silently)) }
     func remove(identifiers: [String]) { removed += identifiers }
@@ -345,40 +343,6 @@ final class MemoryPermissionStore: NotificationPermissionStore, @unchecked Senda
 }
 
 @MainActor @Suite struct PairingNotifierTests {
-    let mac = LocalPairingRequest(id: "r1", deviceName: "Brennan's MacBook Air", keyHash: "ab12", code: "123456")
-    let phone = LocalPairingRequest(id: "r2", deviceName: "iPhone", keyHash: "cd34", code: "654321")
-
-    @Test func notifiesEachRequestOnceWhileTheWindowIsntInFront() async {
-        let center = FakeNotificationCenter()
-        let notifier = PairingNotifier(center: center, permission: MemoryPermissionStore(), variant: .beta)
-        await notifier.update(requests: [mac], windowFrontmost: false)
-        await notifier.update(requests: [mac], windowFrontmost: false)
-        await notifier.update(requests: [mac, phone], windowFrontmost: false)
-        #expect(center.posted.map(\.identifier) == ["r1", "r2"])
-        let first = center.posted[0]
-        #expect(first.title == "Belfry Beta: pairing request")
-        #expect(first.body.hasPrefix("Brennan's MacBook Air wants to pair. Code 123 456."))
-        #expect(PairingNotification.request(userInfo: first.userInfo) == mac)
-
-        // Approved, rejected or expired: its notification goes.
-        await notifier.update(requests: [phone], windowFrontmost: false)
-        #expect(center.removed == ["r1"])
-        notifier.answered("r2")
-        #expect(center.removed == ["r1", "r2"] && notifier.shown.isEmpty)
-        await notifier.update(requests: [phone], windowFrontmost: false)
-        #expect(center.posted.count == 2, "an answered request is never notified again")
-    }
-
-    @Test func theWindowInFrontTakesThemAwayAndIsNeverDoubledLater() async {
-        let center = FakeNotificationCenter()
-        let notifier = PairingNotifier(center: center, permission: MemoryPermissionStore(), variant: .prod)
-        await notifier.update(requests: [mac], windowFrontmost: false)
-        await notifier.update(requests: [mac, phone], windowFrontmost: true)
-        #expect(center.posted.map(\.identifier) == ["r1"] && center.removed == ["r1"])
-        await notifier.update(requests: [mac, phone], windowFrontmost: false)
-        #expect(center.posted.count == 1, "seen in the window or notified: not again")
-    }
-
     @Test func aPINIsNotifiedReplacedHiddenWhenLockedAndTakenAway() async {
         let center = FakeNotificationCenter()
         let notifier = PairingNotifier(center: center, permission: MemoryPermissionStore(), variant: .beta)
@@ -388,7 +352,7 @@ final class MemoryPermissionStore: NotificationPermissionStore, @unchecked Senda
         let first = center.postedPINs[0].0
         #expect(first.title == "Belfry Beta: Pair a Device" && first.body == "MacBook wants to pair: 4821")
         #expect(first.identifier == "pin-p1" && first.showsPIN && !center.postedPINs[0].1)
-        #expect(PairingNotification.response(action: "", userInfo: first.userInfo) == .show)
+        #expect(first.userInfo == ["pinPairing": "p1"], "no PIN in what a click hands back")
 
         // A failed try doesn't notify again; a new PIN replaces it in place.
         pin.triesLeft = 2
@@ -427,13 +391,6 @@ final class MemoryPermissionStore: NotificationPermissionStore, @unchecked Senda
         #expect(center.postedPINs.count == 1, "seen in the window: not notified later")
     }
 
-    @Test func plans() {
-        let plan = PairingNotifier.plan(requests: [mac, phone], handled: ["r1"], shown: ["r1", "r9"], windowFrontmost: false)
-        #expect(plan.post == [phone] && plan.remove == ["r9"])
-        let front = PairingNotifier.plan(requests: [mac, phone], handled: [], shown: ["r1"], windowFrontmost: true)
-        #expect(front.post.isEmpty && front.remove == ["r1"])
-    }
-
     @Test func asksForPermissionOnceOnly() async {
         let center = FakeNotificationCenter(), store = MemoryPermissionStore()
         let notifier = PairingNotifier(center: center, permission: store, variant: .beta)
@@ -443,14 +400,6 @@ final class MemoryPermissionStore: NotificationPermissionStore, @unchecked Senda
         let later = PairingNotifier(center: center, permission: store, variant: .beta)
         await later.requestPermissionOnce()
         #expect(center.authorizationRequests == 1)
-    }
-
-    @Test func mapsResponses() {
-        let info = PairingNotification(request: mac, variant: .beta).userInfo
-        #expect(PairingNotification.response(action: PairingNotification.approveAction, userInfo: info) == .approve(mac))
-        #expect(PairingNotification.response(action: PairingNotification.rejectAction, userInfo: info) == .reject(mac))
-        #expect(PairingNotification.response(action: "com.apple.UNNotificationDefaultActionIdentifier", userInfo: info) == .show)
-        #expect(PairingNotification.response(action: PairingNotification.approveAction, userInfo: [:]) == .show)
     }
 }
 

@@ -119,7 +119,7 @@ enum Format {
             + "\(limits.observersPerTerminal) observers a terminal")
         if let pairing = report.pairing {
             if pairing.open, let until = pairing.expiresAt {
-                row("pairing", "open until \(until.formatted(date: .omitted, time: .standard)), \(pairing.waiting) waiting")
+                row("pairing", "open until \(until.formatted(date: .omitted, time: .standard)), \(pairing.waiting) pairing")
             } else {
                 row("pairing", "closed")
             }

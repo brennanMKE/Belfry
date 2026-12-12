@@ -149,7 +149,7 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
     public struct Pairing: Codable, Sendable, Equatable {
         public var open: Bool
         public var expiresAt: Date?
-        /// Requests waiting for the server's user.
+        /// Devices pairing now: 1 while a PIN pairing is under way, else 0.
         public var waiting: Int
 
         public init(open: Bool, expiresAt: Date? = nil, waiting: Int = 0) {

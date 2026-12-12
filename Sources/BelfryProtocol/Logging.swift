@@ -132,7 +132,7 @@ public struct BelfryLogMessage: ExpressibleByStringInterpolation, Sendable {
 }
 
 /// The text of Belfry's persisted log lines, apart from the logging so tests can read it. Takes
-/// only what may be logged: names, ids, key-pin prefixes, purposes, reasons. Never a pairing code,
+/// only what may be logged: names, ids, key-pin prefixes, purposes, reasons. Never a pairing PIN,
 /// secret, token, key, argv, env or terminal input or output.
 package enum LogText {
     /// The length of a key pin's hex prefix in logs and status (the Bonjour TXT prefix length).
@@ -174,15 +174,6 @@ package enum LogText {
 
     package static func pairingStarted(_ id: String, device: String, pinHex: String) -> String {
         "\(pairing(id)) started by \(name(device)) (\(pin(pinHex)))"
-    }
-
-    /// Both screens now show the code; the code itself is never logged.
-    package static func pairingRequest(_ id: String, device: String, pinHex: String) -> String {
-        "\(pairing(id)) request from \(name(device)) (\(pin(pinHex))): code shown, waiting for both users"
-    }
-
-    package static func pairingConfirmed(_ id: String, by side: String) -> String {
-        "\(pairing(id)) confirmed by the \(side)"
     }
 
     package static func paired(_ device: String, pinHex: String) -> String {
