@@ -4,7 +4,13 @@ import BelfryProtocol
 import BelfryServer
 import BelfryShell
 import BelfryWeb
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+@preconcurrency import Glibc
+#elseif canImport(Musl)
+@preconcurrency import Musl
+#endif
 import Foundation
 
 /// belfry-host's command line. The executable picks the variant (`belfry-host` is `.prod`; there
@@ -24,12 +30,20 @@ public struct HostOptions: Sendable, Equatable {
     public var localOnly = false
     public var apiPort: UInt16
     public var apiOff = false
+    /// No browser UI. Always on Linux, where the web UI isn't served yet (issue 0103).
+    public var webOff = HostOptions.webOffByDefault
     public var advertise = true
     public var pair = false
     public var oidcIssuer: String?
     public var oidcAudience: String?
     /// Set only by a hand-off's exec (issue 0025): the fd of the previous image's state.
     public var adoptFD: Int32?
+
+    #if os(macOS)
+    public static let webOffByDefault = false
+    #else
+    public static let webOffByDefault = true
+    #endif
 
     public init(variant: BelfryVariant) {
         self.variant = variant
@@ -118,6 +132,7 @@ public struct HostOptions: Sendable, Equatable {
             case "--local-only": options.localOnly = true
             case "--api-port": options.apiPort = try port(argument)
             case "--api-off": options.apiOff = true
+            case "--web-off": options.webOff = true
             case "--no-advertise": options.advertise = false
             case "--pair": options.pair = true
             case "--oidc-issuer": options.oidcIssuer = try value(argument)
@@ -155,7 +170,7 @@ public struct HostOptions: Sendable, Equatable {
         let data = variant.dataFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
         return """
             usage: \(name) [--instance TAG] [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--socket PATH]
-                   [--local-only] [--api-port N] [--api-off] [--no-advertise] [--pair]
+                   [--local-only] [--api-port N] [--api-off] [--web-off] [--no-advertise] [--pair]
                    [--oidc-issuer URL --oidc-audience ID]
 
             Serves this Mac's shells (\(variant.displayName)) to its owner's browser and paired devices.
@@ -176,6 +191,7 @@ public struct HostOptions: Sendable, Equatable {
               --local-only      no Tailscale: http://localhost:<port> only, for trying it on this Mac
               --api-port N      the paired-device API (mutual TLS), on every interface (default \(variant.apiPort); 0 picks one)
               --api-off         serve no paired-device API
+              --web-off         serve no browser UI (no Tailscale needed)\(webOffByDefault ? "; always on Linux for now" : "")
               --no-advertise    don't advertise the API over Bonjour (_belfry._tcp)
               --pair            open a pairing window at startup; show the PIN when run in a terminal
               --oidc-issuer URL, --oidc-audience ID
@@ -207,11 +223,15 @@ public enum BelfryHostMain {
         }
         // First, so the state file is closed whatever happens next.
         let handedOff = options.adoptFD.map { Handoff.readState(fd: $0) }
-        let serverName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        #if !os(macOS)
+        if options.oidcIssuer != nil { fail(variant, "account binding (--oidc-issuer) isn't supported on Linux yet") }
+        #endif
+        let serverName = Self.serverName()
 
         let owner: String?
         let relyingParty: WebAuthnRelyingParty
-        if options.localOnly {
+        if options.localOnly || options.webOff {
+            // No browser UI to sign in to: no owner, and no Tailscale lookup.
             owner = nil
             relyingParty = WebAuthnRelyingParty(id: "localhost", origin: options.origin ?? "http://localhost:\(options.port)")
         } else {
@@ -249,7 +269,8 @@ public enum BelfryHostMain {
                                               tailnetPort: options.localOnly ? nil : options.tailnetPort, relyingParty: relyingParty, owner: owner, api: api, shell: shell,
                                               instanceID: BelfryHost.handedOffInstanceID(handedOff) ?? ServerInfo.makeInstanceID(),
                                               instance: options.instance,
-                                              registry: registersRunning(options, registry: registry) ? registry : nil)
+                                              registry: registersRunning(options, registry: registry) ? registry : nil,
+                                              servesWeb: !options.webOff)
         let host: BelfryHost
         do {
             host = try BelfryHost(configuration: configuration)
@@ -317,9 +338,11 @@ public enum BelfryHostMain {
                 switch event {
                 case .ready(let ready):
                     printReady(ready, host: host, options: options, setupCode: setupCode, passkeys: passkeys)
+                #if canImport(dnssd)
                 case .advertised(let registration):
                     let configuration = host.configuration
                     print("  bonjour    \(BelfryDiscovery.serviceType) \"\(registration.name)\" variant=\(configuration.variantLabel.rawValue) instance=\(configuration.instance)")
+                #endif
                 case .advertiseFailed(let reason):
                     print("  bonjour    not advertised: \(reason)")
                 case .pairing(let event):
@@ -349,15 +372,19 @@ public enum BelfryHostMain {
     static func printReady(_ ready: BelfryHost.Ready, host: BelfryHost, options: HostOptions, setupCode: String?,
                            passkeys: Int) {
         let configuration = host.configuration
-        var lines = [
-            "\(configuration.variant.displayName) on \(configuration.serverName) (instance \(configuration.instance))",
-            "  listening  \(ready.webAddresses.joined(separator: ", ")) (loopback only)",
-            "  open       \(configuration.relyingParty.origin)",
-            "  owner      \(configuration.owner ?? "anyone on this Mac (--local-only)")",
-            "  passkeys   \(passkeys)",
-            "  setup code \(setupCode ?? "none") (enter it in the browser to add a passkey; also in \(configuration.variantLabel.displayName) app › Status and `\(configuration.cliCommand) web setup-code`)",
-            "  local tier \(ready.socketPath) (BELFRY_SOCKET in its shells, for `\(configuration.cliCommand)`)",
-        ]
+        var lines = ["\(configuration.variant.displayName) on \(configuration.serverName) (instance \(configuration.instance))"]
+        if host.web != nil {
+            lines += [
+                "  listening  \(ready.webAddresses.joined(separator: ", ")) (loopback only)",
+                "  open       \(configuration.relyingParty.origin)",
+                "  owner      \(configuration.owner ?? "anyone on this Mac (--local-only)")",
+                "  passkeys   \(passkeys)",
+                "  setup code \(setupCode ?? "none") (enter it in the browser to add a passkey; also in \(configuration.variantLabel.displayName) app › Status and `\(configuration.cliCommand) web setup-code`)",
+            ]
+        } else {
+            lines.append("  web UI     off")
+        }
+        lines.append("  local tier \(ready.socketPath) (BELFRY_SOCKET in its shells, for `\(configuration.cliCommand)`)")
         if let port = ready.apiPort, let identity = host.identity {
             let paired = host.devices?.all().count ?? 0
             let protection = host.keyProtection.map { $0 == .secureEnclave ? "Secure Enclave" : "software" } ?? "?"
@@ -368,7 +395,7 @@ public enum BelfryHostMain {
         } else {
             lines.append("  device API off")
         }
-        if !options.localOnly {
+        if !options.localOnly, host.web != nil {
             lines.append("  tailnet    tailscale serve --bg --https=\(options.tailnetPort) http://127.0.0.1:\(options.port)")
         }
         print(lines.joined(separator: "\n"))
@@ -395,6 +422,18 @@ public enum BelfryHostMain {
         case .closed:
             print("pairing: window closed")
         }
+    }
+
+    /// The machine's name for `ServerInfo` and pairing: the Mac's computer name, or the host name.
+    static func serverName() -> String {
+        #if os(macOS)
+        return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        #else
+        var buffer = [CChar](repeating: 0, count: 256)
+        guard gethostname(&buffer, buffer.count) == 0 else { return ProcessInfo.processInfo.hostName }
+        let name = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return name.isEmpty ? ProcessInfo.processInfo.hostName : name
+        #endif
     }
 
     static func fail(_ variant: BelfryVariant, _ message: String) -> Never {

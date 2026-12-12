@@ -1,5 +1,6 @@
 // BelfryPINPairing.swift
 
+#if canImport(Security)
 import BelfryIdentity
 import BelfryPAKE
 import BelfryProtocol
@@ -318,3 +319,4 @@ final class PairingTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDe
         }
     }
 }
+#endif

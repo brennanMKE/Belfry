@@ -61,6 +61,8 @@ public struct HostConfiguration: Sendable {
     public var owner: String?
     /// Nil serves no paired-device API.
     public var api: API?
+    /// Serves the browser UI on loopback; off by default on Linux, where it isn't served yet.
+    public var servesWeb: Bool
     /// One set of limits for the whole host: the browser UI, the local tier and the API share
     /// one `TerminalLimiter`.
     public var limits: TerminalLimits
@@ -82,7 +84,8 @@ public struct HostConfiguration: Sendable {
                 instanceID: String = ServerInfo.makeInstanceID(),
                 recordsKeepEnded: TimeInterval = TerminalRecordStore.defaultKeepEnded,
                 recordsClock: @escaping @Sendable () -> Date = { Date() }, instance: String? = nil,
-                registry: BelfryInstanceRegistry? = nil) {
+                registry: BelfryInstanceRegistry? = nil, servesWeb: Bool = true) {
+        self.servesWeb = servesWeb
         self.instance = instance ?? variant.defaultInstance
         self.registry = registry
         self.instanceID = instanceID
@@ -117,7 +120,9 @@ public struct HostConfiguration: Sendable {
 public final class BelfryHost: Sendable {
     public enum Event: Sendable {
         case ready(Ready)
+        #if canImport(dnssd)
         case advertised(BelfryAdvertiser.Registration)
+        #endif
         case advertiseFailed(String)
         case pairing(PairingCoordinator.Event)
     }
@@ -133,7 +138,8 @@ public final class BelfryHost: Sendable {
     public let provider: ShellProvider
     public let limiter: TerminalLimiter
     public let authenticator: WebAuthenticator
-    public let web: BelfryWebServer
+    /// Nil when the browser UI is off (`HostConfiguration.servesWeb`).
+    public let web: BelfryWebServer?
     public let local: BelfryLocalServer
     /// Nil when the API is off.
     public let api: BelfryServer?
@@ -257,14 +263,16 @@ public final class BelfryHost: Sendable {
 
         let limiter = TerminalLimiter(limits: configuration.limits)
         self.limiter = limiter
-        web = try BelfryWebServer(configuration: .init(host: "127.0.0.1", port: configuration.webPort, limits: configuration.limits),
+        web = configuration.servesWeb
+            ? try BelfryWebServer(configuration: .init(host: "127.0.0.1", port: configuration.webPort, limits: configuration.limits),
                                   provider: provider, authenticator: authenticator, limiter: limiter)
+            : nil
 
         let platform = ServerPlatform.current()
         if let options = configuration.api {
             let key = try FileDeviceKeyStore(url: data.appendingPathComponent("device.key"),
                                              protection: options.keyProtection).loadOrCreate()
-            let identity = try DeviceIdentity(privateKey: key.privateKey, name: configuration.serverName)
+            let identity = try DeviceIdentity(key: key, name: configuration.serverName)
             let devices = try FilePairedDeviceStore(url: data.appendingPathComponent("paired-devices.json"))
             Self.applyDefaultPermissions(devices, logger: logger)
             let account = try options.oidc.map {
@@ -343,6 +351,10 @@ public final class BelfryHost: Sendable {
     /// then calls `execHandoff(arguments:)`. Throws 409s: one already under way, or a binary that
     /// can't adopt this host's state (this host keeps running as it was).
     public func requestHandoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse {
+        #if !os(macOS)
+        // Exec hand-off is untested on Linux (issue 0103): refused until it is.
+        throw PTYProviderError.conflict(Self.handoffUnsupported)
+        #else
         let executable = request.executable ?? executablePath
         let claimed = handoff.withLock { phase -> Bool in
             guard case .idle = phase else { return false }
@@ -365,7 +377,10 @@ public final class BelfryHost: Sendable {
         handoffRequested.withLock { $0 }.fire()
         return LocalHandoffResponse(pid: getpid(), executable: executable, running: running, startedAt: startedAt,
                                     handoffs: handoffs.count.withLock { $0 })
+        #endif
     }
+
+    static let handoffUnsupported = "hand-off isn't supported on Linux yet: restart the service instead (that ends every shell)"
 
     /// The binary an accepted hand-off will exec, once `run` has returned for it.
     public var pendingHandoff: String? {
@@ -460,6 +475,10 @@ public final class BelfryHost: Sendable {
     }
 
     static func ownExecutablePath() -> String {
+        #if !canImport(Darwin)
+        if let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe") { return path }
+        return CommandLine.arguments[0]
+        #else
         var size: UInt32 = 0
         _ = _NSGetExecutablePath(nil, &size)
         var buffer = [CChar](repeating: 0, count: Int(size) + 1)
@@ -467,6 +486,7 @@ public final class BelfryHost: Sendable {
         let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         guard !path.hasPrefix("/") else { return (path as NSString).standardizingPath }
         return (FileManager.default.currentDirectoryPath + "/" + path as NSString).standardizingPath
+        #endif
     }
 
     /// `running.json` for `belfry instances` (issue 0096); a failure is logged, never fatal.
@@ -516,24 +536,28 @@ public final class BelfryHost: Sendable {
                 for await event in events { onEvent(.pairing(event)) }
             }
         }
+        #if canImport(dnssd)
         let advertiser = Mutex<BelfryAdvertiser?>(nil)
+        #endif
         let reporter = self.reporter
         let started = LogText.started(variant: configuration.variantLabel.rawValue, instance: configuration.instance, version: BelfryVersion.string,
                                       pinHex: identity?.pin.hex, paired: devices?.all().count)
         let logger = self.logger
         let configuration = self.configuration
         let startedAt = self.startedAt
-        let ready = ReadyCollector(socketPath: configuration.socketPath, expectsAPI: api != nil) { ready in
+        let ready = ReadyCollector(socketPath: configuration.socketPath, expectsAPI: api != nil, expectsWeb: web != nil) { ready in
             reporter.listening.withLock { $0 = ready }
             Self.writeRunning(configuration, ready: ready, startedAt: startedAt, logger: logger)
-            logger.notice("\(started, privacy: .public); web \(ready.webAddresses.joined(separator: ", "), privacy: .public), api \(ready.apiPort.map(String.init) ?? "off", privacy: .public), socket \(ready.socketPath, privacy: .public)")
+            logger.notice("\(started, privacy: .public); web \(ready.webAddresses.isEmpty ? "off" : ready.webAddresses.joined(separator: ", "), privacy: .public), api \(ready.apiPort.map(String.init) ?? "off", privacy: .public), socket \(ready.socketPath, privacy: .public)")
             onEvent(.ready(ready))
         }
         defer {
             watcher.cancel()
             handoffWatcher.cancel()
             pairingEvents?.cancel()
+            #if canImport(dnssd)
             advertiser.withLock { $0?.stop() }
+            #endif
             statusFile.remove()
             configuration.registry?.removeRunning(configuration.instance, pid: getpid())
         }
@@ -547,13 +571,14 @@ public final class BelfryHost: Sendable {
                     throw error
                 }
             }
-            let web = self.web
-            group.addTask {
-                do {
-                    try await web.run(onListening: { ready.webListening($0) }, until: { await stop.wait() })
-                } catch {
-                    stop.fire()
-                    throw error
+            if let web = self.web {
+                group.addTask {
+                    do {
+                        try await web.run(onListening: { ready.webListening($0) }, until: { await stop.wait() })
+                    } catch {
+                        stop.fire()
+                        throw error
+                    }
                 }
             }
             if let api, let options = configuration.api {
@@ -564,6 +589,7 @@ public final class BelfryHost: Sendable {
                     do {
                         try await api.run(onListening: { addresses in
                             let port = addresses.first.flatMap { $0.split(separator: ":").last.flatMap { UInt16($0) } } ?? 0
+                            #if canImport(dnssd)
                             if options.advertise {
                                 let started = BelfryAdvertiser(info: api.servedInfo, port: port, name: name,
                                                                variant: variant, scope: options.advertiseScope)
@@ -577,6 +603,7 @@ public final class BelfryHost: Sendable {
                                     }
                                 }
                             }
+                            #endif
                             Task {
                                 if options.opensPairingAtStart { await api.pairing?.open() }
                                 ready.apiListening(port)
@@ -692,11 +719,13 @@ final class ReadyCollector: Sendable {
     private let state = Mutex(State())
     private let socketPath: String
     private let expectsAPI: Bool
+    private let expectsWeb: Bool
     private let onReady: @Sendable (BelfryHost.Ready) -> Void
 
-    init(socketPath: String, expectsAPI: Bool, onReady: @escaping @Sendable (BelfryHost.Ready) -> Void) {
+    init(socketPath: String, expectsAPI: Bool, expectsWeb: Bool = true, onReady: @escaping @Sendable (BelfryHost.Ready) -> Void) {
         self.socketPath = socketPath
         self.expectsAPI = expectsAPI
+        self.expectsWeb = expectsWeb
         self.onReady = onReady
     }
 
@@ -707,9 +736,9 @@ final class ReadyCollector: Sendable {
     private func update(_ change: (inout State) -> Void) {
         let ready = state.withLock { state -> BelfryHost.Ready? in
             change(&state)
-            guard !state.reported, let web = state.web, state.local, !expectsAPI || state.api != nil else { return nil }
+            guard !state.reported, state.web != nil || !expectsWeb, state.local, !expectsAPI || state.api != nil else { return nil }
             state.reported = true
-            return BelfryHost.Ready(webAddresses: web, socketPath: socketPath, apiPort: state.api)
+            return BelfryHost.Ready(webAddresses: state.web ?? [], socketPath: socketPath, apiPort: state.api)
         }
         if let ready { onReady(ready) }
     }

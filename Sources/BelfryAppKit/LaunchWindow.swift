@@ -1,5 +1,6 @@
 // LaunchWindow.swift
 
+#if os(macOS)
 import Foundation
 
 /// How this launch began, as far as the app can tell.
@@ -78,3 +79,4 @@ public enum UpdateRelaunch {
         return false
     }
 }
+#endif

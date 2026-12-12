@@ -1,5 +1,6 @@
 // TailnetStatus+Discovery.swift
 
+#if canImport(Security)
 import BelfryProtocol
 import Foundation
 
@@ -13,3 +14,4 @@ extension TailnetStatus {
         }
     }
 }
+#endif

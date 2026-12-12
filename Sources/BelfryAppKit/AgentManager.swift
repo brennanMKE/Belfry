@@ -1,5 +1,6 @@
 // AgentManager.swift
 
+#if os(macOS)
 import BelfryCLIKit
 import Foundation
 import Observation
@@ -198,3 +199,4 @@ public final class AgentManager {
         }
     }
 }
+#endif

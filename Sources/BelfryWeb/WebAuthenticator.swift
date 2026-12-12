@@ -1,6 +1,10 @@
 // WebAuthenticator.swift
 
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import BelfryProtocol
 import Foundation
 #if canImport(os)
@@ -443,7 +447,7 @@ public actor WebAuthenticator {
                                                     attributes: [.posixPermissions: 0o700])
             let data = try BelfryWebJSON.encoder().encode(credentials)
             let temporary = folder.appendingPathComponent(".\(url.lastPathComponent).tmp")
-            FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600])
+            _ = FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600])
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
         } catch {
             throw .storage("can't write \(url.path): \(error)")

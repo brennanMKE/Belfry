@@ -1,6 +1,10 @@
 // WebAuthn.swift
 
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 /// Verifies passkey registrations and sign-ins for one relying party: ES256 only, attestation

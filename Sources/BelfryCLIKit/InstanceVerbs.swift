@@ -1,7 +1,13 @@
 // InstanceVerbs.swift
 
 import BelfryProtocol
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 
 // MARK: - instances, urls, instance create|remove (issue 0096)
@@ -108,7 +114,7 @@ extension Command {
         let (state, report, note) = await probe(instance)
         var entry = InstanceEntry(tag: instance.tag, state: state, ports: instance.ports, localOnly: instance.localOnly,
                                   origin: instance.origin, dataFolder: instance.dataFolder.path, socket: instance.socketPath,
-                                  service: instance.launchAgentLabel, builtIn: instance.builtIn, configured: instance.configured,
+                                  service: instance.serviceLabel, builtIn: instance.builtIn, configured: instance.configured,
                                   note: note)
         if let report {
             entry.version = report.version
@@ -280,9 +286,12 @@ extension Command {
         let install = parsed.has("install")
         let overrides = BelfryInstanceRegistry.PortOverrides(tailnet: try port("tailnet-port"), web: try port("port"),
                                                              api: try port("api-port"))
-        // `create <tag> --install` on an instance made earlier installs it.
+        // `create <tag> --install` on an instance made earlier installs it. On Linux prod and beta
+        // have no app to register them, so they install the same way.
         var existing: BelfryInstance?
-        if install, let found = try? registry.instance(tag), found.configured { existing = found }
+        if install, let found = try? registry.instance(tag), found.configured || (found.builtIn && registry.layout == .linux) {
+            existing = found
+        }
         let instance: BelfryInstance
         if let existing {
             instance = existing
@@ -299,7 +308,7 @@ extension Command {
             guard host != nil else {
                 throw CLIFailure(code: .failed, message: "no belfry-host beside \(context.cliName); pass --host-executable <path>")
             }
-            try await requirePerson("install a service", question: "Install and start \(instance.launchAgentLabel)?")
+            try await requirePerson("install a service", question: "Install and start \(instance.serviceLabel)?")
         }
         let reused = FileManager.default.fileExists(atPath: instance.dataFolder.path)
         if existing == nil {
@@ -360,7 +369,7 @@ extension Command {
         do {
             unregistered = try await context.services.uninstall(instance)
         } catch {
-            throw CLIFailure(code: .failed, message: "can't unregister \(instance.launchAgentLabel): \(error)")
+            throw CLIFailure(code: .failed, message: "can't unregister \(instance.serviceLabel): \(error)")
         }
         let target = context.connect(instance.socketPath, BelfryLocalAdmin.client)
         var stoppedPID: Int32?
@@ -386,7 +395,7 @@ extension Command {
                                       dataFolder: deleteData ? nil : instance.dataFolder.path)
         if json { return try BelfryCLI.encode(removed) }
         var lines = ["removed \(tag)"]
-        if unregistered { lines.append("  unregistered \(instance.launchAgentLabel)") }
+        if unregistered { lines.append("  unregistered \(instance.serviceLabel)") }
         if let stoppedPID { lines.append("  stopped pid \(stoppedPID)") }
         lines.append(deleteData ? "  deleted \(registry.folder(tag).path)"
                      : "  kept \(instance.dataFolder.path) (create \(tag) again to reuse its key and pairings)")

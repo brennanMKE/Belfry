@@ -1,5 +1,6 @@
 // PairingNotifications.swift
 
+#if os(macOS)
 import BelfryProtocol
 import Foundation
 import os
@@ -137,3 +138,4 @@ public final class PairingNotifier {
         Self.logger.notice("notification permission \(granted ? "granted" : "not granted", privacy: .public)")
     }
 }
+#endif

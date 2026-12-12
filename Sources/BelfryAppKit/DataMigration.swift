@@ -1,5 +1,6 @@
 // DataMigration.swift
 
+#if os(macOS)
 import Foundation
 import os
 
@@ -94,3 +95,4 @@ public struct DataMigration: Sendable {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
     }
 }
+#endif

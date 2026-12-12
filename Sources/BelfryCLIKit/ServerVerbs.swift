@@ -29,17 +29,17 @@ extension Command {
 
     /// Kickstarts the login item's job; it never registers one.
     func startServer(socket: String) async throws -> String {
-        let label = BelfryInstance.launchAgentLabel(instance)
+        let label = BelfryInstance.serviceLabel(instance)
         let answering = await ServerControl.answeringPID(client)
         switch ServerControl.startPlan(answeringPID: answering, job: await context.launchd.job(label: label)) {
         case .alreadyRunning(let pid):
             return json ? try BelfryCLI.encode(ServerResult(state: "running", pid: pid)) : "already running (pid \(pid))\n"
         case .notRegistered:
-            throw CLIFailure(code: .failed, message: BelfryInstance.isBuiltIn(instance)
+            throw CLIFailure(code: .failed, message: BelfryInstance.isBuiltIn(instance) && BelfryInstanceRegistry.Layout.current == .macOS
                 ? ServerControl.notRegisteredMessage(BelfryInstance.variantLabel(instance))
                 : "\(label) isn't registered: run `\(context.cliName) instance create \(instance) --install` (a person, or with the user's go-ahead), or run belfry-host --instance \(instance) by hand")
         case .unknown:
-            throw CLIFailure(code: .failed, message: "can't ask launchd about \(label)")
+            throw CLIFailure(code: .failed, message: "can't ask \(BelfryInstanceRegistry.Layout.current == .macOS ? "launchd" : "systemd") about \(label)")
         case .kickstart:
             do {
                 try await context.launchd.kickstart(label: label)
@@ -53,7 +53,7 @@ extension Command {
             }
             try await context.sleep(ServerControl.interval)
         }
-        throw CLIFailure(code: .timedOut, message: "launchd started \(label) but nothing answers on \(socket) yet")
+        throw CLIFailure(code: .timedOut, message: "\(BelfryInstanceRegistry.Layout.current == .macOS ? "launchd" : "systemd") started \(label) but nothing answers on \(socket) yet")
     }
 
     /// SIGTERM to the answering server after the checks: not from inside an agent terminal, and

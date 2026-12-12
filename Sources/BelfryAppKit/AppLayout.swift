@@ -1,5 +1,6 @@
 // AppLayout.swift
 
+#if os(macOS)
 import BelfryCLIKit
 import BelfryProtocol
 import Foundation
@@ -87,3 +88,4 @@ extension BelfryVariant {
         self = variant
     }
 }
+#endif

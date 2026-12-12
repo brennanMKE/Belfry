@@ -1,5 +1,6 @@
 // UICheck.swift
 
+#if os(macOS)
 import Foundation
 
 /// Belfry.app's windows, each opened by the same helper from the menu, a reopen or `--ui-check`.
@@ -49,3 +50,4 @@ public struct UICheck: Sendable, Equatable {
         public var exitStatus: Int32 { passed ? 0 : 1 }
     }
 }
+#endif

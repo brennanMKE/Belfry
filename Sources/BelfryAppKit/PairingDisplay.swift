@@ -1,5 +1,6 @@
 // PairingDisplay.swift
 
+#if os(macOS)
 import BelfryProtocol
 import Foundation
 
@@ -48,3 +49,4 @@ public enum PairingDisplay {
         "Paired \(name)."
     }
 }
+#endif

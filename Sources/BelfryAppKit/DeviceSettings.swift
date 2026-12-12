@@ -1,5 +1,6 @@
 // DeviceSettings.swift
 
+#if os(macOS)
 import BelfryIdentity
 import BelfryProtocol
 import Foundation
@@ -41,3 +42,4 @@ public enum LimitRows {
         ]
     }
 }
+#endif

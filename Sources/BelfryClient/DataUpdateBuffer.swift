@@ -1,5 +1,6 @@
 // DataUpdateBuffer.swift
 
+#if canImport(Security)
 import BelfryProtocol
 import Foundation
 import Synchronization
@@ -236,3 +237,4 @@ final class DataUpdateBuffer: Sendable {
         }
     }
 }
+#endif

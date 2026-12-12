@@ -1,5 +1,6 @@
 // UpdateHandoff.swift
 
+#if os(macOS)
 import BelfryCLIKit
 import BelfryProtocol
 import Foundation
@@ -83,3 +84,4 @@ public enum SparkleSettings {
         return URL(string: feed)?.scheme == "https" && !key.isEmpty
     }
 }
+#endif

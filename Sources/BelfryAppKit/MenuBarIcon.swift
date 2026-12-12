@@ -1,5 +1,6 @@
 // MenuBarIcon.swift
 
+#if os(macOS)
 import BelfryProtocol
 import Foundation
 
@@ -47,3 +48,4 @@ public struct MenuBarIcon: Sendable, Equatable {
         }
     }
 }
+#endif

@@ -1,7 +1,13 @@
 // ServerControl.swift
 
 import BelfryProtocol
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import Foundation
 
 /// Stops a running belfry-host by pid. Called only after a person confirmed it (or passed

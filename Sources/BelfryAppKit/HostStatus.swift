@@ -1,5 +1,6 @@
 // HostStatus.swift
 
+#if os(macOS)
 import BelfryCLIKit
 import BelfryProtocol
 import Foundation
@@ -62,3 +63,4 @@ public enum HostStatus: Sendable, Equatable {
     /// Devices pairing now (0 or 1), for a badge on the menu item.
     public var waitingPairings: Int { report?.pairing?.waiting ?? 0 }
 }
+#endif

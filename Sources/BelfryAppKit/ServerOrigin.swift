@@ -1,5 +1,6 @@
 // ServerOrigin.swift
 
+#if os(macOS)
 import BelfryProtocol
 import Foundation
 
@@ -53,3 +54,4 @@ public struct HandStartedServer: Sendable, Equatable {
         "belfry-host (pid \(pid)) was started by hand. The login item can't serve the same ports while it runs."
     }
 }
+#endif

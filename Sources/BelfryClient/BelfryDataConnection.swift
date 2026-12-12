@@ -1,5 +1,6 @@
 // BelfryDataConnection.swift
 
+#if canImport(Security)
 import BelfryProtocol
 import Foundation
 import Synchronization
@@ -644,3 +645,4 @@ final class URLSessionDataSocket: BelfryDataSocket {
         task.maximumMessageSize = bytes
     }
 }
+#endif

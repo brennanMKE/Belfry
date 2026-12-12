@@ -1,5 +1,6 @@
 // Discovery.swift
 
+#if canImport(Security)
 import BelfryIdentity
 import BelfryProtocol
 import dnssd
@@ -208,3 +209,4 @@ private final class BrowserState: @unchecked Sendable {
         }
     }
 }
+#endif

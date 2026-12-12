@@ -1,5 +1,6 @@
 // ServerActions.swift
 
+#if os(macOS)
 import BelfryCLIKit
 import BelfryProtocol
 import Foundation
@@ -46,3 +47,4 @@ public enum StartServerMessage {
         }
     }
 }
+#endif

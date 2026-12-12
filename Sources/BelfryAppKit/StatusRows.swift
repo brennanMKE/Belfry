@@ -1,5 +1,6 @@
 // StatusRows.swift
 
+#if os(macOS)
 import BelfryProtocol
 import Foundation
 
@@ -105,3 +106,4 @@ public struct StatusRows: Sendable, Equatable {
         count == 1 ? "1 \(noun)" : "\(count) \(noun)s"
     }
 }
+#endif

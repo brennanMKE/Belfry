@@ -68,6 +68,7 @@ let package = Package(
             dependencies: [
                 "BelfryProtocol",
                 "BelfryServer",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTP1", package: "PhotonHTTP"),
                 .product(name: "HTTPServer", package: "PhotonHTTP"),
@@ -100,8 +101,12 @@ let package = Package(
         .testTarget(
             name: "BelfryTests",
             dependencies: [
-                "BelfryProtocol", "BelfryIdentity", "BelfryPAKE", "BelfrySystem", "BelfryServer", "BelfryClient", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
+                "BelfryProtocol", "BelfryIdentity", "BelfryPAKE", "BelfrySystem", "BelfryServer", "BelfryShell", "BelfryWeb", "BelfryCLIKit", "BelfryHost",
+                // BelfryClient is URLSession with a SecIdentity: Apple platforms only. Off them, the
+                // suites that reach a server through it are compiled out (issue 0103).
+                .target(name: "BelfryClient", condition: .when(platforms: [.macOS])),
                 .target(name: "BelfryAppKit", condition: .when(platforms: [.macOS])),
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),

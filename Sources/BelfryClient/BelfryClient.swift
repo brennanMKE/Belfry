@@ -1,5 +1,6 @@
 // BelfryClient.swift
 
+#if canImport(Security)
 import BelfryIdentity
 import BelfryProtocol
 import Foundation
@@ -459,3 +460,4 @@ final class PinningDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegat
         }
     }
 }
+#endif

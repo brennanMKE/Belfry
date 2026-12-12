@@ -110,6 +110,11 @@ public struct CLIContext: Sendable {
         let environment = ProcessInfo.processInfo.environment
         let registry = BelfryInstanceRegistry.current(environment: environment)
         let socket = (try? registry.instance(variant.defaultInstance))??.socketPath
+        #if canImport(AppKit)
+        let appOpener: any AppOpener = WorkspaceAppOpener()
+        #else
+        let appOpener: any AppOpener = UnavailableAppOpener()
+        #endif
         return CLIContext(environment: environment, variant: variant, defaultSocket: socket,
                    readStandardInput: { FileHandle.standardInput.readDataToEndOfFile() },
                    isInteractive: { isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1 },
@@ -117,7 +122,7 @@ public struct CLIContext: Sendable {
                        FileHandle.standardOutput.write(Data(text.utf8))
                    },
                    readLine: { await Task.detached { Swift.readLine(strippingNewline: true) }.value },
-                   launchd: launchd, stopper: SignalStopper(), appOpener: WorkspaceAppOpener(), registry: registry,
+                   launchd: launchd, stopper: SignalStopper(), appOpener: appOpener, registry: registry,
                    services: services, tailscale: tailscale, localHostName: LocalHost.bonjourName,
                    portListening: LocalHost.isListening, hostExecutable: LocalHost.sibling(variant.hostExecutableName))
     }

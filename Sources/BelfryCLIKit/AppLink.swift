@@ -1,6 +1,8 @@
 // AppLink.swift
 
+#if canImport(AppKit)
 import AppKit
+#endif
 import BelfryProtocol
 import Foundation
 
@@ -52,6 +54,7 @@ public enum AppOpenerError: Error, Sendable, Equatable {
     case failed(String)
 }
 
+#if canImport(AppKit)
 /// Launch Services, through NSWorkspace: no process is spawned. The URL goes to the app found
 /// for the bundle id, so another app claiming the scheme never gets it.
 public struct WorkspaceAppOpener: AppOpener {
@@ -70,6 +73,7 @@ public struct WorkspaceAppOpener: AppOpener {
         }
     }
 }
+#endif
 
 /// The default outside the executables: tests pass a fake.
 public struct UnavailableAppOpener: AppOpener {
