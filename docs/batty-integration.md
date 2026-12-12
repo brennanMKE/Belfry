@@ -64,8 +64,7 @@ machine in the middle gets one online guess per try and can't test PINs offline.
 - **Client** (`BelfryClient`):
 
   ```swift
-  let pairing = try await BelfryPINPairing.start(baseURL: url, identity: identity, deviceName: "Batty on book",
-                                                 token: nil)
+  let pairing = try await BelfryPINPairing.start(baseURL: url, identity: identity, deviceName: "Batty on book")
   pairing.serverPin   // KeyPin from the TLS handshake
   pairing.serverName
   pairing.expiresAt   // the window's end; a new PIN doesn't move it
@@ -91,11 +90,9 @@ machine in the middle gets one online guess per try and can't test PINs offline.
   middle or a broken server; counted as a try, nothing stored); `.serverKeyMismatch` (the claimed
   `serverKeyHash` isn't the handshake's key; also when there was no handshake key);
   `.http(status:reason:)` for anything else, including `.http(400, "invalidPIN")` for a PIN that
-  isn't four ASCII digits (nothing is sent) and `.http(401, "unauthorized" | "invalid_token" |
-  "insufficient_user_authentication")` on an account-bound server without a good token. `start`
+  isn't four ASCII digits (nothing is sent). `start`
   can throw `.expired`, `.notOpen`, `.busy`, `.rateLimited`, `.notOffered`, `.serverKeyMismatch`;
-  `submit` all but `.notOffered`. Network failures (`URLError`) and errors from `token` pass
-  through.
+  `submit` all but `.notOffered`. Network failures (`URLError`) pass through.
 - **How a wrong PIN is told apart.** With RFC 9383 key confirmation the client alone can't tell a
   wrong PIN from a machine in the middle, and it must never send its own confirmation when the
   server's didn't verify (that would let a fake server test PINs offline). So it sends
@@ -111,8 +108,12 @@ machine in the middle gets one online guess per try and can't test PINs offline.
   rateLimited` with `Retry-After` until its confirm comes, or `pinTryTimeout`, 30 s, after which
   the abandoned try counts as wrong); a malformed share counts as a wrong try. A completed pairing
   closes the window; a store failure ends the pairing (`500 storeFailed`) and keeps the window.
-- **Account binding:** as for code pairing, an account-bound server needs the owner's bearer token
-  on the PIN routes (pass `token:`, asked for `.signedIn`); `GET /v1/info` needs none.
+- **Account binding applies only after pairing.** The PIN routes need no bearer token, on an
+  account-bound server too (`AccountGate` treats `/v1/pairing/pin` and everything under it like
+  `GET /v1/info`): the PIN proves presence at the server, and a client can't hold the owner's token
+  for a server it hasn't paired with. The token still guards everything else, so a newly paired key
+  without it gets `401` on every terminal route and stream. (Code pairing still needs the token
+  until issue 0102 removes it.)
 - **Wire** (JSON, `Data` as base64), capability `pairing.pin` (`ServerCapability.pairingPIN`),
   Bonjour TXT `pairing=pin` (`BelfryServiceTXT.offersPINPairing`):
   - `POST /v1/pairing/pin` `PINPairingStartRequest { deviceName }` → `201 PINPairingStartResponse {
@@ -283,8 +284,9 @@ configured). The browser UI (BelfryWeb) is unchanged. A server without it behave
   key and permissions as before: the token never replaces the device key.
 - **Step-up:** `POST /v1/terminals`, `DELETE /v1/terminals/{id}`, `POST .../forget` and
   `/v1/stream?role=controller` need `auth_time` within `recentSignIn`. Listing, `/v1/device`,
-  observer streams and pairing need only a valid token. Pairing a new device needs the owner's
-  token plus the 6-digit code.
+  observer streams and pairing need only a valid token. Pairing a new device by code needs the owner's
+  token plus the 6-digit code; pairing by PIN (issue 0101) needs no token, since account binding
+  applies only after pairing.
 - **Refusals** (never 403): `401` with `WWW-Authenticate: Bearer realm="Belfry", ...`
   (`BelfryAuthChallenge`): no `error` for a missing token; `error="invalid_token"` for a
   malformed, badly signed, expired, other-issuer, other-audience or not-the-owner token;
@@ -1651,8 +1653,9 @@ revision of https://github.com/brennanMKE/Belfry.
   `serverPublicKey`, `methods` (`PairingMethod`), `Limits.triesPerPIN/pinsPerWindow/pinTryTimeout`,
   events `pinIssued` and `pinTryFailed`, `currentPIN`, `pinRequest`, `startPIN/sharePIN/confirmPIN/
   cancelPIN`, `PINPairingFailure`; `BelfryServer.connectionPublicKey(_:)` and `servedInfo`.
-  BelfryClient and BelfryServer now depend on `BelfryPAKE` (swift-crypto). Code pairing and
-  `BelfryPairing` are unchanged.
+  BelfryClient and BelfryServer now depend on `BelfryPAKE` (swift-crypto). The PIN routes need no
+  owner token on an account-bound server (`AccountGate`); everything after pairing still does.
+  Code pairing and `BelfryPairing` are unchanged.
 
 ## Later: multiplexed connection
 

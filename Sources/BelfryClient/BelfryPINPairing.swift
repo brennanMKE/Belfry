@@ -41,10 +41,10 @@ public enum BelfryPINPairingError: Error, Sendable, Equatable {
 ///
 /// After `.wrongPIN` or `.newPIN`, `submit` again on the same instance: the pairing ID and
 /// `expiresAt` stay; `triesLeft` follows the server. Needs HTTPS: the server's key comes from the
-/// TLS handshake. A server bound to its owner's account needs the owner's token: pass `token`.
+/// TLS handshake. No owner token: on an account-bound server the PIN routes are open (the PIN proves
+/// presence), and the token guards everything after pairing.
 ///
-/// Errors are `BelfryPINPairingError`, except network failures (`URLError`) and errors from
-/// `token`, which pass through.
+/// Errors are `BelfryPINPairingError`, except network failures (`URLError`), which pass through.
 public final class BelfryPINPairing: Sendable {
     public let pairingID: String
     public let serverName: String
@@ -70,10 +70,9 @@ public final class BelfryPINPairing: Sendable {
     private let baseURL: URL
     private let session: URLSession
     private let delegate: PairingTrustDelegate
-    private let token: BelfryTokenProvider?
 
     private init(started: PINPairingStartResponse, serverPin: KeyPin, serverKey: Data, identity: DeviceIdentity,
-                 baseURL: URL, session: URLSession, delegate: PairingTrustDelegate, token: BelfryTokenProvider?) {
+                 baseURL: URL, session: URLSession, delegate: PairingTrustDelegate) {
         pairingID = started.pairingID
         serverName = started.serverName
         self.serverPin = serverPin
@@ -84,7 +83,6 @@ public final class BelfryPINPairing: Sendable {
         self.baseURL = baseURL
         self.session = session
         self.delegate = delegate
-        self.token = token
     }
 
     deinit {
@@ -94,13 +92,12 @@ public final class BelfryPINPairing: Sendable {
     /// Asks the server at `baseURL` to pair by PIN; it must have pairing open, and then shows the
     /// PIN. Reads `GET /v1/info` first. Throws `.notOffered`, `.notOpen`, `.expired`, `.busy`,
     /// `.rateLimited` or `.serverKeyMismatch`.
-    public static func start(baseURL: URL, identity: DeviceIdentity, deviceName: String,
-                             token: BelfryTokenProvider? = nil) async throws -> BelfryPINPairing {
+    public static func start(baseURL: URL, identity: DeviceIdentity, deviceName: String) async throws -> BelfryPINPairing {
         let delegate = PairingTrustDelegate(identity: identity.secIdentity)
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         do {
             let (infoData, infoResponse) = try await perform(session, delegate, baseURL, "GET", BelfryPaths.info,
-                                                             body: Optional<PINPairingStartRequest>.none, token: nil,
+                                                             body: Optional<PINPairingStartRequest>.none,
                                                              handshakeRefusal: .notOpen)
             guard let http = infoResponse as? HTTPURLResponse else { throw BelfryPINPairingError.http(status: 0, reason: "invalid response") }
             guard (200..<300).contains(http.statusCode) else { throw refusal(http, infoData, notFound: .notOffered) }
@@ -108,7 +105,7 @@ public final class BelfryPINPairing: Sendable {
                   info.offers(ServerCapability.pairingPIN) else { throw BelfryPINPairingError.notOffered }
 
             let (data, response) = try await perform(session, delegate, baseURL, "POST", BelfryPaths.pairingPIN,
-                                                     body: PINPairingStartRequest(deviceName: deviceName), token: token,
+                                                     body: PINPairingStartRequest(deviceName: deviceName),
                                                      handshakeRefusal: .notOpen)
             guard let started: PINPairingStartResponse = try decode(response, data, notFound: .notOffered) else {
                 throw BelfryPINPairingError.http(status: 0, reason: "invalid response")
@@ -117,7 +114,7 @@ public final class BelfryPINPairing: Sendable {
             let serverPin = KeyPin(publicKeyBytes: serverKey)
             guard serverPin == KeyPin(hex: started.serverKeyHash) else { throw BelfryPINPairingError.serverKeyMismatch }
             return BelfryPINPairing(started: started, serverPin: serverPin, serverKey: serverKey, identity: identity,
-                                    baseURL: baseURL, session: session, delegate: delegate, token: token)
+                                    baseURL: baseURL, session: session, delegate: delegate)
         } catch {
             session.invalidateAndCancel()
             throw error
@@ -168,7 +165,7 @@ public final class BelfryPINPairing: Sendable {
     /// Gives up; the server stops showing the PIN.
     public func cancel() async {
         _ = try? await Self.perform(session, delegate, baseURL, "DELETE", BelfryPaths.pairingPIN(pairingID),
-                                    body: Optional<PINPairingStartRequest>.none, token: token, handshakeRefusal: .expired)
+                                    body: Optional<PINPairingStartRequest>.none, handshakeRefusal: .expired)
     }
 
     // MARK: - Helpers
@@ -189,7 +186,7 @@ public final class BelfryPINPairing: Sendable {
     }
 
     private func send<Body: Encodable, Response: Decodable>(_ method: String, _ path: String, body: Body) async throws -> Response {
-        let (data, response) = try await Self.perform(session, delegate, baseURL, method, path, body: body, token: token,
+        let (data, response) = try await Self.perform(session, delegate, baseURL, method, path, body: body,
                                                       handshakeRefusal: .expired)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode),
            let refusal = try? BelfryJSON.decoder().decode(PINPairingRefusal.self, from: data) {
@@ -206,13 +203,10 @@ public final class BelfryPINPairing: Sendable {
 
     private static func perform<Body: Encodable>(
         _ session: URLSession, _ delegate: PairingTrustDelegate, _ baseURL: URL, _ method: String, _ path: String,
-        body: Body?, token: BelfryTokenProvider?, handshakeRefusal: BelfryPINPairingError
+        body: Body?, handshakeRefusal: BelfryPINPairingError
     ) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: 30)
         request.httpMethod = method
-        if let token {
-            request.setValue("Bearer \(try await token(.signedIn))", forHTTPHeaderField: "Authorization")
-        }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try BelfryJSON.encoder().encode(body)

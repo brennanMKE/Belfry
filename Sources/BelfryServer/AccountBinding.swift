@@ -244,6 +244,9 @@ struct AccountGate: HTTPMiddleware {
     /// What a request needs; nil for the one route anyone paired may call.
     static func need(method: HTTPMethod, path: String, query: String) -> AccountNeed? {
         if path == BelfryPaths.info { return nil }
+        // PIN pairing proves presence at the server; a client can't hold the owner's token for a
+        // server it hasn't paired with, and a newly paired key still needs the token for the rest.
+        if path == BelfryPaths.pairingPIN || path.hasPrefix(BelfryPaths.pairingPIN + "/") { return nil }
         if path == BelfryPaths.stream {
             return BelfryServer.queryItems(query)["role"] == TerminalRole.controller.rawValue ? .recentSignIn : .signedIn
         }

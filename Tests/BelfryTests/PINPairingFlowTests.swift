@@ -471,26 +471,35 @@ struct StubTLSServer {
         }
     }
 
-    @Test func anAccountBoundServerNeedsTheOwnersToken() async throws {
+    @Test func anAccountBoundServerPairsByPINWithoutATokenAndGuardsTheRestWithIt() async throws {
         let issuer = FakeIssuer(clock: ManualClock())
         let devices = InMemoryPairedDeviceStore()
         let coordinator = coordinator(devices)
         await coordinator.open()
         try await withServer(coordinator, devices: devices, account: try issuer.boundBinding()) { running in
-            await #expect(throws: BelfryPINPairingError.http(status: 401, reason: "unauthorized")) {
-                _ = try await BelfryPINPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook")
-            }
-            let mallory = TokenSource(issuer: issuer, subject: "mallory")
-            await #expect(throws: BelfryPINPairingError.http(status: 401, reason: "invalid_token")) {
-                _ = try await BelfryPINPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook",
-                                                     token: mallory.provider)
-            }
-            let pairing = try await BelfryPINPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook",
-                                                           token: TokenSource(issuer: issuer).provider)
+            let pairing = try await BelfryPINPairing.start(baseURL: running.url, identity: clientIdentity, deviceName: "MacBook")
             let pin = try #require(await coordinator.currentPIN)
-            _ = try await pairing.submit(pin: pin)
+            let server = try await pairing.submit(pin: pin)
             #expect(devices.device(for: clientIdentity.pin) != nil)
+
+            // Paired, the key alone still reaches nothing but info: the owner's token guards the rest.
+            let anonymous = BelfryClient(baseURL: running.url, serverPin: server.pin, identity: clientIdentity)
+            let signIn = BelfryAuthChallenge(description: "sign in: this server needs its owner's token")
+            await #expect(throws: BelfryClientError.unauthorized(signIn)) { _ = try await anonymous.terminals() }
+            await #expect(throws: BelfryClientError.unauthorized(signIn)) { _ = try await anonymous.create(CreateTerminalRequest()) }
+            let client = BelfryClient(baseURL: running.url, serverPin: server.pin, identity: clientIdentity,
+                                      token: TokenSource(issuer: issuer).provider)
+            _ = try await client.create(CreateTerminalRequest(command: "echo"))
         }
+    }
+
+    @Test func thePINRoutesNeedNoTokenAndCodePairingStillDoes() {
+        #expect(AccountGate.need(method: .post, path: BelfryPaths.pairingPIN, query: "") == nil)
+        #expect(AccountGate.need(method: .post, path: BelfryPaths.pairingPINShare("p"), query: "") == nil)
+        #expect(AccountGate.need(method: .post, path: BelfryPaths.pairingPINConfirm("p"), query: "") == nil)
+        #expect(AccountGate.need(method: .delete, path: BelfryPaths.pairingPIN("p"), query: "") == nil)
+        #expect(AccountGate.need(method: .post, path: BelfryPaths.pairing, query: "") == .signedIn)
+        #expect(AccountGate.need(method: .post, path: "/v1/pairing/pinX", query: "") == .signedIn)
     }
 
     @Test func aTamperedServerConfirmationFailsAndNothingIsStored() async throws {
