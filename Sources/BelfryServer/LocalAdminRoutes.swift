@@ -4,24 +4,59 @@ import BelfryIdentity
 import BelfryProtocol
 import Foundation
 import HTTPCore
+import Synchronization
+
+/// Terminals created on the local tier by a process inside an agent terminal, or inside one of
+/// these: `LocalAdmin.check` treats them as agent terminals, so an agent can't reach the admin
+/// routes by creating a shell and typing `belfry pair` into it (issue 0122). Kept in memory: a
+/// hand-off forgets them.
+final class AgentCreatedTerminals: Sendable {
+    private let ids = Mutex<Set<String>>([])
+
+    func insert(_ id: String) { ids.withLock { _ = $0.insert(id) } }
+
+    func contains(_ id: String) -> Bool { ids.withLock { $0.contains(id) } }
+
+    /// Forgets terminals that are no longer running.
+    func keep(_ running: Set<String>) { ids.withLock { $0.formIntersection(running) } }
+
+    /// Records `created` when `pid`, the process that created it, is inside an agent terminal.
+    func record(_ created: CreatedTerminal, by pid: Int32?, provider: any PTYProvider) async {
+        guard let pid, pid > 0, created.terminal.purpose != .agent,
+              await LocalAdmin.agentTerminal(containing: pid, provider: provider, agentCreated: self) != nil else { return }
+        insert(created.terminal.id)
+    }
+}
 
 /// The local tier's pairing and device operations (`BelfryLocalAdmin`) over a `BelfryServer`.
 enum LocalAdmin {
     /// Refuses an admin request unless it names `BelfryLocalAdmin.client`, carries no secret, and
     /// its process (the socket peer) doesn't descend from one of `provider`'s running `agent`
-    /// terminals. Same-user processes can get around this (by detaching from their parent), so
-    /// it keeps agents from approving by mistake; the code on the other device is the real check.
-    static func check(client: String?, secret: String?, peerPID: Int32?, provider: any PTYProvider) async throws(PTYProviderError) {
+    /// terminals or from a terminal a process inside one created (`agentCreated`, issue 0122).
+    /// Same-user processes can still get around this (by detaching from their parent, or by
+    /// typing into a terminal they didn't create), so it keeps agents from approving by mistake;
+    /// the code on the other device is the real check.
+    static func check(client: String?, secret: String?, peerPID: Int32?, provider: any PTYProvider,
+                      agentCreated: AgentCreatedTerminals? = nil) async throws(PTYProviderError) {
         guard client == BelfryLocalAdmin.client else {
             throw .notPermitted("pairing, device changes and the web setup code need `belfry pair`, `belfry devices` or `belfry web setup-code` run by a person in a terminal (hand-offs `belfry handoff`)")
         }
         guard secret == nil else { throw .notPermitted("admin requests don't take a process secret") }
         guard let peerPID, peerPID > 0 else { throw .notPermitted("can't tell which process is asking") }
-        let agents = await provider.terminals().filter { $0.state == .running && $0.purpose == .agent }
-        let lineage = Set(ProcessAncestry.lineage(of: peerPID))
-        if let agent = agents.first(where: { $0.pid.map(lineage.contains) == true }) {
+        if let agent = await agentTerminal(containing: peerPID, provider: provider, agentCreated: agentCreated) {
             throw .notPermitted("a process inside agent terminal \(agent.id) can't pair, change devices, read the web setup code or hand off")
         }
+    }
+
+    /// The running agent terminal, or terminal created from inside one, that `pid` descends from.
+    static func agentTerminal(containing pid: Int32, provider: any PTYProvider,
+                              agentCreated: AgentCreatedTerminals?) async -> TerminalInfo? {
+        let running = await provider.terminals().filter { $0.state == .running }
+        agentCreated?.keep(Set(running.map(\.id)))
+        let agents = running.filter { $0.purpose == .agent || agentCreated?.contains($0.id) == true }
+        guard !agents.isEmpty else { return nil }
+        let lineage = Set(ProcessAncestry.lineage(of: pid))
+        return agents.first { $0.pid.map(lineage.contains) == true }
     }
 
     static func pairing(_ api: BelfryServer?) throws(PTYProviderError) -> PairingCoordinator {

@@ -19,8 +19,11 @@ app.
 
 ## Who can do what
 
-"Person" means the server refuses the request from a process inside a Belfry agent terminal, and
-the CLI also requires a terminal on stdin and stdout. The app counts as a person: it isn't inside
+"Person" means the server refuses the request from a process inside a Belfry agent terminal, or
+inside a terminal that a process in an agent terminal created through the local tier (and so on
+down), and the CLI also requires a terminal on stdin and stdout. This keeps agents from approving
+by mistake; it doesn't stop same-user code that detaches from its parents or types into a terminal
+it didn't create (issue 0122). The app counts as a person: it isn't inside
 a Belfry terminal and only acts on a click.
 
 | Action | Belfry.app | belfry CLI | Needs a person | Needs the app running |

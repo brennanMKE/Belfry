@@ -203,6 +203,41 @@ import Testing
         try await server.stop()
     }
 
+    @Test func aTerminalCreatedFromInsideAnAgentTerminalCountsAsOne() async throws {
+        let provider = EchoProvider()
+        let devices = InMemoryPairedDeviceStore()
+        let serverPin = try DeviceIdentity.ephemeral(name: "server").pin
+        let pairing = PairingCoordinator(serverName: "mini", serverPin: serverPin, devices: devices)
+        let api = BelfryServer(configuration: .init(info: ServerInfo(name: "mini", serverVersion: "0", keyHash: serverPin.hex)),
+                               provider: provider, devices: devices, pairing: pairing)
+        let server = try await LocalSocketServer.start(provider: provider, api: api)
+        let admin = UnixSocketLocalTierClient(socketPath: server.path, client: BelfryLocalAdmin.client)
+        let agentClient = UnixSocketLocalTierClient(socketPath: server.path, client: "kolo")
+
+        // This test process stands in for an agent, which creates a shell through the local tier.
+        let agent = try await provider.createLocal(LocalCreateRequest(arguments: ["claude"], purpose: .agent), for: .local("kolo"))
+        await provider.setPID(agent.id, getppid())
+        let shell = try await agentClient.create(LocalCreateRequest(arguments: ["zsh"], purpose: .interactive))
+        try await provider.terminate(agent.id, by: .local("kolo"))
+
+        // Then stands in for `belfry pair` typed into that shell.
+        await provider.setPID(shell.terminal.id, getppid())
+        do {
+            _ = try await admin.openPairing(seconds: 30)
+            Issue.record("a shell an agent created opened pairing")
+        } catch LocalTierError.refused(let why) {
+            #expect(why.contains("inside agent terminal \(shell.terminal.id)"))
+        }
+        #expect(await pairing.isOpen == false)
+
+        // A shell created with no agent around is a person's.
+        try await provider.terminate(shell.terminal.id, by: .local("kolo"))
+        let person = try await agentClient.create(LocalCreateRequest(arguments: ["zsh"], purpose: .interactive))
+        await provider.setPID(person.terminal.id, getppid())
+        #expect(try await admin.openPairing(seconds: 30).open)
+        try await server.stop()
+    }
+
     @Test func theCheckWalksTheCallersParents() async throws {
         let lineage = ProcessAncestry.lineage(of: getpid())
         #expect(lineage.first == getpid())

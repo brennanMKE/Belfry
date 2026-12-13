@@ -64,6 +64,7 @@ public struct BelfryLocalServer: Sendable {
     public let api: BelfryServer?
     /// The only uid let in: the server's own. Settable only from tests.
     let allowedUID: uid_t
+    let agentCreated = AgentCreatedTerminals()
 
     /// `limiter` defaults to a new one for `configuration.limits`.
     public init(configuration: Configuration, provider: any PTYProvider, limiter: TerminalLimiter? = nil,
@@ -163,10 +164,11 @@ public struct BelfryLocalServer: Sendable {
         let webSetupCode = configuration.webSetupCode
         let api = self.api
         let provider = tier.provider
+        let agentCreated = self.agentCreated
         @Sendable func checkAdmin(_ request: HTTPRequest, _ context: RouteContext) async throws {
             try await LocalAdmin.check(client: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) },
                                        secret: Self.secret(request), peerPID: context.connection.peerCredentials?.pid,
-                                       provider: provider)
+                                       provider: provider, agentCreated: agentCreated)
         }
         @Sendable func admin(_ request: HTTPRequest, _ context: RouteContext) async throws -> PairingCoordinator {
             try await checkAdmin(request, context)
@@ -259,11 +261,13 @@ public struct BelfryLocalServer: Sendable {
                 }
                 return try BelfryServer.json(await tier.terminals(filter))
             }
-            POST(BelfryPaths.terminals) { request, _ in
+            POST(BelfryPaths.terminals) { request, context in
                 try await Self.respond {
                     let client = try Self.client(request)
                     let create: CreateTerminalRequest = try await Self.body(request)
-                    return try BelfryServer.json(try await tier.create(create, for: client), status: .created)
+                    let created = try await tier.create(create, for: client)
+                    await agentCreated.record(created, by: context.connection.peerCredentials?.pid, provider: provider)
+                    return try BelfryServer.json(created, status: .created)
                 }
             }
             DELETE("\(BelfryPaths.terminals)/:id") { request, context in
@@ -299,11 +303,13 @@ public struct BelfryLocalServer: Sendable {
                     return try TerminalOutputReader.response(try await tier.output(try Self.id(context), read))
                 }
             }
-            POST(BelfryLocalPaths.terminals) { request, _ in
+            POST(BelfryLocalPaths.terminals) { request, context in
                 try await Self.respond {
                     let client = try Self.client(request)
                     let create: LocalCreateRequest = try await Self.body(request, limit: LocalCreateRequest.maxBodyBytes)
-                    return try BelfryServer.json(try await tier.create(create, for: client), status: .created)
+                    let created = try await tier.create(create, for: client)
+                    await agentCreated.record(created, by: context.connection.peerCredentials?.pid, provider: provider)
+                    return try BelfryServer.json(created, status: .created)
                 }
             }
             POST("\(BelfryLocalPaths.terminals)/:id/signal") { request, context in
