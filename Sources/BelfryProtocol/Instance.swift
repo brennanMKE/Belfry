@@ -316,14 +316,21 @@ public struct BelfryInstanceRegistry: Sendable, Equatable {
         return BelfryInstance(tag: tag, ports: .init(block: base), dataFolder: data)
     }
 
-    /// Every instance worth listing: prod and beta when they have a folder or a config, and every
-    /// folder with a config. prod, beta, then by tag.
+    /// Every instance worth listing: prod and beta when they have a folder or a config, every
+    /// folder with a config, and alpha or gamma when one runs without a config (a `running.json`
+    /// or a socket in its folder; issue 0106). prod, beta, then by tag.
     public func all() -> [BelfryInstance] {
         var tags = Set<String>()
         if let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) {
             for name in names where BelfryInstance.isValidTag(name)
                 && FileManager.default.fileExists(atPath: configURL(name).path) {
                 tags.insert(name)
+            }
+        }
+        for tag in BelfryInstance.fixedBlocks.keys where !BelfryInstance.isBuiltIn(tag) && !tags.contains(tag) {
+            let socket = BelfryVariant.socketPath(in: defaultDataFolder(tag))
+            if FileManager.default.fileExists(atPath: runningURL(tag).path) || FileManager.default.fileExists(atPath: socket) {
+                tags.insert(tag)
             }
         }
         for tag in [BelfryInstance.prod, BelfryInstance.beta]

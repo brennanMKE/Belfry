@@ -149,6 +149,29 @@ final class RecordingServices: InstanceServiceManager, @unchecked Sendable {
         #expect(throws: BelfryInstanceRegistry.Error.badTag("Demo")) { try registry.instance("Demo") }
     }
 
+    @Test func alphaAndGammaAreListedWhileRunningWithoutAConfig() throws {
+        let registry = Self.registry()
+        defer { Self.cleanUp(registry) }
+        // A folder alone (an old data folder) doesn't list it.
+        try FileManager.default.createDirectory(at: registry.defaultDataFolder("alpha"), withIntermediateDirectories: true)
+        #expect(registry.all().isEmpty)
+
+        let running = BelfryInstanceRunning(tag: "alpha", pid: 1, startedAt: Date(), instanceID: nil, webAddresses: [],
+                                            apiPort: nil, socketPath: "", origin: nil, localOnly: true, dataFolder: "")
+        try BelfryJSON.encoder().encode(running).write(to: registry.runningURL("alpha"))
+        let socket = URL(fileURLWithPath: BelfryVariant.socketPath(in: registry.defaultDataFolder("gamma")))
+        try FileManager.default.createDirectory(at: socket.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: socket)
+        try FileManager.default.createDirectory(at: registry.defaultDataFolder("delta"), withIntermediateDirectories: true)
+        try Data().write(to: registry.runningURL("delta"))
+
+        let listed = registry.all()
+        // delta has no fixed block, so without a config there's nothing to describe it.
+        #expect(listed.map(\.tag) == ["alpha", "gamma"])
+        #expect(listed.allSatisfy { !$0.configured })
+        #expect(listed.first?.ports == .init(block: 7640))
+    }
+
     @Test func createAllocatesTheNextFreeBlockAndWritesAPrivateConfig() throws {
         let registry = Self.registry()
         defer { Self.cleanUp(registry) }
