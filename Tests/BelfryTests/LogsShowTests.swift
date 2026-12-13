@@ -443,18 +443,29 @@ struct RealLogShowTests {
         try pipe.openHistory(1)
         #expect(try await pipe.control(1) == .opened(channel: 1, LogsFixture.opened))
 
+        // `log` runs on a loaded machine, so a refusal names what came back (issue 0088).
+        func batch(_ id: UInt32) async throws -> LogBatch? {
+            let answer = try await pipe.response(1, id: id)
+            guard case .ok(let json) = answer else {
+                Issue.record("show \(id) answered \(answer.map { String(describing: $0) } ?? "nothing")")
+                return nil
+            }
+            return try json.decode(LogBatch.self)
+        }
+
         let since = LogTime(Date().addingTimeInterval(-2))
         // One process's records: the whole machine's com.apple records over a busy full-suite
         // window can pass maxShowOutputBytes and be refused showTooLarge (issue 0080).
         try pipe.show(1, id: 1, LogShowParams(query: .predicate("processIdentifier == \(getpid())"), since: since, limit: 5))
-        let batch = try #require(try await pipe.shown(1, id: 1))
-        #expect(batch.records.count <= 5)
-        #expect(batch.records.allSatisfy { $0.time >= since })
-        #expect(batch.records.map(\.time) == batch.records.map(\.time).sorted())
+        guard let latest = try await batch(1) else { return }
+        #expect(latest.records.count <= 5)
+        #expect(latest.records.allSatisfy { $0.time >= since })
+        #expect(latest.records.map(\.time) == latest.records.map(\.time).sorted())
 
         try pipe.show(1, id: 2, LogShowParams(query: .predicate("foo =="), since: since, limit: 5))
-        guard case .error(let error) = try await pipe.response(1, id: 2) else {
-            Issue.record("the bad predicate should be refused")
+        let refusal = try await pipe.response(1, id: 2)
+        guard case .error(let error) = refusal else {
+            Issue.record("the bad predicate should be refused, not \(refusal.map { String(describing: $0) } ?? "nothing")")
             return
         }
         #expect(error.code == .badParams)
@@ -466,7 +477,7 @@ struct RealLogShowTests {
         let window = (since: LogTime(now.addingTimeInterval(-3)), until: LogTime(now.addingTimeInterval(-1)))
         try pipe.show(1, id: 3, LogShowParams(query: .predicate("processIdentifier == \(getpid())"), since: window.since,
                                               until: window.until, limit: 5))
-        let bounded = try #require(try await pipe.shown(1, id: 3))
+        guard let bounded = try await batch(3) else { return }
         #expect(bounded.records.count <= 5)
         #expect(bounded.records.allSatisfy { $0.time >= window.since && $0.time < window.until })
         #expect(bounded.records.map(\.time) == bounded.records.map(\.time).sorted())
