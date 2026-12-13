@@ -25,6 +25,8 @@ public enum TerminalLifecycle: String, Codable, Sendable, CaseIterable {
 /// until 7 days after it ended or until it is forgotten. Holds no output, environment or secrets.
 public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
     public var id: String
+    /// The live title while the server still lists the terminal; empty once it doesn't. Records
+    /// never store titles (issue 0126).
     public var title: String
     public var labels: [String: String]
     /// Who created it; nil for the server's own user.

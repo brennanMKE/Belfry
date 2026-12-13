@@ -418,7 +418,7 @@ TLS API and the local tier (where every terminal is visible).
 - **Gating:** the same as `GET /v1/terminals` (`Caller.canSee`, by the record's creator). A hidden
   terminal is `unknown`, byte for byte the same as one that never existed, and both answer `200`,
   so neither route leaks existence.
-- `record` (`TerminalRecord`): id, title, labels, creator, `client`, `tags`, `description`, `lastControlledAt`, `lastOutputAt`, `lastInputAt` (issue 0113: written with the record and at most every 5 minutes while it is active, so a `lost` record's times can be that far behind), kind, purpose, `createdAt`, state,
+- `record` (`TerminalRecord`): id, title (the live title while the server still lists the terminal, empty after: records never store titles, issue 0126), labels, creator, `client`, `tags`, `description`, `lastControlledAt`, `lastOutputAt`, `lastInputAt` (issue 0113: written with the record and at most every 5 minutes while it is active, so a `lost` record's times can be that far behind), kind, purpose, `createdAt`, state,
   `endedAt`, `exitCode`, `signal`, `outputOffset` (bytes of output so far, issue 0086: live for a
   running terminal, as of its exit otherwise). Omitted for `unknown`. `terminal` is the full
   `TerminalInfo` while the server still lists it.

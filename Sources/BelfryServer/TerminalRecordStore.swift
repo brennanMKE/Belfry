@@ -10,7 +10,8 @@ import os
 /// A server's terminal records (issue 0097): one JSON file in its data folder, 0600 in a 0700
 /// folder, replaced atomically on every change and loaded once. Records of terminals that ended
 /// more than `keepEnded` ago are dropped, as are the oldest ended past `maxEnded`. Holds ids,
-/// titles, labels and creators, never output or secrets; never logs any of them, or the path.
+/// labels and creators, never output or secrets; never logs any of them, or the path. Titles are
+/// never kept (issue 0126): programs set them from output, and shells put typed commands in them.
 ///
 /// The file is `{"version": 1, "records": [TerminalRecord...]}`, oldest first.
 public final class TerminalRecordStore: @unchecked Sendable {
@@ -64,8 +65,15 @@ public final class TerminalRecordStore: @unchecked Sendable {
             throw .unreadable("not a terminal records file")
         }
         guard file.version <= Self.formatVersion else { throw .unreadable("format \(file.version) is newer than this server's") }
-        records = Dictionary(file.records.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        records = Dictionary(file.records.map { ($0.id, Self.untitled($0)) }, uniquingKeysWith: { _, new in new })
         records = Self.pruned(records, keepEnded: keepEnded, maxEnded: maxEnded, now: now()).kept
+        if file.records.contains(where: { !$0.title.isEmpty }) { try? write(Self.sorted(records)) }
+    }
+
+    private static func untitled(_ record: TerminalRecord) -> TerminalRecord {
+        var record = record
+        record.title = ""
+        return record
     }
 
     /// Records in memory only, for tests and providers without a data folder.
@@ -75,7 +83,7 @@ public final class TerminalRecordStore: @unchecked Sendable {
         self.keepEnded = keepEnded
         self.maxEnded = maxEnded
         self.now = now
-        self.records = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        self.records = Dictionary(records.map { ($0.id, Self.untitled($0)) }, uniquingKeysWith: { _, new in new })
     }
 
     /// Moves an unreadable records file aside, to `terminal-records.unreadable-<time>.json` in the
@@ -107,7 +115,7 @@ public final class TerminalRecordStore: @unchecked Sendable {
     /// Adds or replaces `record`, prunes, and writes. Memory is updated even when the write fails
     /// (`unwritable`), so this server still answers from it.
     public func save(_ record: TerminalRecord) throws(Error) {
-        try change { $0[record.id] = record }
+        try change { $0[record.id] = Self.untitled(record) }
     }
 
     /// Drops `id`'s record (a forget). Nothing is written when there was none.
