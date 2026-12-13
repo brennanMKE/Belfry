@@ -38,6 +38,14 @@ public struct BelfryServer: Sendable {
         public var streamKeepalive: WebSocketConfiguration.Keepalive?
         /// What callers may create, how fast, and how many may observe one terminal.
         public var limits: TerminalLimits
+        /// macOS: how long the TLS listener (an `NWListener`) may take to bind before it is
+        /// recreated, and how many listeners `run` tries before it throws `ListenerNotReady`.
+        /// Under load an `NWListener` can stay in setup for good (issues 0070, 0073).
+        public var listenerReadyTimeout: Duration = .seconds(10)
+        public var listenerAttempts = 3
+        /// Tests: makes each attempt's listener, and waits out an attempt's deadline (1-based).
+        var makeListener: (@Sendable (_ host: String, _ port: UInt16, _ tls: TLSConfiguration?) throws -> ServerListener)?
+        var readyDeadline: (@Sendable (_ attempt: Int) async -> Void)?
 
         public init(host: String = "127.0.0.1", port: UInt16 = 0, identity: TLSIdentity? = nil, info: ServerInfo,
                     streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
@@ -62,6 +70,16 @@ public struct BelfryServer: Sendable {
             let tls = try TLSIdentity(privateKeyDER: [UInt8](key), chainDER: [[UInt8](identity.certificateDER)])
             #endif
             self.init(host: host, port: port, identity: tls, info: info, streamKeepalive: streamKeepalive, limits: limits)
+        }
+    }
+
+    /// No listener reached ready within `listenerReadyTimeout`, `attempts` times in a row.
+    public struct ListenerNotReady: Error, CustomStringConvertible {
+        public let attempts: Int
+        public let timeout: Duration
+
+        public var description: String {
+            "the API listener didn't bind within \(timeout.components.seconds) s, \(attempts) times"
         }
     }
 
@@ -186,30 +204,80 @@ public struct BelfryServer: Sendable {
         #if canImport(Network)
         // Off loopback, the TLS listener moves to loopback behind a BSD-socket relay (see TCPRelay).
         let relayed = !TCPRelay.isLoopback(configuration.host)
-        let listener = try TCPListener(configuration: .init(host: relayed ? "127.0.0.1" : configuration.host,
-                                                            port: relayed ? 0 : configuration.port), tls: tls)
+        let bindHost = relayed ? "127.0.0.1" : configuration.host
+        let bindPort = relayed ? 0 : configuration.port
         let router = try makeRouter()
         let stream = makeStreamUpgrade()
         let connect = makeDataUpgrade()
         let gate = account.map { AccountGate(account: $0) }
-        let server = Server(listeners: [listener], protocols: [HTTP1()]) {
-            if let gate { gate }
-            stream
-            connect
-            router
+        let makeListener = configuration.makeListener ?? { host, port, tls in
+            .byteStream(try TCPListener(configuration: .init(host: host, port: port), tls: tls))
         }
+        let timeout = configuration.listenerReadyTimeout
+        let deadline = configuration.readyDeadline ?? { _ in try? await Task.sleep(for: timeout) }
+        let attempts = max(1, configuration.listenerAttempts)
+        // `shutdown` runs in its own task so the startup race can watch it. Cancelling this task
+        // cancels that one, as when it was a child, so a `shutdown` that ends on cancellation
+        // still ends the run.
+        let stopping = OnceSignal()
+        let watcher = Task {
+            await shutdown()
+            stopping.fire()
+        }
+
+        // Each attempt gets a new listener and server; one that misses its deadline is shut down
+        // and left behind rather than awaited, since a stuck `NWListener` may never return.
+        var started: (shutdown: @Sendable () -> Void, run: Task<Void, any Error>, addresses: [TransportAddress])?
+        for attempt in 1...attempts {
+            let server = Server(listeners: [try makeListener(bindHost, bindPort, tls)], protocols: [HTTP1()]) {
+                if let gate { gate }
+                stream
+                connect
+                router
+            }
+            let run = Task { try await server.run() }
+            let start = await withTaskCancellationHandler {
+                await ListenerStartup.first(ready: { try await server.waitUntilRunning() }, deadline: { await deadline(attempt) },
+                                            stopping: stopping)
+            } onCancel: {
+                watcher.cancel()
+            }
+            switch start {
+            case .ready(let addresses):
+                started = ({ server.requestShutdown() }, run, addresses)
+            case .failed(let error):
+                watcher.cancel()
+                throw error
+            case .stopped:
+                server.requestShutdown()
+                run.cancel()
+                return
+            case .deadline:
+                Self.logger.error("the API listener didn't bind within \(timeout.components.seconds, privacy: .public) s (attempt \(attempt, privacy: .public) of \(attempts, privacy: .public)); \(attempt < attempts ? "recreating it" : "giving up", privacy: .public)")
+                server.requestShutdown()
+                run.cancel()
+            }
+            if started != nil { break }
+        }
+        guard let started else {
+            watcher.cancel()
+            throw ListenerNotReady(attempts: attempts, timeout: timeout)
+        }
+
+        let run = started.run
         let host = configuration.host
         let port = configuration.port
         let relayHolder = RelayHolder()
         try await withThrowingDiscardingTaskGroup { group in
-            group.addTask { try await server.run() }
             group.addTask {
-                let addresses = try await server.waitUntilRunning()
+                try await withTaskCancellationHandler { try await run.value } onCancel: { run.cancel() }
+            }
+            group.addTask {
                 guard relayed else {
-                    onListening(addresses.map { "\($0)" })
+                    onListening(started.addresses.map { "\($0)" })
                     return
                 }
-                guard let target = addresses.first else { throw TransportError.closed }
+                guard let target = started.addresses.first else { throw TransportError.closed }
                 var attempt = 1
                 while true {
                     let relay = try TCPRelay(host: host, port: port, targetHost: target.host, targetPort: target.port)
@@ -228,8 +296,8 @@ public struct BelfryServer: Sendable {
                 }
             }
             group.addTask {
-                await shutdown()
-                server.requestShutdown()
+                await withTaskCancellationHandler { await stopping.wait() } onCancel: { watcher.cancel() }
+                started.shutdown()
                 await relayHolder.close()
             }
         }
