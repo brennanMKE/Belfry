@@ -39,6 +39,7 @@
                 <li><strong>Control only when nobody has it.</strong> A client can ask to become the controller only if no one else is, and recognise its own stale control. <span class="refs">(#0078, #0081, #0082)</span></li>
                 <li><strong>Terminal records.</strong> The server keeps a record of each terminal across restarts, and a client can ask about terminals by id: running, exited with its status, lost when the server restarted without it, or unknown. Ended records are kept for 7 days. <span class="refs">(#0097)</span></li>
                 <li><strong>Which app, tags and a description.</strong> A terminal records the app that created it, carries tags that can change after it starts, and can have a one-line description of what it is for. Clients can list terminals by tag or app. <span class="refs">(#0109, #0110)</span></li>
+                <li><strong>Last output and input in records.</strong> A terminal's record keeps when it last printed and when it last got input, saved at most every 5 minutes, so idle or abandoned terminals are easy to spot. Records no longer keep terminal titles, which shells fill with typed commands. <span class="refs">(#0113, #0126)</span></li>
                 <li><strong>When control was last let go.</strong> A terminal records when its last controller detached, so a client can say how long ago it was left. <span class="refs">(#0111)</span></li>
                 <li><strong>Limits.</strong> Running terminals, creation rate and observers per terminal are bounded per device and per server, and a refusal names the limit and when to retry. <span class="refs">(#0020, #0076)</span></li>
             </ul>
@@ -95,11 +96,24 @@
                 <li><code>belfry tag</code> and <code>belfry describe</code> change a terminal's tags and description; <code>belfry list</code> shows the app, tags and description, and filters by tag or app; <code>belfry info</code> shows when control was last let go. <span class="refs">(#0109, #0110, #0111)</span></li>
             </ul>
 
+            <h3>Security</h3>
+            <ul>
+                <li><strong>Reviewed before release</strong>: pairing, the paired-device API, the local socket and the key files, with the findings fixed. <span class="refs">(#0105)</span></li>
+                <li>Device names with control characters are refused when pairing opens, and text from a peer is shown safely in the terminal and logs. <span class="refs">(#0120)</span></li>
+                <li>PIN pairing accepts only P-256 client keys, and <code>belfry-host --pair</code> shows the PIN only on a terminal. <span class="refs">(#0128)</span></li>
+                <li>A device key file other users can read or replace is refused. <span class="refs">(#0124)</span></li>
+                <li><code>BelfryClient</code> refuses a base URL that isn't https. <span class="refs">(#0125)</span></li>
+                <li>A stream whose device is unpaired or demoted while it opens is closed. <span class="refs">(#0123)</span></li>
+                <li>Terminals an agent creates count as agent terminals, so a process in one can't reach admin routes through them. <span class="refs">(#0122)</span></li>
+            </ul>
+
             <h3>Fixes</h3>
             <ul>
                 <li>A device key or paired-devices file that can't be read is reported, never replaced by an empty one. <span class="refs">(#0017, #0018)</span></li>
                 <li>A working directory starting with <code>~</code> is expanded instead of refused. <span class="refs">(#0032)</span></li>
                 <li>A process that exits immediately is no longer missed. <span class="refs">(#0021)</span></li>
+                <li>The paired-device listener is recreated when it doesn't come up in time. <span class="refs">(#0073)</span></li>
+                <li><code>belfry instances</code> lists a running instance that has no <code>instance.json</code>. <span class="refs">(#0106)</span></li>
                 <li>A replay cut short by the buffer no longer starts in the middle of an escape sequence and prints it as text. <span class="refs">(#0108)</span></li>
             </ul>
         </article>
