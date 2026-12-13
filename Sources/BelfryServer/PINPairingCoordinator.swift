@@ -96,7 +96,7 @@ extension PairingCoordinator {
         expireIfNeeded()
         guard isOpen, let expiresAt = windowExpiresAt else { throw .notOpen }
         let name = request.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 64 else { throw .invalidRequest("device name must be 1 to 64 characters") }
+        if let problem = DeviceName.problem(with: name) { throw .invalidRequest(problem) }
         guard let connectionKey else { throw .invalidRequest("PIN pairing needs a TLS client certificate") }
         guard connectionKey != serverPublicKey else { throw .invalidRequest("a device can't pair with itself") }
         if let pinState {

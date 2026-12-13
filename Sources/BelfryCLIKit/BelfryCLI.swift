@@ -235,7 +235,7 @@ public enum BelfryCLI {
     }
 
     static func oneLine(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        DisplayText.oneLine(text)
     }
 
     private static func dispatch(_ arguments: [String], context: CLIContext) async throws -> Data {

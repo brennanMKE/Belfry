@@ -144,7 +144,7 @@ package enum LogText {
 
     /// A peer-supplied name on one line, at most 64 characters, quoted.
     package static func name(_ text: String) -> String {
-        let clean = String(text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : Character($0) }
+        let clean = String(text.unicodeScalars.map { DisplayText.isUnsafe($0) ? " " : Character($0) }
             .prefix(64))
         return "\"" + clean.replacingOccurrences(of: "\"", with: "'") + "\""
     }

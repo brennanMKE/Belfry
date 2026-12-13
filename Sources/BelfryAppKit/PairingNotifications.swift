@@ -21,9 +21,10 @@ public struct PINNotification: Sendable, Equatable {
         self.pairing = pairing
         showsPIN = !screenLocked
         title = "\(variant.displayName): Pair a Device"
+        let name = DisplayText.oneLine(pairing.deviceName)
         body = screenLocked
-            ? "\(pairing.deviceName) wants to pair. Open Pair a Device to see the PIN."
-            : "\(pairing.deviceName) wants to pair: \(pairing.pin)"
+            ? "\(name) wants to pair. Open Pair a Device to see the PIN."
+            : "\(name) wants to pair: \(pairing.pin)"
     }
 
     /// One per pairing: a new PIN replaces the notification in place.

@@ -41,7 +41,7 @@ public enum PairingDisplay {
     /// Under the PIN: who asks and how many tries are left.
     public static func pinCaption(_ pairing: LocalPINPairing) -> String {
         let tries = "\(pairing.triesLeft) \(pairing.triesLeft == 1 ? "try" : "tries") left"
-        return "Type this PIN on \(pairing.deviceName). \(tries)\(pairing.pinsLeft == 0 ? " (last PIN)" : "")."
+        return "Type this PIN on \(DisplayText.oneLine(pairing.deviceName)). \(tries)\(pairing.pinsLeft == 0 ? " (last PIN)" : "")."
     }
 
     /// The line shown once a device has paired.

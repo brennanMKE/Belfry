@@ -6,16 +6,16 @@ import Foundation
 enum Format {
     static func creatorName(_ creator: TerminalCreator?) -> String? {
         switch creator {
-        case .local(let client): client
-        case .device(let name, _): name
+        case .local(let client): oneLine(client)
+        case .device(let name, _): oneLine(name)
         case nil: nil
         }
     }
 
     static func creator(_ creator: TerminalCreator?) -> String {
         switch creator {
-        case .local(let client): "local:\(client)"
-        case .device(let name, _): "device:\(name)"
+        case .local(let client): "local:\(oneLine(client))"
+        case .device(let name, _): "device:\(oneLine(name))"
         case nil: "-"
         }
     }
@@ -32,19 +32,21 @@ enum Format {
     }
 
     static func labels(_ labels: [String: String]) -> String {
-        labels.isEmpty ? "-" : labels.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
+        labels.isEmpty ? "-" : oneLine(labels.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ","))
     }
 
     static func tags(_ tags: [String]) -> String {
-        tags.isEmpty ? "-" : tags.joined(separator: ",")
+        tags.isEmpty ? "-" : oneLine(tags.joined(separator: ","))
     }
 
+    /// Peer- or program-supplied text on one line with every control and format character
+    /// replaced (issue 0120): names, titles, descriptions.
     static func oneLine(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).joined(separator: " ").replacingOccurrences(of: "\t", with: " ")
+        DisplayText.oneLine(text)
     }
 
     static func row(_ terminal: TerminalInfo, now: Date) -> [String] {
-        [terminal.id, state(terminal.state), terminal.kind.rawValue, creator(terminal.creator), terminal.client ?? "-",
+        [terminal.id, state(terminal.state), terminal.kind.rawValue, creator(terminal.creator), terminal.client.map(oneLine) ?? "-",
          terminal.attention.level.rawValue, idle(terminal, now: now), oneLine(terminal.title),
          terminal.description.map(oneLine) ?? "-", labels(terminal.labels),
          tags(terminal.tags)]
@@ -72,16 +74,16 @@ enum Format {
             "state: \(state(terminal.state))",
             "kind: \(terminal.kind.rawValue)",
             "creator: \(creator(terminal.creator))",
-            "client: \(terminal.client ?? "-")",
-            "controller: \(terminal.controller ?? "-") (policy \(terminal.controllerPolicy.rawValue), \(terminal.observerCount) observers)",
+            "client: \(terminal.client.map(oneLine) ?? "-")",
+            "controller: \(terminal.controller.map(oneLine) ?? "-") (policy \(terminal.controllerPolicy.rawValue), \(terminal.observerCount) observers)",
             "attention: \(oneLine(attention(terminal.attention)))",
-            "status: \(terminal.status.map { "\($0.schema) (\($0.body.utf8.count) bytes)" } ?? "-")",
+            "status: \(terminal.status.map { "\(oneLine($0.schema)) (\($0.body.utf8.count) bytes)" } ?? "-")",
             "labels: \(labels(terminal.labels))",
             "tags: \(tags(terminal.tags))",
             "grid: \(terminal.columns)x\(terminal.rows)",
         ]
         if let command = terminal.command { lines.append("command: \(oneLine(command))") }
-        if let cwd = terminal.workingDirectory { lines.append("cwd: \(cwd)") }
+        if let cwd = terminal.workingDirectory { lines.append("cwd: \(oneLine(cwd))") }
         if let pid = terminal.pid { lines.append("pid: \(pid)") }
         if let date = terminal.lastOutputAt { lines.append("last output: \(date.formatted(.iso8601))") }
         if let date = terminal.lastInputAt { lines.append("last input: \(date.formatted(.iso8601))") }

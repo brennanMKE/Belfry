@@ -88,7 +88,7 @@ public struct StatusRows: Sendable, Equatable {
         for device in report.devices ?? [] {
             guard let connections = device.dataConnections, !connections.isEmpty else { continue }
             let lines = connections.flatMap(\.subscriptions).map { "\($0.capability) \($0.topic) · \($0.paused ? "paused" : "live")" }
-            rows.append(Row(device.name, lines.isEmpty ? "connected, no subscriptions" : lines.joined(separator: "\n")))
+            rows.append(Row(DisplayText.oneLine(device.name), lines.isEmpty ? "connected, no subscriptions" : lines.joined(separator: "\n")))
         }
         return rows
     }

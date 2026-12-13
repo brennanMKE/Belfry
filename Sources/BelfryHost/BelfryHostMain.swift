@@ -445,7 +445,7 @@ public enum BelfryHostMain {
             print("pairing: window open until \(expiresAt.formatted(date: .omitted, time: .standard))")
         case .pinIssued(let request):
             // Under launchd stdout is a log file: the PIN only goes to a person's terminal.
-            let who = "\"\(request.deviceName)\" (\(request.keyPin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…)"
+            let who = "\(LogText.name(request.deviceName)) (\(request.keyPin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…)"
             if showsPIN {
                 print("pairing: \(who) wants to pair: type PIN \(request.pin) on it")
             } else {
@@ -454,7 +454,7 @@ public enum BelfryHostMain {
         case .pinTryFailed(_, let triesLeft):
             print("pairing: wrong PIN, \(triesLeft) \(triesLeft == 1 ? "try" : "tries") left")
         case .paired(let device):
-            print("pairing: paired \"\(device.name)\" (\(device.pin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…)")
+            print("pairing: paired \(LogText.name(device.name)) (\(device.pin.hex.prefix(BelfryDiscovery.keyHashPrefixLength))…)")
         case .failed(_, let error):
             print("pairing: failed: \(error)")
         case .closed:
