@@ -25,7 +25,8 @@ import Musl
 /// With `.secureEnclave` the file holds a Secure Enclave key blob: the private key never leaves
 /// the Secure Enclave, and the blob is useless on another Mac. With `.software` it holds the
 /// private key itself, protected only by file permissions. An existing file is loaded as
-/// whichever kind it holds, and never replaced: if it can't be loaded, `loadOrCreate` throws.
+/// whichever kind it holds, and never replaced: if it can't be loaded, `loadOrCreate` throws, as
+/// it does when the file or its folder is open to other users (`permissionProblem`).
 /// `DeviceKey.protection` says which kind was used.
 ///
 /// The format is one kind byte then the payload: `0x01` + the X9.63 private key (97 bytes) for
@@ -127,18 +128,52 @@ public struct FileDeviceKeyStore: DeviceKeyStore {
     /// The file's bytes, or nil only when there is no file. Any other failure (no permission, a
     /// folder in its place) throws, so an existing key is never mistaken for a missing one.
     private func existingContents() throws(DeviceIdentity.Error) -> Data? {
-        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
+        // O_NONBLOCK so a FIFO in the key's place is refused instead of hanging the open.
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         if descriptor < 0 {
             let code = errno
             if code == ENOENT { return nil }
             throw .file("can't read \(url.lastPathComponent): \(String(cString: strerror(code)))")
         }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            throw .file("can't read \(url.lastPathComponent): \(String(cString: strerror(errno)))")
+        }
+        var folder = stat()
+        let folderPath = url.deletingLastPathComponent().path
+        guard stat(folderPath, &folder) == 0 else {
+            throw .file("can't read \(folderPath): \(String(cString: strerror(errno)))")
+        }
+        if let problem = Self.permissionProblem(file: info, folder: folder, path: url.path, folderPath: folderPath, user: geteuid()) {
+            throw .file(problem)
+        }
         do {
             return try handle.readToEnd() ?? Data()
         } catch {
             throw .file("can't read \(url.lastPathComponent): \(error)")
         }
+    }
+
+    /// Why a key file can't be trusted, as OpenSSH judges a private key (issue 0124): it must be
+    /// a regular file owned by this user with no group or other bits, in a folder others can't
+    /// write to (a sticky folder such as /tmp is fine: others can't replace what's in it).
+    static func permissionProblem(file: stat, folder: stat, path: String, folderPath: String, user: uid_t) -> String? {
+        let mode = file.st_mode
+        guard mode & S_IFMT == S_IFREG else { return "the device key \(path) isn't a regular file" }
+        guard file.st_uid == user else {
+            return "the device key \(path) belongs to user \(file.st_uid), not \(user): fix with chown \(user) '\(path)'"
+        }
+        let loose = mode & 0o077
+        if loose != 0 {
+            return "the device key \(path) has mode \(String(mode & 0o777, radix: 8)), so other users may read or change it: "
+                + "fix with chmod 600 '\(path)'"
+        }
+        if folder.st_mode & 0o022 != 0, folder.st_mode & S_ISVTX == 0 {
+            return "the device key's folder \(folderPath) has mode \(String(folder.st_mode & 0o777, radix: 8)), so other users may "
+                + "replace the key: fix with chmod go-w '\(folderPath)'"
+        }
+        return nil
     }
 
     /// Creates the file with O_EXCL, so a file that appeared since the read is never overwritten.

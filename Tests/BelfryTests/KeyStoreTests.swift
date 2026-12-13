@@ -64,6 +64,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data([0x7F, 1, 2, 3]).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         #expect(throws: DeviceIdentity.Error.self) { try FileDeviceKeyStore(url: url).loadOrCreate() }
         #expect(FileManager.default.contents(atPath: url.path) == Data([0x7F, 1, 2, 3]))
     }
@@ -90,8 +91,59 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         #expect(throws: DeviceIdentity.Error.self) { try FileDeviceKeyStore(url: url, protection: .software).loadOrCreate() }
         #expect(try Data(contentsOf: url).isEmpty)
+    }
+
+    func failure(_ store: FileDeviceKeyStore) -> String? {
+        do {
+            _ = try store.loadOrCreate()
+            return nil
+        } catch {
+            if case .file(let message) = error { return message }
+            return "\(error)"
+        }
+    }
+
+    @Test func aKeyFileOthersCanReadIsRefusedAndKept() throws {
+        let url = Self.temporaryKeyURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = FileDeviceKeyStore(url: url, protection: .software)
+        _ = try store.loadOrCreate()
+        #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
+        let original = try Data(contentsOf: url)
+        for mode in [0o644, 0o640, 0o604, 0o660, 0o606] {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+            let message = try #require(failure(store))
+            #expect(message.contains("mode \(String(mode, radix: 8))") && message.contains("chmod 600 '\(url.path)'"), "\(message)")
+        }
+        #expect(try Data(contentsOf: url) == original)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: url.path)
+        #expect(failure(store) == nil)
+    }
+
+    @Test func aKeyInAFolderOthersCanWriteIsRefused() throws {
+        let url = Self.temporaryKeyURL()
+        let folder = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = FileDeviceKeyStore(url: url, protection: .software)
+        _ = try store.loadOrCreate()
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: folder.path)
+        let message = try #require(failure(store))
+        #expect(message.contains("chmod go-w '\(folder.path)'"), "\(message)")
+        try FileManager.default.setAttributes([.posixPermissions: 0o1777], ofItemAtPath: folder.path)
+        #expect(failure(store) == nil)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        #expect(failure(store) == nil)
+    }
+
+    @Test func aFIFOInPlaceOfTheKeyFileIsRefusedWithoutHanging() throws {
+        let url = Self.temporaryKeyURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #expect(mkfifo(url.path, 0o600) == 0)
+        #expect(failure(FileDeviceKeyStore(url: url, protection: .software))?.contains("isn't a regular file") == true)
     }
 
     @Test func aFolderInPlaceOfTheKeyFileThrows() throws {

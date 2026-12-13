@@ -35,6 +35,7 @@ import Testing
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appending(path: "device.key")
         try Self.fixtureKeyFile.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
 
         for protection: FileDeviceKeyStore.Protection in [.preferSecureEnclave, .software] {
             let key = try FileDeviceKeyStore(url: url, protection: protection).loadOrCreate()
