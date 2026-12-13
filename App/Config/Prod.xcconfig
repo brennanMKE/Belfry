@@ -13,4 +13,4 @@ BELFRY_APPICON = AppIcon
 // starting a comment. The public key is the one `generate_keys --account Belfry` printed (the
 // owner's step, scripts/RELEASE.md); scripts/preflight.sh fails a release while it is empty.
 BELFRY_SU_FEED_URL = https:/$()/belfry.sstools.co/appcast.xml
-BELFRY_SU_PUBLIC_ED_KEY =
+BELFRY_SU_PUBLIC_ED_KEY = wh8jk8EuAaPfsbwbuAo+yzjqeQGLKAv2rxC7AmvVvZY=
