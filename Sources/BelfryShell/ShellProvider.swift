@@ -43,6 +43,9 @@ public actor ShellProvider: LocalPTYProvider {
         /// Where terminal records are kept (issue 0097): written when a terminal starts, its labels
         /// change, it exits or is forgotten, and at a hand-off. Nil keeps none beyond the list.
         public var records: TerminalRecordStore?
+        /// How far a running terminal's activity may run ahead of its record before the record is
+        /// rewritten (issue 0113): bounds both disk writes and how stale a `lost` record's times are.
+        public var recordActivityInterval: TimeInterval = 300
 
         public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
                     scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
@@ -114,6 +117,9 @@ public actor ShellProvider: LocalPTYProvider {
         /// When it exited, and the signal that ended it, for its record.
         var endedAt: Date?
         var exitSignal: Int32?
+        /// The output and input times last written to its record.
+        var recordedOutputAt: Date?
+        var recordedInputAt: Date?
         /// The sampling clock's time of the latest output not yet followed by a sample.
         var outputAt: Duration?
         /// Waits for output to go quiet, then samples.
@@ -409,13 +415,28 @@ public actor ShellProvider: LocalPTYProvider {
         }
     }
 
+    private func recordActivityIfDue(_ id: String) {
+        guard configuration.records != nil, let session = sessions[id] else { return }
+        let interval = configuration.recordActivityInterval
+        func due(_ now: Date?, _ recorded: Date?) -> Bool {
+            guard let now else { return false }
+            guard let recorded else { return true }
+            return now.timeIntervalSince(recorded) >= interval
+        }
+        guard due(session.info.lastOutputAt, session.recordedOutputAt) || due(session.info.lastInputAt, session.recordedInputAt) else { return }
+        saveRecord(id)
+    }
+
     private func saveRecord(_ id: String) {
-        guard let store = configuration.records, let session = sessions[id] else { return }
+        guard let store = configuration.records, var session = sessions[id] else { return }
         var record = TerminalRecord(session.info, outputOffset: session.outputOffset)
         record.endedAt = session.endedAt
         record.signal = session.exitSignal
         do {
             try store.save(record)
+            session.recordedOutputAt = session.info.lastOutputAt
+            session.recordedInputAt = session.info.lastInputAt
+            sessions[id] = session
         } catch {
             logger.error("can't save terminal \(id, privacy: .public)'s record")
         }
@@ -686,11 +707,13 @@ public actor ShellProvider: LocalPTYProvider {
             session.process?.write(bytes)
             session.info.lastInputAt = Date()
             sessions[id] = session
+            recordActivityIfDue(id)
         case .sequencedInput(let seq, let bytes):
             guard let outlet = session.attachments[attachment]?.outlet else { return }
             session.process?.write(bytes) { outlet.yield(.inputAck(seq: seq)) }
             session.info.lastInputAt = Date()
             sessions[id] = session
+            recordActivityIfDue(id)
         case .closeInput:
             session.attachments[attachment]?.outlet.yield(.error("closeInput applies only to pipe processes"))
         case .resize(let grid):
@@ -776,6 +799,8 @@ public actor ShellProvider: LocalPTYProvider {
         if case .exited = event {
             saveRecord(id)
             evictEnded()
+        } else {
+            recordActivityIfDue(id)
         }
         if notify { changed() }
     }

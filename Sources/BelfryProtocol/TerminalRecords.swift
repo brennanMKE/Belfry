@@ -37,6 +37,11 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
     public var description: String?
     /// `TerminalInfo.lastControlledAt` as of the last write (issue 0111).
     public var lastControlledAt: Date?
+    /// `TerminalInfo.lastOutputAt` and `.lastInputAt` as of the last write (issue 0113). A running
+    /// terminal's record is rewritten at most every few minutes while it is active, so a `lost`
+    /// terminal's times can be that much behind.
+    public var lastOutputAt: Date?
+    public var lastInputAt: Date?
     public var kind: TerminalKind
     public var purpose: TerminalPurpose
     public var createdAt: Date
@@ -56,8 +61,10 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
                 kind: TerminalKind = .terminal, purpose: TerminalPurpose = .interactive, createdAt: Date,
                 state: TerminalLifecycle = .running, endedAt: Date? = nil, exitCode: Int32? = nil, signal: Int32? = nil,
                 outputOffset: UInt64? = nil, client: String? = nil, tags: [String] = [], description: String? = nil,
-                lastControlledAt: Date? = nil) {
+                lastControlledAt: Date? = nil, lastOutputAt: Date? = nil, lastInputAt: Date? = nil) {
         self.lastControlledAt = lastControlledAt
+        self.lastOutputAt = lastOutputAt
+        self.lastInputAt = lastInputAt
         self.client = client
         self.tags = tags
         self.description = description
@@ -82,12 +89,13 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
         self.init(id: info.id, title: info.title, labels: info.labels, creator: info.creator, kind: info.kind,
                   purpose: info.purpose, createdAt: info.createdAt, state: code == nil ? .running : .exited,
                   exitCode: code, outputOffset: outputOffset, client: info.client, tags: info.tags,
-                  description: info.description, lastControlledAt: info.lastControlledAt)
+                  description: info.description, lastControlledAt: info.lastControlledAt,
+                  lastOutputAt: info.lastOutputAt, lastInputAt: info.lastInputAt)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, labels, creator, kind, purpose, createdAt, state, endedAt, exitCode, signal, outputOffset, client, tags
-        case description, lastControlledAt
+        case description, lastControlledAt, lastOutputAt, lastInputAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -107,7 +115,9 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
                   client: try c.decodeIfPresent(String.self, forKey: .client),
                   tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
                   description: try c.decodeIfPresent(String.self, forKey: .description),
-                  lastControlledAt: try c.decodeIfPresent(Date.self, forKey: .lastControlledAt))
+                  lastControlledAt: try c.decodeIfPresent(Date.self, forKey: .lastControlledAt),
+                  lastOutputAt: try c.decodeIfPresent(Date.self, forKey: .lastOutputAt),
+                  lastInputAt: try c.decodeIfPresent(Date.self, forKey: .lastInputAt))
     }
 }
 

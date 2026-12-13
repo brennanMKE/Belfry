@@ -208,6 +208,8 @@ public enum TerminalStatusLookup {
                 record.tags = info.tags
                 record.description = info.description
                 record.lastControlledAt = info.lastControlledAt
+                record.lastOutputAt = info.lastOutputAt
+                record.lastInputAt = info.lastInputAt
                 switch info.state {
                 case .running:
                     record.state = .running
