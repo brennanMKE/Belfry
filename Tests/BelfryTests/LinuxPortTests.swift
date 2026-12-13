@@ -1,5 +1,6 @@
 // LinuxPortTests.swift
 
+@testable import BelfryCLIKit
 import BelfryHost
 import BelfryIdentity
 import BelfryProtocol
@@ -61,6 +62,27 @@ import Testing
         #expect(BelfryInstance.serviceLabel("beta") == "belfry-host@beta.service")
         #endif
         #expect(BelfryInstance.systemdUnit("beta") == "belfry-host@beta.service")
+    }
+
+    @Test func signalNamesMapToThisPlatformsNumbers() {
+        // Literals, not SIGUSR1 etc., so a wrong mapping can't pass by comparing a constant with itself.
+        #if os(macOS)
+        let expected: [String: Int32] = ["USR1": 30, "USR2": 31, "STOP": 17, "TSTP": 18, "CONT": 19, "WINCH": 28]
+        #else
+        let expected: [String: Int32] = ["USR1": 10, "USR2": 12, "STOP": 19, "TSTP": 20, "CONT": 18, "WINCH": 28]
+        #endif
+        for (name, number) in expected {
+            #expect(Signals.number(name) == number, "\(name)")
+            #expect(Signals.number("SIG" + name.lowercased()) == number, "SIG\(name)")
+        }
+        for (name, number) in ["HUP": Int32(1), "INT": 2, "QUIT": 3, "KILL": 9, "TERM": 15] {
+            #expect(Signals.number(name) == number, "\(name)")
+        }
+        #expect(Signals.number("31") == 31)
+        // Real-time signals are out of range on purpose: the CLI only names the classic set.
+        #expect(Signals.number("34") == nil)
+        #expect(Signals.number("0") == nil)
+        #expect(Signals.number("BOGUS") == nil)
     }
 
     @Test func tailscaleIsFoundWhereDebianPutsIt() {
