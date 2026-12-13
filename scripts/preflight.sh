@@ -242,7 +242,7 @@ fi
 if grep -qE 'exactVersion|revision' <<< "$(grep -A3 -E '^  Sparkle:' "$REPO/App/project.yml")"; then
     pass "Sparkle pinned in App/project.yml"
 else
-    warn "Sparkle is a version range in App/project.yml (from:) and the generated project's Package.resolved is not kept: each release resolves the newest 2.x"
+    warn "Sparkle is a version range in App/project.yml, not exactVersion: each release can resolve a different Sparkle"
 fi
 
 # --- Website ------------------------------------------------------------------

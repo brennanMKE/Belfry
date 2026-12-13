@@ -263,10 +263,15 @@ Belfry Beta has no Sparkle (`App/Config/Beta.xcconfig` keeps the feed and key em
   `BELFRY_SU_PUBLIC_ED_KEY` and a manual reinstall by every user.
 - **The certificate expires or is revoked**: renew the existing Developer ID certificate in the
   owner's Apple account (owner only). Preflight warns 30 days ahead.
-- **`Package.resolved` changed after an app build**: xcodebuild rewrites it (issue 0095).
-  `release.sh` and `preflight.sh` put it back when it was unmodified before; otherwise
-  `git checkout -- Package.resolved`. Never commit that change. Sparkle floats within 2.x until
-  0095 pins it; `release.sh` prints the Sparkle version it shipped and writes it in the dSYM
-  `.txt`.
+- **`Package.resolved` changed after an app build**: the generated project had no lock file of
+  its own, so xcodebuild wrote the app's pins into the package's (issue 0095). `App/build.sh`
+  copies the committed `App/Package.resolved` into the project; `release.sh` and `preflight.sh`
+  also put the package's file back when it was unmodified before. Otherwise `git checkout --
+  Package.resolved`; never commit that change.
+- **Bumping Sparkle or a package dependency**: change `exactVersion` in `App/project.yml` (or
+  `Package.swift`), run `App/build.sh resolve`, and commit the updated `App/Package.resolved`.
+  `release.sh` archives with `-onlyUsePackageVersionsFromResolvedFile`, so a stale
+  `App/Package.resolved` fails the release instead of floating. `release.sh` prints the Sparkle
+  version it shipped and writes it in the dSYM `.txt`.
 - **DMG fails Gatekeeper on the test Mac**: an older unstapled copy may be cached; `spctl
   --reset-default` or log out and in.

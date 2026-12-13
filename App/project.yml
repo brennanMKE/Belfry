@@ -12,9 +12,10 @@ settings:
 packages:
   Belfry:
     path: ..
+  # Pinned; bump deliberately, then `./build.sh build` updates App/Package.resolved to commit.
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    from: 2.6.0
+    exactVersion: 2.10.1
 targets:
   Belfry:
     type: application

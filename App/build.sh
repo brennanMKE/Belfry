@@ -2,6 +2,8 @@
 # build.sh: builds Belfry.app (App/) from the XcodeGen spec.
 #
 #   ./build.sh project                      generate Belfry.xcodeproj from project.yml
+#   ./build.sh resolve [beta|prod]          resolve packages; updates App/Package.resolved after a
+#                                           dependency bump (Sparkle in project.yml, Package.swift)
 #   ./build.sh build [beta|prod] [--release]
 #                                           local build, signed ad hoc (no team, no certificate,
 #                                           no Keychain); Beta by default. The app lands in
@@ -45,9 +47,25 @@ override="$APP_DIR/Config/${(C)variant}.xcconfig"
 DERIVED="$APP_DIR/build/$variant/DerivedData"
 app_name=$([[ $variant == prod ]] && print "Belfry" || print "Belfry Beta")
 
+# The app's own lock file (Sparkle plus the package's dependencies), committed as
+# App/Package.resolved and copied into the generated project. Without one there, Xcode writes the
+# app's pins into the package's Package.resolved instead (issue 0095).
+PROJECT_RESOLVED="$PROJECT/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+APP_RESOLVED="$APP_DIR/Package.resolved"
+
 generate() {
     command -v xcodegen >/dev/null || { print -u2 "xcodegen is required: brew install xcodegen"; exit 2; }
     xcodegen generate --spec "$APP_DIR/project.yml" --project "$APP_DIR" --quiet
+    mkdir -p "${PROJECT_RESOLVED:h}"
+    cp "$APP_RESOLVED" "$PROJECT_RESOLVED"
+}
+
+# After a build resolved something new (a bumped dependency), carry it back to the committed copy.
+keep_resolved() {
+    if ! cmp -s "$PROJECT_RESOLVED" "$APP_RESOLVED"; then
+        cp "$PROJECT_RESOLVED" "$APP_RESOLVED"
+        print "App/Package.resolved changed: commit it with the dependency bump"
+    fi
 }
 
 # Fails if the app's executable can't load its frameworks (bad signatures, library validation,
@@ -67,12 +85,18 @@ case $action in
     project)
         generate
         ;;
+    resolve)
+        generate
+        xcodebuild -resolvePackageDependencies -project "$PROJECT" -scheme Belfry -derivedDataPath "$DERIVED" -quiet
+        keep_resolved
+        ;;
     build)
         generate
         configuration=$([[ $release == 1 ]] && print Release || print Debug)
         xcodebuild build -project "$PROJECT" -scheme Belfry -configuration "$configuration" \
             -destination 'platform=macOS' -derivedDataPath "$DERIVED" -xcconfig "$override" \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= -quiet
+        keep_resolved
         app="$DERIVED/Build/Products/$configuration/$app_name.app"
         codesign --verify --deep --strict "$app"
         load_check "$app"
@@ -93,7 +117,7 @@ case $action in
         exec "$REPO/scripts/release.sh" "${flags[@]}"
         ;;
     *)
-        print -u2 "usage: build.sh project | build [beta|prod] [--release] | test | package [beta|prod] [--sign] [--notarize]"
+        print -u2 "usage: build.sh project | resolve [beta|prod] | build [beta|prod] [--release] | test | package [beta|prod] [--sign] [--notarize]"
         exit 64
         ;;
 esac

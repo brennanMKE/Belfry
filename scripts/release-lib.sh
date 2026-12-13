@@ -153,9 +153,9 @@ version_setting_strays() {
     true
 }
 
-# Building the app with xcodebuild rewrites the package's own Package.resolved (adds Sparkle, a new
-# originHash; issue 0095). Callers note whether it was unmodified before a build and, if so, put
-# it back afterwards, so a build doesn't dirty the tree.
+# A guard: xcodebuild writes the app's pins into the package's own Package.resolved when the
+# generated project has no lock file of its own (issue 0095; App/build.sh copies App/Package.resolved
+# in). Callers note whether it was unmodified before a build and, if so, put it back afterwards.
 package_resolved_clean() {
     git -C "$RELEASE_REPO" diff --quiet -- Package.resolved
 }

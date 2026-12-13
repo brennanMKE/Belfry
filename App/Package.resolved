@@ -1,0 +1,42 @@
+{
+  "originHash" : "f5b2660beaa80d88eb50462b620ba4f935b2cfad53780449c1e92522a383f1b6",
+  "pins" : [
+    {
+      "identity" : "photonhttp",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/brennanMKE/PhotonHTTP.git",
+      "state" : {
+        "revision" : "750189ea85d157c92aeaca8cc3f46c0bcf481555",
+        "version" : "0.0.4"
+      }
+    },
+    {
+      "identity" : "sparkle",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sparkle-project/Sparkle",
+      "state" : {
+        "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
+        "version" : "2.10.1"
+      }
+    },
+    {
+      "identity" : "swift-asn1",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-asn1.git",
+      "state" : {
+        "revision" : "811e7af3a1829600a9bc34e03ff70d2e849c28c7",
+        "version" : "1.7.6"
+      }
+    },
+    {
+      "identity" : "swift-crypto",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-crypto.git",
+      "state" : {
+        "revision" : "b0b1963823fe828065ef49c09c8c9489f43cf7be",
+        "version" : "5.2.0"
+      }
+    }
+  ],
+  "version" : 3
+}

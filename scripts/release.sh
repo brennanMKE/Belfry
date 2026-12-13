@@ -160,7 +160,9 @@ build_settings=(
 [[ -n $team ]] && build_settings+=(OTHER_CODE_SIGN_FLAGS=--timestamp)
 resolved_was_clean=0
 package_resolved_clean && resolved_was_clean=1
+# Only the committed App/Package.resolved (issue 0095): a release never floats a dependency.
 xcodebuild archive -project "$REPO/App/Belfry.xcodeproj" -scheme Belfry -configuration Release \
+    -onlyUsePackageVersionsFromResolvedFile \
     -destination 'generic/platform=macOS' -derivedDataPath "$derived" -xcconfig "$override" \
     -archivePath "$archive" -quiet "${build_settings[@]}"
 if (( resolved_was_clean )); then restore_package_resolved; fi
