@@ -98,6 +98,7 @@ extension PairingCoordinator {
         let name = request.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = DeviceName.problem(with: name) { throw .invalidRequest(problem) }
         guard let connectionKey else { throw .invalidRequest("PIN pairing needs a TLS client certificate") }
+        guard PINPairing.isPublicKey(connectionKey) else { throw .invalidRequest("the device key isn't a P-256 key") }
         guard connectionKey != serverPublicKey else { throw .invalidRequest("a device can't pair with itself") }
         if let pinState {
             guard pinState.clientPublicKey == connectionKey else { throw .busy }
@@ -131,8 +132,6 @@ extension PairingCoordinator {
             pinState?.answeredAt = nil
             throw tryFailed()
         }
-        state.triesLeft -= 1
-        pinState = state
         let context: PINPairing.Context
         do {
             context = try PINPairing.Context(clientPublicKey: state.clientPublicKey, serverPublicKey: serverPublicKey!,
@@ -140,6 +139,8 @@ extension PairingCoordinator {
         } catch {
             throw .invalidRequest("the device key isn't a P-256 key")
         }
+        state.triesLeft -= 1
+        pinState = state
         guard let server = try? PINPairing.Server(pin: state.pin, context: context, clientShare: request.share) else {
             Self.logger.notice("\(LogText.pairingFailed(id, "malformed PIN share"), privacy: .public)")
             throw tryFailed()

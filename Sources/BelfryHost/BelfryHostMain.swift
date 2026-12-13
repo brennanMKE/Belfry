@@ -313,7 +313,8 @@ public enum BelfryHostMain {
 
         let setupCode = await host.authenticator.currentSetupCode
         let passkeys = await host.authenticator.status(cookieHeader: nil).passkeyCount
-        let showsPIN = options.pair && isatty(STDIN_FILENO) == 1
+        let showsPIN = showsPIN(pair: options.pair, stdinIsTerminal: isatty(STDIN_FILENO) == 1,
+                                stdoutIsTerminal: isatty(STDOUT_FILENO) == 1)
         while true {
             await serve(host, options: options, variant: variant, setupCode: setupCode, passkeys: passkeys, showsPIN: showsPIN,
                         stop: stop)
@@ -437,6 +438,12 @@ public enum BelfryHostMain {
         if let name = SCDynamicStoreCopyLocalHostName(nil) as String?, !name.isEmpty { return name }
         #endif
         return nil
+    }
+
+    /// The PIN goes on stdout only when a person runs `--pair` in a terminal: with stdout
+    /// redirected (launchd's log, `> host.log`, `| tee`) it would land in a file.
+    static func showsPIN(pair: Bool, stdinIsTerminal: Bool, stdoutIsTerminal: Bool) -> Bool {
+        pair && stdinIsTerminal && stdoutIsTerminal
     }
 
     static func printPairing(_ event: PairingCoordinator.Event, showsPIN: Bool, cli: String) {

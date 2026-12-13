@@ -242,6 +242,13 @@ import Testing
 
     // MARK: - belfry-host --pair
 
+    @Test func hostPairShowsThePINOnlyWithStdinAndStdoutTerminals() {
+        #expect(BelfryHostMain.showsPIN(pair: true, stdinIsTerminal: true, stdoutIsTerminal: true))
+        #expect(!BelfryHostMain.showsPIN(pair: true, stdinIsTerminal: true, stdoutIsTerminal: false))
+        #expect(!BelfryHostMain.showsPIN(pair: true, stdinIsTerminal: false, stdoutIsTerminal: true))
+        #expect(!BelfryHostMain.showsPIN(pair: false, stdinIsTerminal: true, stdoutIsTerminal: true))
+    }
+
     @Test func hostPairLinesSayWhereThePINShows() throws {
         let addresses = DeviceAddresses.make(port: 7632, tailnet: try Self.yoyoTailnet, interfaces: Self.linuxInterfaces,
                                              bonjourName: nil)

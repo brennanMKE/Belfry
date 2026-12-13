@@ -41,6 +41,11 @@ public enum PINPairing {
         return String(repeating: "0", count: digits - text.count) + text
     }
 
+    /// Whether `key` is a 65-byte X9.63 P-256 public key, the only kind that can pair by PIN.
+    public static func isPublicKey(_ key: Data) -> Bool {
+        key.count == 65 && (try? P256.KeyAgreement.PublicKey(x963Representation: key)) != nil
+    }
+
     /// What both sides must agree on, taken from the TLS connection rather than from messages.
     public struct Context: Sendable, Equatable {
         /// The client's device key, X9.63 (65 bytes), from its TLS client certificate.
@@ -52,9 +57,7 @@ public enum PINPairing {
 
         public init(clientPublicKey: Data, serverPublicKey: Data, serverName: String, pairingID: String) throws(Error) {
             for key in [clientPublicKey, serverPublicKey] {
-                guard key.count == 65, (try? P256.KeyAgreement.PublicKey(x963Representation: key)) != nil else {
-                    throw .invalidPublicKey
-                }
+                guard PINPairing.isPublicKey(key) else { throw .invalidPublicKey }
             }
             self.clientPublicKey = clientPublicKey
             self.serverPublicKey = serverPublicKey

@@ -4,6 +4,7 @@
 @testable import BelfryClient
 import BelfryIdentity
 import BelfryPAKE
+import CryptoKit
 import BelfryProtocol
 @testable import BelfryServer
 import Foundation
@@ -95,6 +96,19 @@ struct PINTry {
         #expect(await events.next() == .closed)
         #expect(await coordinator.isOpen == false)
         #expect(await coordinator.currentPIN == nil)
+    }
+
+    @Test func aKeyThatIsntP256IsRefusedBeforeItHoldsTheWindow() async throws {
+        await coordinator.open()
+        let p384 = P384.Signing.PrivateKey().publicKey.x963Representation
+        let offCurve = Data([0x04]) + Data(repeating: 0xFF, count: 64)
+        for key in [p384, offCurve, Data(count: 65), Data()] {
+            await #expect(throws: PINPairingFailure.invalidRequest("the device key isn't a P-256 key")) {
+                _ = try await coordinator.startPIN(PINPairingStartRequest(deviceName: "MacBook"), connectionKey: key)
+            }
+        }
+        #expect(await coordinator.pinRequest == nil)
+        #expect(try await start().triesLeft == 3)
     }
 
     @Test func theSameKeyGetsTheSamePairingAndAnotherIsBusy() async throws {
