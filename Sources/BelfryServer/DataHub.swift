@@ -100,6 +100,7 @@ public actor DataHub {
         transport: any DataTransport, inbound: Inbound, pin: KeyPin?, devices: any PairedDeviceStore,
         liveStreams: LiveStreams? = nil
     ) async where Inbound.Element == Data, Inbound.Failure == Never {
+        let ticket = liveStreams?.ticket(pin, kind: .data)
         let caller: Caller
         do {
             caller = try Caller.resolve(pin, in: devices)
@@ -115,8 +116,18 @@ public actor DataHub {
             await transport.close(code: code, reason: reason)
             return
         }
-        let registration = liveStreams?.register(caller.device.pin, kind: .data) { drop in
-            Task { await session.finish(code: UInt16(drop.code), reason: BelfryServer.closeReason(drop.reason)) }
+        var registration: LiveStreams.Registration?
+        if let liveStreams, let ticket {
+            switch liveStreams.register(ticket, drop: { drop in
+                Task { await session.finish(code: UInt16(drop.code), reason: BelfryServer.closeReason(drop.reason)) }
+            }) {
+            case .registered(let registered): registration = registered
+            case .dropped(let drop):
+                Self.logger.notice("\(LogText.refused(drop.code, "data: " + drop.reason), privacy: .public)")
+                await transport.close(code: UInt16(drop.code), reason: BelfryServer.closeReason(drop.reason))
+                await release(session, caller.device.pin)
+                return
+            }
         }
         let hello = DataHello(epoch: epoch, capabilities: capabilities(for: caller), limits: limits)
         await session.run(inbound: inbound, hello: hello)

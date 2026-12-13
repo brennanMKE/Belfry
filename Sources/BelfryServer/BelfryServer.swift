@@ -607,9 +607,11 @@ public struct BelfryServer: Sendable {
         return WebSocketUpgrade(path: BelfryPaths.stream,
                                 configuration: Self.streamConfiguration(keepalive: configuration.streamKeepalive)) { socket, request in
             let query = Self.queryItems(request.query)
+            let pin = Self.connectionPin(request.connection)
+            let ticket = liveStreams.ticket(pin, kind: .terminal)
             let caller: Caller
             do throws(PTYProviderError) {
-                caller = try Caller.resolve(Self.connectionPin(request.connection), in: devices)
+                caller = try Caller.resolve(pin, in: devices)
                 if let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") {
                     try caller.check(role == .controller ? .control : .observe, on: try await Self.terminal(id, in: provider))
                 }
@@ -618,7 +620,7 @@ public struct BelfryServer: Sendable {
                 return
             }
             try await Self.serveStream(socket: socket, query: request.query, provider: provider, client: caller.identity,
-                                       liveStreams: liveStreams, maxObservers: maxObservers)
+                                       liveStreams: liveStreams, ticket: ticket, maxObservers: maxObservers)
         }
     }
 
@@ -719,7 +721,8 @@ public struct BelfryServer: Sendable {
     /// Runs one terminal stream on an accepted WebSocket: attach with the `terminal` and `role`
     /// query items, send the opening frames, then relay live frames out and checked client
     /// frames in until either side ends. Shared with the browser UI. With `liveStreams`, the
-    /// stream is registered under the client's key so unpairing can drop it. A controller attach
+    /// stream is registered under the client's key before it attaches, so unpairing can drop it;
+    /// `ticket`, taken before the caller was checked, closes it when a drop came in between. A controller attach
     /// to a `creatorOnly` process is checked with `ProcessAccess.checkControl` and `secret`. An
     /// observer past `maxObservers` is refused. With `ifUncontrolled=1`, a terminal another
     /// client controls is refused with 4002 (`BelfryCloseCode.controlled`) and nothing changes.
@@ -727,8 +730,9 @@ public struct BelfryServer: Sendable {
     /// value, a `since` past the terminal's output, or a provider without offsets is refused with
     /// an `error` frame and 1008 before anything is attached.
     public static func serveStream(socket: WebSocket, query: String, provider: any PTYProvider,
-                                   client: ClientIdentity, liveStreams: LiveStreams? = nil,
+                                   client: ClientIdentity, liveStreams: LiveStreams? = nil, ticket: LiveStreams.Ticket? = nil,
                                    secret: String? = nil, maxObservers: Int = TerminalLimits().maxObservers) async throws {
+        let ticket = ticket ?? liveStreams?.ticket(client.keyHash.map(KeyPin.init(hex:)), kind: .terminal)
         let query = queryItems(query)
         guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
             try await socket.close(code: .policyViolation, reason: "terminal and role required")
@@ -754,6 +758,20 @@ public struct BelfryServer: Sendable {
             try await refuse(socket, error)
             return
         }
+        var registration: LiveStreams.Registration?
+        if let liveStreams, let ticket {
+            let admission = liveStreams.register(ticket) { drop in
+                Task { try? await socket.close(code: WebSocketCloseCode(rawValue: UInt16(drop.code)), reason: closeReason(drop.reason)) }
+            }
+            switch admission {
+            case .registered(let registered): registration = registered
+            case .dropped(let drop):
+                logger.notice("\(LogText.refused(drop.code, "stream: " + drop.reason), privacy: .public)")
+                try await socket.close(code: WebSocketCloseCode(rawValue: UInt16(drop.code)), reason: closeReason(drop.reason))
+                return
+            }
+        }
+        defer { registration.map { liveStreams?.unregister($0) } }
         let attachment: any TerminalAttachment
         do {
             attachment = conditional ? try await provider.attachIfUncontrolled(id, for: client)
@@ -772,13 +790,9 @@ public struct BelfryServer: Sendable {
             try await refuse(socket, error)
             return
         }
-        let registration = liveStreams?.register(client.keyHash.map(KeyPin.init(hex:)), kind: .terminal) { drop in
-            Task { try? await socket.close(code: WebSocketCloseCode(rawValue: UInt16(drop.code)), reason: closeReason(drop.reason)) }
-        }
         let opened = Date()
         logger.notice("\(LogText.streamOpened(id, role: role, client: client.creator), privacy: .public)")
         defer {
-            registration.map { liveStreams?.unregister($0) }
             let seconds = Int(Date().timeIntervalSince(opened))
             logger.notice("\(LogText.streamClosed(id, role: role, client: client.creator, seconds: seconds), privacy: .public)")
         }

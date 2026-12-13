@@ -42,10 +42,51 @@ public final class LiveStreams: Sendable {
         var drop: @Sendable (Drop) -> Void
     }
 
+    /// Taken before the caller is checked, so a drop that lands between the check and
+    /// `register` still reaches the stream (issue 0123).
+    public struct Ticket: Sendable {
+        let pin: KeyPin?
+        let kind: Kind
+        let generation: UInt64
+    }
+
+    public enum Admission: Sendable {
+        case registered(Registration)
+        /// A drop for this stream landed after its ticket was taken: close it with this.
+        case dropped(Drop)
+    }
+
+    private struct DropKey: Hashable {
+        var pin: KeyPin?
+        var kind: Kind
+    }
+
     private let lock = NSLock()
     nonisolated(unsafe) private var entries: [UUID: Entry] = [:]
+    nonisolated(unsafe) private var generation: UInt64 = 0
+    /// The latest drop per device and kind; a nil pin records every drop of that kind, since a
+    /// stream of unknown device is dropped with any.
+    nonisolated(unsafe) private var drops: [DropKey: (generation: UInt64, drop: Drop)] = [:]
+    nonisolated(unsafe) private var lastDropAll: (generation: UInt64, drop: Drop)?
 
     public init() {}
+
+    public func ticket(_ pin: KeyPin?, kind: Kind) -> Ticket {
+        lock.withLock { Ticket(pin: pin, kind: kind, generation: generation) }
+    }
+
+    /// Registers the stream `ticket` was taken for, unless a drop that would have closed it
+    /// came after the ticket.
+    public func register(_ ticket: Ticket, drop: @escaping @Sendable (Drop) -> Void) -> Admission {
+        lock.withLock {
+            let missed = [drops[DropKey(pin: ticket.pin, kind: ticket.kind)], lastDropAll].compactMap { $0 }
+                .filter { $0.generation > ticket.generation }.max { $0.generation < $1.generation }
+            if let missed { return .dropped(missed.drop) }
+            let id = UUID()
+            entries[id] = Entry(pin: ticket.pin, kind: ticket.kind, drop: drop)
+            return .registered(Registration(id: id))
+        }
+    }
 
     /// `pin` is nil when the caller can't tell which device the stream belongs to (`BelfryServer`
     /// always knows). `drop` gets the close code and reason.
@@ -68,6 +109,11 @@ public final class LiveStreams: Sendable {
     @discardableResult
     public func drop(_ pin: KeyPin, _ drop: Drop = .unpaired, kinds: Set<Kind> = [.terminal, .data]) -> Int {
         let dropped = lock.withLock {
+            generation += 1
+            for kind in kinds {
+                drops[DropKey(pin: pin, kind: kind)] = (generation, drop)
+                drops[DropKey(pin: nil, kind: kind)] = (generation, drop)
+            }
             let matching = entries.filter { ($0.value.pin == nil || $0.value.pin == pin) && kinds.contains($0.value.kind) }
             for id in matching.keys { entries[id] = nil }
             return Array(matching.values)
@@ -80,6 +126,8 @@ public final class LiveStreams: Sendable {
     @discardableResult
     public func dropAll(reason: String) -> Int {
         let dropped = lock.withLock {
+            generation += 1
+            lastDropAll = (generation, Drop(code: BelfryCloseCode.policy, reason: reason))
             let all = Array(entries.values)
             entries.removeAll()
             return all

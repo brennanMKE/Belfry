@@ -168,8 +168,17 @@ actor EchoProvider: LocalPTYProvider {
         terminals[id] = nil
     }
 
+    /// Runs inside the next `attach`, before it attaches: an ordering seam for tests.
+    private var beforeAttach: (@Sendable () async -> Void)?
+
+    func runBeforeNextAttach(_ body: @escaping @Sendable () async -> Void) { beforeAttach = body }
+
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
-        try attach(id, role: role, ifUncontrolled: false, for: client)
+        if let body = beforeAttach {
+            beforeAttach = nil
+            await body()
+        }
+        return try attach(id, role: role, ifUncontrolled: false, for: client)
     }
 
     func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment {
