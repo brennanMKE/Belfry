@@ -54,6 +54,11 @@ final class AppWindows: NSObject, NSWindowDelegate {
     private func make(_ kind: AppWindowKind) -> NSWindow {
         let controller = NSHostingController(rootView: content(kind))
         controller.sizingOptions = [.preferredContentSize]
+        // On a display with a camera housing, the window's safe-area insets change as it resizes
+        // to fit its content, which changes the content's size again: AppKit aborts the launch
+        // after too many constraint passes (0.1.0 on a MacBook Air). These windows draw nothing
+        // under the title bar, so they take no safe area.
+        controller.safeAreaRegions = []
         let window = NSWindow(contentViewController: controller)
         window.title = kind == .settings ? "\(model.variant.displayName) Settings" : "\(model.variant.displayName) \(kind.title)"
         window.styleMask = kind == .devices ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
