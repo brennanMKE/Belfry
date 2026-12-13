@@ -32,23 +32,25 @@
             <li><strong>Update checks, macOS only.</strong> Belfry.app fetches <a href="appcast.xml">https://belfry.sstools.co/appcast.xml</a> with the Sparkle framework to learn whether a new version exists, and downloads the update when you choose to install it. The request carries the app's name and version in its user agent; Belfry doesn't turn on Sparkle's system profile.</li>
             <li><strong>Your OpenID Connect issuer, only if you set one.</strong> Account binding is off by default. If you turn it on, belfry-host fetches the public keys of the issuer you configured.</li>
         </ul>
-        <p>Everything else is traffic you set up between your own devices: Batty on your Mac connecting to belfry-host, and your browser reaching the web UI through Tailscale Serve. belfry-host listens for those connections; it doesn't call out to anyone. On macOS it advertises its paired-device API on the local network over Bonjour, which you can turn off; the first Linux version doesn't use Bonjour. To learn its tailnet name it asks Tailscale on the same machine, not a server.</p>
+        <p>Everything else is traffic you set up between your own devices: Batty on your Mac connecting to belfry-host, and your browser reaching the web UI through Tailscale Serve. belfry-host listens for those connections; it doesn't call out to anyone. On macOS it advertises its paired-device API on the local network over Bonjour, which you can turn off; on Linux it doesn't use Bonjour. To learn the machine's tailnet name and addresses, belfry-host and the <code>belfry</code> CLI ask Tailscale on the same machine (<code>tailscale status</code>), not a server.</p>
         <p>What runs inside a terminal is yours. A program you start in a Belfry shell can use the network like any other, and Belfry doesn't watch it.</p>
 
         <h2>What Belfry stores on the server</h2>
-        <p>In its data folder. On macOS that is <code>~/Library/Application Support/co.sstools.Belfry/</code> for Belfry.app, or <code>~/Library/Application Support/Belfry/</code> for a belfry-host you installed yourself. The Linux version, in progress, will use <code>~/.local/share/Belfry/</code>.</p>
+        <p>In its data folder, one per instance. On macOS that is <code>~/Library/Application Support/co.sstools.Belfry/</code> for Belfry.app, or <code>~/Library/Application Support/Belfry/</code> for a belfry-host you installed yourself; other instances keep theirs in <code>~/Library/Application Support/co.sstools.Belfry.instances/</code>. On Linux it is <code>~/.local/share/belfry/instances/&lt;instance&gt;/data/</code>, or under <code>$XDG_DATA_HOME</code> when that is set.</p>
         <table class="facts">
-            <tr><th scope="row"><code>device.key</code></th><td>This server's private key. Clients pin its public key when they pair. On macOS it is protected by the Secure Enclave where the Mac has one; on Linux it will be a file only your user can read.</td></tr>
+            <tr><th scope="row"><code>device.key</code></th><td>This server's private key. Clients pin its public key when they pair. On macOS it is protected by the Secure Enclave where the Mac has one; on Linux it is a software key in this file, readable only by your user.</td></tr>
             <tr><th scope="row"><code>paired-devices.json</code></th><td>The devices allowed in: name, public-key hash and permissions.</td></tr>
             <tr><th scope="row"><code>passkeys.json</code></th><td>The public keys and names of the web UI's passkeys.</td></tr>
             <tr><th scope="row"><code>status.json</code></th><td>While belfry-host runs: each terminal's id, title, command, process id and start time. Never what was typed or printed. Removed when belfry-host exits.</td></tr>
+            <tr><th scope="row"><code>terminal-records.json</code></th><td>A record of each terminal, so clients can look it up after a restart: id, title, labels, tags, description, which device and app created it, when it started and ended, how it exited and when its controller last let go. Never what was typed or printed. An ended terminal's record is dropped within 7 days, or when you forget the terminal.</td></tr>
             <tr><th scope="row"><code>account.json</code></th><td>Only with account binding: the account the server is bound to and the issuer's cached keys.</td></tr>
             <tr><th scope="row"><code>run/belfry.sock</code></th><td>The local socket for the <code>belfry</code> CLI and Belfry.app.</td></tr>
         </table>
-        <p>The files that matter are readable only by your user. Terminal scrollback is kept in belfry-host's memory and is gone when the terminal is forgotten or belfry-host stops. The one exception is a restart that keeps your shells: belfry-host hands its state, scrollback included, to the new binary in a file it deletes from the folder before writing, so no other program can open it by name. Web UI sessions also live only in memory. On macOS, Belfry.app keeps a few preferences in user defaults, such as which pairing requests it has already notified you about.</p>
+        <p>Beside the data folders, an instance registry (<code>co.sstools.Belfry.instances</code> on macOS, <code>~/.local/share/belfry/instances</code> on Linux) holds each instance's ports and, while it runs, its process id, version and start time.</p>
+        <p>The files that matter are readable only by your user. Terminal scrollback is kept in belfry-host's memory and is gone when the terminal is forgotten or belfry-host stops. The one exception is a restart that keeps your shells, on macOS: belfry-host hands its state, scrollback included, to the new binary in a file it deletes from the folder before writing, so no other program can open it by name. Web UI sessions also live only in memory. On macOS, Belfry.app keeps a few preferences in user defaults, such as which pairing requests it has already notified you about.</p>
 
         <h2>Logs</h2>
-        <p>On macOS, belfry-host writes to the unified log under the subsystem <code>co.sstools.Belfry</code>. On Linux it will write to standard error, which the systemd journal keeps, with private values redacted. Either way it records pairing steps, connections, refusals, and terminals starting and ending, and never logs terminal input or output, pairing PINs or secrets. The logs stay on the server unless you share them.</p>
+        <p>On macOS, belfry-host writes to the unified log under the subsystem <code>co.sstools.Belfry</code>. On Linux it writes to standard error, which the systemd journal keeps (<code>journalctl --user -u belfry-host@prod</code>), with private values redacted. Either way it records pairing steps, connections, refusals, and terminals starting and ending, and never logs terminal input or output, pairing PINs or secrets. The logs stay on the server unless you share them.</p>
 
         <h2>This website</h2>
         <p>Static pages with no cookies, analytics, trackers or third-party scripts. The web server keeps standard access logs (IP address, time, the page requested, status, size, referrer and browser user agent) for 14 days, then deletes them.</p>
@@ -56,7 +58,7 @@
         <h2>Questions</h2>
         <p>The source is on <a href="https://github.com/brennanMKE/Belfry">GitHub</a>, so you can check what's described here against the code. Ask questions there.</p>
 
-        <p class="note">Last updated 2026-12-11.</p>
+        <p class="note">Last updated 2026-12-12.</p>
     </main>
 
     <footer>

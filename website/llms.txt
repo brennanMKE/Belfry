@@ -1,6 +1,6 @@
 # Belfry
 
-> Belfry serves the terminals (PTYs) on a computer over a secure, key-pinned HTTPS API, so Batty on a Mac can attach to them. It includes belfry-host (the server), the `belfry` CLI for agents, a web UI behind Tailscale Serve and passkeys, and Belfry.app (a macOS menu bar app). The server runs on macOS 15 or later today; belfry-host and the CLI for Linux (first target: Raspberry Pi 5 on Debian 13, as a systemd user service, without the web UI) are in progress and not released. Belfry 0.1.0 for macOS is not released yet.
+> Belfry serves the terminals (PTYs) on a computer over a secure, key-pinned HTTPS API, so Batty on a Mac can attach to them. It includes belfry-host (the server), the `belfry` CLI for agents, a web UI behind Tailscale Serve and passkeys, and Belfry.app (a macOS menu bar app). belfry-host and the CLI run on macOS 15 or later and on 64-bit Arm Linux with glibc (tested on a Raspberry Pi 5 with Debian 13, as systemd user units `belfry-host@<instance>`, without the web UI, Bonjour or hand-off). Belfry 0.1.0 for macOS is not released yet; there is no Linux binary download, the Linux build is from source (scripts/linux/README.md in the repository). Pairing is by a 4-digit PIN the server shows (`belfry pair`), checked with SPAKE2+.
 
 Agents running in a shell that belfry-host started have `belfry` on their PATH and `BELFRY_SOCKET` set. Run `belfry capabilities`, then `belfry help <verb>`, to create, list, read, send input to, wait on and close terminals on that machine.
 
@@ -9,11 +9,12 @@ Agents running in a shell that belfry-host started have `belfry` on their PATH a
 - [Overview](https://belfry.sstools.co/): what Belfry is and does
 - [Security](https://belfry.sstools.co/security.html): key pinning, mutual TLS, pairing, permissions, web UI sign-in
 - [Agent CLI](https://github.com/brennanMKE/Belfry/blob/main/docs/agent-cli.md): the `belfry` CLI's verbs, output and exit codes
+- [Linux install notes](https://github.com/brennanMKE/Belfry/blob/main/scripts/linux/README.md): building, installing as systemd user units and pairing on Linux
 - [Batty integration contract](https://github.com/brennanMKE/Belfry/blob/main/docs/batty-integration.md): the wire protocol clients use
 
 ## Downloads
 
-- [Download page](https://belfry.sstools.co/download.html): Belfry 0.1.0 for macOS (coming soon); Linux in progress, no download yet
+- [Download page](https://belfry.sstools.co/download.html): Belfry 0.1.0 for macOS (coming soon); Linux built from source, no download yet
 
 ## Optional
 

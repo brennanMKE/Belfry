@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Belfry: your terminals, reachable from your other devices</title>
-    <meta name="description" content="Belfry serves the terminals on a computer over a secure, key-pinned HTTPS API, so Batty on a Mac can attach to them. The server runs on macOS today, with Linux in progress. Includes a menu bar app on macOS, a passkey-protected web UI behind Tailscale Serve, and a CLI for agents.">
+    <meta name="description" content="Belfry serves the terminals on a computer over a secure, key-pinned HTTPS API, so Batty on a Mac can attach to them. The server runs on macOS and on Linux. Includes a menu bar app and a passkey-protected web UI behind Tailscale Serve on macOS, and a CLI for agents on both.">
     <meta property="og:title" content="Belfry">
     <meta property="og:description" content="Your terminals, reachable from your other devices.">
     <meta property="og:image" content="https://belfry.sstools.co/assets/belfry-icon-512.png">
@@ -38,7 +38,7 @@
                     <a class="button" href="download.html">Download Belfry 0.1.0</a>
                     <a href="security.html">How it keeps them yours</a>
                 </div>
-                <p class="note">Coming soon for macOS 15 and later; a Linux server is in progress. Free and open source under the MIT license.</p>
+                <p class="note">Coming soon for macOS 15 and later. The Linux server builds from source today, for 64-bit Arm with glibc, such as a Raspberry Pi 5. Free and open source under the MIT license.</p>
             </div>
         </section>
 
@@ -46,7 +46,7 @@
             <div class="scroll">
             <svg viewBox="0 0 960 340" role="img" aria-labelledby="route-title route-desc">
                 <title id="route-title">How you reach a computer running Belfry</title>
-                <desc id="route-desc">Batty on your laptop connects to belfry-host on the host over mutual TLS with pinned keys. A browser on your tailnet reaches the web UI through Tailscale Serve and signs in with a passkey. On the host, belfry-host runs the terminals and data services, and the belfry CLI and, on macOS, Belfry.app talk to it over a local socket.</desc>
+                <desc id="route-desc">Batty on your laptop connects to belfry-host on the host over mutual TLS with pinned keys. The host is a Mac or a Linux machine. A browser on your tailnet reaches the web UI of a macOS host through Tailscale Serve and signs in with a passkey. On the host, belfry-host runs the terminals and data services, and the belfry CLI and, on macOS, Belfry.app talk to it over a local socket.</desc>
 
                 <rect class="node" x="10" y="30" width="250" height="92" rx="12"/>
                 <text class="label" x="30" y="68">Your laptop</text>
@@ -67,7 +67,7 @@
                 <text class="sub" x="292" y="282">your tailnet login and a passkey</text>
 
                 <rect class="node host" x="600" y="10" width="350" height="322" rx="16"/>
-                <text class="label" x="622" y="46">The host: belfry-host</text>
+                <text class="label" x="622" y="46">belfry-host on macOS or Linux</text>
                 <rect class="inner" x="620" y="62" width="310" height="64" rx="8"/>
                 <text class="label small" x="636" y="89">Terminals</text>
                 <text class="sub" x="636" y="112">your shell on real PTYs</text>
@@ -76,37 +76,37 @@
                 <text class="sub" x="636" y="186">metrics, processes, files, git, logs</text>
                 <rect class="inner" x="620" y="210" width="310" height="64" rx="8"/>
                 <text class="label small" x="636" y="237">Web UI on loopback</text>
-                <text class="sub" x="636" y="260">reached only through Tailscale Serve</text>
+                <text class="sub" x="636" y="260">macOS only, via Tailscale Serve</text>
                 <path class="wire local" d="M636 290 H914"/>
-                <text class="sub" x="636" y="311">belfry CLI and Belfry.app, over a local socket</text>
+                <text class="sub" x="636" y="311">the belfry CLI, and Belfry.app on a Mac</text>
             </svg>
             </div>
-            <figcaption>Belfry runs on the computer whose terminals you want: a Mac today, with Linux machines such as a Raspberry Pi on the way. Batty on a Mac attaches to them over mutual TLS, trusting nothing but the key it saw when you paired. A browser gets in only through your tailnet and a passkey.</figcaption>
+            <figcaption>Belfry runs on the computer whose terminals you want: a Mac, or a Linux machine such as a Raspberry Pi. Batty on a Mac attaches to them over mutual TLS, trusting nothing but the key it saw when you paired. On a macOS host, a browser gets in only through your tailnet and a passkey.</figcaption>
         </figure>
 
         <h2>What it does</h2>
         <div class="split">
             <div>
                 <h3>Terminals that stay where they run</h3>
-                <p>belfry-host runs your login shell on real PTYs on the machine they belong to. Closing a view only detaches; the shell keeps running until you end it. On macOS, restarting or updating belfry-host hands off to the new binary in place, so your shells carry on.</p>
+                <p>belfry-host runs your login shell on real PTYs on the machine they belong to. Closing a view only detaches; the shell keeps running until you end it. On macOS, restarting or updating belfry-host hands off to the new binary in place, so your shells carry on. On Linux there is no hand-off yet: restarting the server ends its shells.</p>
             </div>
             <div>
                 <h3>Batty on your Mac</h3>
-                <p>Pair once, and Batty can list, open and attach to the host's terminals, as the controller or as a read-only observer. When it reattaches, the server replays what it missed, and says so if some of it no longer fits in the buffer.</p>
+                <p>Pair once, by typing a PIN the host shows, and Batty can list, open and attach to the host's terminals, as the controller or as a read-only observer. When it reattaches, the server replays what it missed, and says so if some of it no longer fits in the buffer. Each terminal keeps a record of which app created it, its tags and description, and when its controller last let go, so a client can find its terminals again after the server restarts.</p>
             </div>
             <div>
                 <h3>A web UI behind your tailnet</h3>
-                <p>From a browser on a device in your tailnet, open a terminal on the host in a page served by belfry-host. Only your Tailscale login gets through, and only after you sign in with a passkey. macOS hosts serve the web UI today; Linux hosts will start without it.</p>
+                <p>From a browser on a device in your tailnet, open a terminal on the host in a page served by belfry-host. Only your Tailscale login gets through, and only after you sign in with a passkey. macOS hosts serve the web UI; Linux hosts don't have it yet.</p>
             </div>
             <div>
                 <h3>Belfry.app on macOS, the CLI everywhere</h3>
-                <p>Run belfry-host at login, see what it serves, pair a device by the PIN it shows, change a device's permissions or unpair it, open the web UI, and start, stop or restart the server. Quitting the app leaves the server and its shells running. On Linux, in progress, belfry-host runs as a systemd user service and the <code>belfry</code> CLI pairs and manages devices.</p>
+                <p>Run belfry-host at login, see what it serves, pair a device by the PIN it shows, change a device's permissions or unpair it, open the web UI, and start, stop or restart the server. Quitting the app leaves the server and its shells running. On Linux, belfry-host runs as a systemd user service and the <code>belfry</code> CLI pairs and manages devices. One machine can run several servers side by side, each a named instance with its own ports, key and paired devices.</p>
             </div>
         </div>
 
         <h2>Data for remote views</h2>
         <div class="prose">
-            <p>Besides terminals, a paired client can ask the server about the machine itself, over one connection per device, each service behind that device's permissions. These services run on macOS hosts today and come to Linux after its terminals do.</p>
+            <p>Besides terminals, a paired client can ask the server about the machine itself, over one connection per device, each service behind that device's permissions. All of them run on macOS hosts; Linux hosts serve Files so far.</p>
         </div>
         <ul class="services">
             <li><strong>Host</strong><span>CPU, memory, load and thermal state, with CPU temperature and fans where the hardware reports them.</span></li>
@@ -123,12 +123,13 @@
 id=$(belfry create --display build --env-inherit -- make test)
 belfry wait "$id" --exit --timeout 600
 belfry output "$id" --lines 20</code></pre>
+            <p>It can tag a terminal and describe what it is for (<code>belfry tag</code>, <code>belfry describe</code>), and <code>belfry instances</code> and <code>belfry urls</code> list the servers on the machine and the addresses devices reach them at.</p>
             <p>The CLI talks to belfry-host over a Unix socket that only your user can reach. Pairing, device changes and the web UI's setup code need a person at a terminal: belfry-host refuses them from processes running in agent terminals. Limits on running terminals and on how fast they can be created keep an agent from running a host out of them.</p>
         </div>
 
         <h2>Open source</h2>
         <div class="prose">
-            <p>Belfry is a Swift package, MIT licensed, with the server, the CLI, the client Batty uses and the macOS app in one repository on <a href="https://github.com/brennanMKE/Belfry">GitHub</a>. It is a sibling of <a href="https://batty.sstools.co/">Batty</a>, the macOS terminal multiplexer, from the same developer.</p>
+            <p>Belfry is a Swift package, MIT licensed, with the server and CLI for macOS and Linux, the client Batty uses and the macOS app in one repository on <a href="https://github.com/brennanMKE/Belfry">GitHub</a>. It is a sibling of <a href="https://batty.sstools.co/">Batty</a>, the macOS terminal multiplexer, from the same developer.</p>
         </div>
     </main>
 

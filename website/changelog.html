@@ -29,7 +29,7 @@
 
         <article class="release" id="v0-1-0">
             <h2>0.1.0 <span class="badge">Unreleased</span></h2>
-            <p>The first release, for macOS 15 and later, not out yet. This entry is a draft and may change before release day.</p>
+            <p>The first release, for macOS 15 and later, not out yet; the server and CLI also build from source for Linux. This entry is a draft and may change before release day.</p>
 
             <h3>Serving terminals</h3>
             <ul>
@@ -37,15 +37,27 @@
                 <li><strong>Restarts keep every shell.</strong> Restarting or updating belfry-host hands off to the new binary in place, and clients reconnect and get a replay. A restart that would end shells lists them and asks first. <span class="refs">(#0025, #0015)</span></li>
                 <li><strong>Reattaching without losing output.</strong> A client that reconnects gets what it missed, and is told when some of it fell out of the replay buffer. Observers get the terminal's size before the replay, so it draws correctly. <span class="refs">(#0086, #0087, #0089)</span></li>
                 <li><strong>Control only when nobody has it.</strong> A client can ask to become the controller only if no one else is, and recognise its own stale control. <span class="refs">(#0078, #0081, #0082)</span></li>
+                <li><strong>Terminal records.</strong> The server keeps a record of each terminal across restarts, and a client can ask about terminals by id: running, exited with its status, lost when the server restarted without it, or unknown. Ended records are kept for 7 days. <span class="refs">(#0097)</span></li>
+                <li><strong>Which app, tags and a description.</strong> A terminal records the app that created it, carries tags that can change after it starts, and can have a one-line description of what it is for. Clients can list terminals by tag or app. <span class="refs">(#0109, #0110)</span></li>
+                <li><strong>When control was last let go.</strong> A terminal records when its last controller detached, so a client can say how long ago it was left. <span class="refs">(#0111)</span></li>
                 <li><strong>Limits.</strong> Running terminals, creation rate and observers per terminal are bounded per device and per server, and a refusal names the limit and when to retry. <span class="refs">(#0020, #0076)</span></li>
             </ul>
 
             <h3>Batty and paired devices</h3>
             <ul>
-                <li><strong>A paired-device API</strong> on port 7622, mutual TLS with self-signed certificates trusted only by their key pin, found over Bonjour or reached over Tailscale. <span class="refs">(#0007, #0012, #0023, #0031)</span></li>
-                <li><strong>Pairing by PIN</strong>, as with AirPlay: open pairing from Belfry.app or <code>belfry pair</code>, and type the 4-digit PIN it shows into Batty. <span class="refs">(#0008, #0024, #0101, #0102)</span></li>
+                <li><strong>A paired-device API</strong> on port 7622, mutual TLS with self-signed certificates trusted only by their key pin, found over Bonjour on macOS or reached by address or over Tailscale. <span class="refs">(#0007, #0012, #0023, #0031)</span></li>
+                <li><strong>Pairing by PIN</strong>, as with AirPlay: open pairing from Belfry.app or <code>belfry pair</code>, and type the 4-digit PIN it shows into Batty. Both sides prove they know the PIN with SPAKE2+ (RFC 9383), bound to both devices' keys, so it can't be tested offline. It replaces comparing codes on both screens, which is gone. <span class="refs">(#0008, #0024, #0099, #0101, #0102)</span></li>
+                <li><strong><code>belfry pair</code> says where to connect</strong>: it lists the server's addresses, tailnet name first, checks that the server is running, and leaves it running whatever happens. <span class="refs">(#0107)</span></li>
                 <li><strong>Per-device permissions</strong>: control its own terminals, observe others', observe the server's local terminals, read logs. <span class="refs">(#0009, #0053, #0072, #0074)</span></li>
                 <li><strong>Optional account binding</strong> to an OpenID Connect issuer you choose, off by default. <span class="refs">(#0013)</span></li>
+            </ul>
+
+            <h3>Linux</h3>
+            <ul>
+                <li><strong>belfry-host and the <code>belfry</code> CLI on Linux</strong>, for 64-bit Arm with glibc, cross-compiled on a Mac and tested on a Raspberry Pi 5 running Debian 13. There is no Linux download; build it from source. <span class="refs">(#0100, #0103)</span></li>
+                <li><strong>systemd user units</strong>, one per instance (<code>belfry-host@prod</code>), with a memory cap for the server and its shells; <code>belfry server start|stop</code> drives them. <span class="refs">(#0103)</span></li>
+                <li><strong>A software device key</strong> in a file only your user can read, since there is no Secure Enclave. Logs go to the systemd journal. <span class="refs">(#0100)</span></li>
+                <li>Not on Linux yet: the web UI, Bonjour, hand-off (restarting ends the shells), account binding, and the host, process, git and log data services. <span class="refs">(#0103)</span></li>
             </ul>
 
             <h3>Data for remote views</h3>
@@ -63,6 +75,7 @@
             <ul>
                 <li><strong>Terminals in the browser</strong>, served on loopback and shared on your tailnet with Tailscale Serve. <span class="refs">(#0002, #0005)</span></li>
                 <li><strong>Only you get in</strong>: your Tailscale login, then a passkey; the first passkey needs a setup code from the server, shown in Belfry.app or by <code>belfry web setup-code</code>. <span class="refs">(#0003, #0004, #0035, #0036)</span></li>
+                <li>Terminals grouped by the app that created them, with tag chips and a tag filter; a terminal with a description is named by it. <span class="refs">(#0109, #0110)</span></li>
                 <li>Reviewed for browser control before release, with the findings fixed. <span class="refs">(#0006)</span></li>
             </ul>
 
@@ -78,6 +91,8 @@
                 <li><strong>The <code>belfry</code> CLI</strong> on every belfry-host shell's <code>PATH</code>, over a Unix socket only your user can reach: create, list, read output, send input, wait, label and close terminals. <span class="refs">(#0010, #0011, #0014, #0022)</span></li>
                 <li><strong><code>belfry status</code></strong> reports what the server runs: version, ports, key pin, terminals, limits, paired devices and their data connections. <span class="refs">(#0029, #0044, #0079)</span></li>
                 <li><code>belfry server start|stop|restart</code>, <code>belfry devices</code> and <code>belfry app open</code>. <span class="refs">(#0024, #0034)</span></li>
+                <li><strong>Instances</strong>: one machine can run several servers, each with its own ports, key, paired devices and data. <code>belfry instances</code> lists them, <code>belfry urls</code> prints how to reach them, <code>belfry instance create</code> sets up a new one, and <code>--instance</code> picks which one any verb talks to. <span class="refs">(#0096)</span></li>
+                <li><code>belfry tag</code> and <code>belfry describe</code> change a terminal's tags and description; <code>belfry list</code> shows the app, tags and description, and filters by tag or app; <code>belfry info</code> shows when control was last let go. <span class="refs">(#0109, #0110, #0111)</span></li>
             </ul>
 
             <h3>Fixes</h3>
@@ -85,6 +100,7 @@
                 <li>A device key or paired-devices file that can't be read is reported, never replaced by an empty one. <span class="refs">(#0017, #0018)</span></li>
                 <li>A working directory starting with <code>~</code> is expanded instead of refused. <span class="refs">(#0032)</span></li>
                 <li>A process that exits immediately is no longer missed. <span class="refs">(#0021)</span></li>
+                <li>A replay cut short by the buffer no longer starts in the middle of an escape sequence and prints it as text. <span class="refs">(#0108)</span></li>
             </ul>
         </article>
     </main>
