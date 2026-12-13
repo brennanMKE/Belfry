@@ -37,15 +37,18 @@ public enum BelfryTokenNeed: Sendable, Equatable {
 /// `Authorization: Bearer`. Called for every request, so return a cached token while it is valid.
 public typealias BelfryTokenProvider = @Sendable (BelfryTokenNeed) async throws -> String
 
-/// Talks to one Belfry server. Over HTTPS the server's key must match `serverPin`, and the
+/// Talks to one Belfry server over HTTPS: the server's key must match `serverPin`, and the
 /// client presents `identity` as its certificate; nothing else about the certificate is
-/// trusted. With `token`, every request but `info()` carries the owner's bearer token, for a
+/// trusted. A base URL that isn't `https` is refused: every request throws
+/// `URLError(.appTransportSecurityRequiresSecureConnection)` before anything is sent, since over
+/// cleartext nothing would check the pin and the token would go out readable (issue 0125). With `token`, every request but `info()` carries the owner's bearer token, for a
 /// server bound to an account; a REST request refused for an old sign-in is retried once with
 /// a token for `.recentSignIn(maxAge:)`.
 public final class BelfryClient: Sendable {
     public let baseURL: URL
     private let session: URLSession
     private let token: BelfryTokenProvider?
+    private let allowsCleartext: Bool
     private let dataSlot = Mutex(DataSlot())
 
     private struct DataSlot {
@@ -53,9 +56,15 @@ public final class BelfryClient: Sendable {
         var opening: Task<BelfryDataConnection, any Error>?
     }
 
-    public init(baseURL: URL, serverPin: KeyPin?, identity: SecIdentity?, token: BelfryTokenProvider? = nil) {
+    public convenience init(baseURL: URL, serverPin: KeyPin?, identity: SecIdentity?, token: BelfryTokenProvider? = nil) {
+        self.init(baseURL: baseURL, serverPin: serverPin, identity: identity, token: token, allowsCleartextForTesting: false)
+    }
+
+    /// `allowsCleartextForTesting` lets tests reach a plain-HTTP server; it is never public.
+    init(baseURL: URL, serverPin: KeyPin?, identity: SecIdentity?, token: BelfryTokenProvider?, allowsCleartextForTesting: Bool) {
         self.baseURL = baseURL
         self.token = token
+        self.allowsCleartext = allowsCleartextForTesting
         let delegate = PinningDelegate(serverPin: serverPin, identity: identity)
         self.session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
     }
@@ -205,13 +214,14 @@ public final class BelfryClient: Sendable {
     public func stream(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false,
                        replay: StreamReplayRequest? = nil) -> BelfryStream {
         var components = URLComponents(url: url(BelfryPaths.stream), resolvingAgainstBaseURL: false)!
-        components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
+        components.scheme = baseURL.scheme?.lowercased() == "https" ? "wss" : "ws"
         components.queryItems = [URLQueryItem(name: "terminal", value: id), URLQueryItem(name: "role", value: role.rawValue)]
         if ifUncontrolled { components.queryItems?.append(URLQueryItem(name: BelfryPaths.ifUncontrolled, value: "1")) }
         for item in replay?.queryItems ?? [] { components.queryItems?.append(URLQueryItem(name: item.name, value: item.value)) }
         let url = components.url!
-        let session = self.session, token = self.token
+        let session = self.session, token = self.token, secure = requireSecure
         return BelfryStream {
+            try secure()
             var request = URLRequest(url: url)
             if let token {
                 let need: BelfryTokenNeed = role == .controller ? .recentSignIn(maxAge: nil) : .signedIn
@@ -252,8 +262,9 @@ public final class BelfryClient: Sendable {
 
     /// Opens a new data connection and waits for the server's `hello`; see `dataConnection()`.
     public func openDataConnection() async throws -> BelfryDataConnection {
+        try requireSecure()
         var components = URLComponents(url: url(DataConnectionProtocol.path), resolvingAgainstBaseURL: false)!
-        components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
+        components.scheme = baseURL.scheme?.lowercased() == "https" ? "wss" : "ws"
         var request = URLRequest(url: components.url!)
         if let token {
             request.setValue("Bearer \(try await token(.signedIn))", forHTTPHeaderField: "Authorization")
@@ -267,6 +278,13 @@ public final class BelfryClient: Sendable {
 
     private func url(_ path: String) -> URL {
         baseURL.appending(path: path)
+    }
+
+    private var requireSecure: @Sendable () throws -> Void {
+        let refuses = baseURL.scheme?.lowercased() != "https" && !allowsCleartext
+        return {
+            if refuses { throw URLError(.appTransportSecurityRequiresSecureConnection) }
+        }
     }
 
     private static func queryEncoded(_ text: String) -> String {
@@ -290,6 +308,7 @@ public final class BelfryClient: Sendable {
     }
 
     private func exchange(_ request: URLRequest, need: BelfryTokenNeed?) async throws -> (Data, HTTPURLResponse) {
+        try requireSecure()
         var request = request
         if let token, let need {
             request.setValue("Bearer \(try await token(need))", forHTTPHeaderField: "Authorization")
