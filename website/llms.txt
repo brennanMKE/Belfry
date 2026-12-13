@@ -14,7 +14,7 @@ Agents running in a shell that belfry-host started have `belfry` on their PATH a
 
 ## Downloads
 
-- [Download page](https://belfry.sstools.co/download.html): Belfry 0.1.0 for macOS (coming soon); Linux built from source, no download yet
+- [Download page](https://belfry.sstools.co/download.html): Belfry 0.1.0 for macOS; Linux built from source, no download yet
 
 ## Optional
 

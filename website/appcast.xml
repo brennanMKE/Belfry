@@ -10,5 +10,29 @@
         release DMG with scripts/appcast-item.sh; never hand-type an item.
         No items yet: Belfry 0.1.0 is unreleased.
     -->
+    <item>
+      <title>0.1.0</title>
+      <pubDate>Sun, 13 Dec 2026 08:56:40 +0000</pubDate>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://belfry.sstools.co/changelog.html#v0-1-0</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <p>The first release of Belfry: your Mac's terminals, served securely to your other devices.</p>
+        <ul>
+          <li>belfry-host runs your login shell on real PTYs; restarts and updates keep every shell.</li>
+          <li>Pair Batty with a 4-digit PIN, then mutual TLS trusted by key pin.</li>
+          <li>Terminals record the app that created them, tags, a description and their last activity.</li>
+          <li>A web UI on your tailnet, behind your Tailscale login and a passkey.</li>
+          <li>The belfry CLI for people and agents.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://belfry.sstools.co/downloads/Belfry-0.1.0.dmg"
+        sparkle:version="202612130844"
+        sparkle:shortVersionString="0.1.0"
+        sparkle:edSignature="3Mtb/BMLpXqm4asMgoKZIhrdzQqIvEUS8B7LihVxxUUy1bgLAdYv3bhRpJGq6kEOPrUYS0OB/fN4HngNn5rpCA=="
+        length="32531820"
+        type="application/octet-stream" />
+    </item>
+
   </channel>
 </rss>
