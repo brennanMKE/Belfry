@@ -99,6 +99,8 @@ public struct BelfryWebServer: Sendable {
         return try Router {
             GET("/") { _, _ in assets.response(for: "index.html") }
             GET("/assets/*path") { _, context in assets.response(for: context.params["path"] ?? "") }
+            // Browsers ask for this on their own, before or without reading the page's icon links.
+            GET("/favicon.ico") { _, _ in assets.response(for: "icons/favicon-32.png") }
 
             GET("/api/session") { request, _ in
                 try Web.json(await auth.status(cookieHeader: Web.cookie(request)))

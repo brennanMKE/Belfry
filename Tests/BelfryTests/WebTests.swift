@@ -276,6 +276,23 @@ struct WebServerTests {
         try await server.task.value
     }
 
+    /// The tab shows Belfry's icon: the page links it, and `/favicon.ico` answers for browsers
+    /// that ask on their own. Like every route, only for the owner.
+    @Test func thePageHasAFavicon() async throws {
+        let server = try await start()
+        defer { server.stop.finish() }
+        let page = String(decoding: try await request(server, "GET", "/", login: owner).1, as: UTF8.self)
+        for path in ["/assets/icons/favicon-32.png", "/assets/icons/icon-256.png", "/assets/icons/apple-touch-icon.png"] {
+            #expect(page.contains("href=\"\(path)\""))
+            let (status, body, _) = try await request(server, "GET", path, login: owner)
+            #expect(status == 200)
+            #expect(body.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+        }
+        let (status, body, _) = try await request(server, "GET", "/favicon.ico", login: owner)
+        #expect(status == 200 && body.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+        #expect(try await request(server, "GET", "/favicon.ico", login: nil).0 == 403)
+    }
+
     @Test func onlyTheSignedInOwnerGetsIn() async throws {
         let server = try await start()
         defer { server.stop.finish() }
