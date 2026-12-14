@@ -38,6 +38,7 @@ struct Command {
         case "tag": try await tag()
         case "describe": try await describe()
         case "signal": try await signal()
+        case "disconnect": try await disconnect()
         case "close": try await simple { try await client.terminate($0) }
         case "forget": try await simple { try await client.forget($0) }
         case "diagnostics": try await diagnostics()
@@ -473,6 +474,14 @@ struct Command {
         guard let number = Signals.number(name) else { throw UsageError("unknown signal \(name)") }
         try await client.signal(id, number, secret: try secret(.control))
         return json ? try BelfryCLI.encode(SignalResult(id: id, signal: number)) : ""
+    }
+
+    /// Ends the controller's stream; inside a Belfry terminal with no id, its own (issue 0143).
+    func disconnect() async throws -> String {
+        try noExtraPositionals(1)
+        let id = try terminalID(parsed.positionals.first)
+        try await client.releaseControl(id, secret: try secret(.control))
+        return json ? try BelfryCLI.encode(["id": id]) : ""
     }
 
     func simple(_ action: (String) async throws -> Void) async throws -> String {

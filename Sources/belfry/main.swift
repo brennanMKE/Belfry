@@ -1,11 +1,15 @@
 // main.swift
 
 import BelfryCLIKit
+#if os(macOS)
+import BelfryRemoteCLI
+#endif
 import BelfryShell
 
 #if os(macOS)
 await BelfryCLI.main(variant: .prod, launchd: Launchctl(), services: LaunchAgentServiceManager(),
-                     tailscale: { TailscaleSnapshot(status: TailscaleCLI.statusJSON(), serve: TailscaleCLI.serveStatusJSON()) })
+                     tailscale: { TailscaleSnapshot(status: TailscaleCLI.statusJSON(), serve: TailscaleCLI.serveStatusJSON()) },
+                     remote: RemoteRunner())
 #else
 await BelfryCLI.main(variant: .prod, launchd: SystemctlControl(), services: SystemdServiceManager(),
                      tailscale: { TailscaleSnapshot(status: TailscaleCLI.statusJSON(), serve: TailscaleCLI.serveStatusJSON()) })

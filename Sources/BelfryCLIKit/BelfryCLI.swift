@@ -62,6 +62,9 @@ public struct CLIContext: Sendable {
     public var portListening: @Sendable (UInt16) -> Bool
     /// `instance create --install`'s belfry-host: the one beside this executable.
     public var hostExecutable: String?
+    /// `hosts`, `attach`, `control`, `observe` and `list --host` (issue 0143); nil where the
+    /// platform has no paired-device client.
+    public var remote: (any RemoteVerbRunner)?
 
     public init(environment: [String: String], variant: BelfryVariant = .prod, defaultSocket: String? = nil,
                 readStandardInput: @escaping @Sendable () -> Data = { Data() },
@@ -87,7 +90,8 @@ public struct CLIContext: Sendable {
                 interfaceAddresses: @escaping @Sendable () -> [InterfaceAddress] = { [] },
                 interrupts: @escaping @Sendable () -> AsyncStream<Void> = { AsyncStream { $0.finish() } },
                 portListening: @escaping @Sendable (UInt16) -> Bool = { _ in false },
-                hostExecutable: String? = nil) {
+                hostExecutable: String? = nil, remote: (any RemoteVerbRunner)? = nil) {
+        self.remote = remote
         self.registry = registry ?? .current(environment: environment)
         self.services = services
         self.tailscale = tailscale
@@ -125,7 +129,8 @@ public struct CLIContext: Sendable {
 
     public static func live(variant: BelfryVariant = .prod, launchd: any LaunchdControl = UnavailableLaunchd(),
                             services: any InstanceServiceManager = UnavailableServiceManager(),
-                            tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() }) -> CLIContext {
+                            tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() },
+                            remote: (any RemoteVerbRunner)? = nil) -> CLIContext {
         let environment = ProcessInfo.processInfo.environment
         let registry = BelfryInstanceRegistry.current(environment: environment)
         let socket = (try? registry.instance(variant.defaultInstance))??.socketPath
@@ -144,7 +149,8 @@ public struct CLIContext: Sendable {
                    launchd: launchd, stopper: SignalStopper(), appOpener: appOpener, registry: registry,
                    services: services, tailscale: tailscale, localHostName: LocalHost.bonjourName,
                    interfaceAddresses: { NetworkInterfaces.current() }, interrupts: CLIContext.sigints,
-                   portListening: LocalHost.isListening, hostExecutable: LocalHost.sibling(variant.hostExecutableName))
+                   portListening: LocalHost.isListening, hostExecutable: LocalHost.sibling(variant.hostExecutableName),
+                   remote: remote)
     }
 
     /// SIGINT as a stream: ignored by the default handler while iterated, restored after.
@@ -195,9 +201,15 @@ public struct CLIOutput: Sendable, Equatable {
     public var stdout: String { String(decoding: stdoutData, as: UTF8.self) }
 }
 
-struct CLIFailure: Error {
-    var code: ExitCode
-    var message: String
+/// A verb's failure: the exit code and the one line on stderr.
+public struct CLIFailure: Error {
+    public var code: ExitCode
+    public var message: String
+
+    public init(code: ExitCode, message: String) {
+        self.code = code
+        self.message = message
+    }
 }
 
 public enum BelfryCLI {
@@ -225,10 +237,12 @@ public enum BelfryCLI {
     /// The whole executable for `variant`: runs the arguments, writes the output, exits.
     public static func main(variant: BelfryVariant, launchd: any LaunchdControl = UnavailableLaunchd(),
                             services: any InstanceServiceManager = UnavailableServiceManager(),
-                            tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() }) async -> Never {
+                            tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() },
+                            remote: (any RemoteVerbRunner)? = nil) async -> Never {
         BelfryLogging.configure(subsystem: variant.logSubsystem)
         let result = await run(Array(CommandLine.arguments.dropFirst()),
-                               context: .live(variant: variant, launchd: launchd, services: services, tailscale: tailscale))
+                               context: .live(variant: variant, launchd: launchd, services: services, tailscale: tailscale,
+                                              remote: remote))
         FileHandle.standardOutput.write(result.stdoutData)
         FileHandle.standardError.write(Data(result.stderr.utf8))
         exit(result.exitCode.rawValue)
@@ -284,6 +298,14 @@ public enum BelfryCLI {
         default:
             break
         }
+
+        if RemoteVerbs.isRemote(verb.name, parsed) {
+            guard let remote = context.remote else {
+                throw CLIFailure(code: .failed, message: "`\(cli) \(verb.name)` with another machine needs macOS")
+            }
+            return try await remote.run(verb.name, parsed, json: json, context: context)
+        }
+        if parsed.has("detached") { throw UsageError("--detached needs --host") }
 
         let flagInstance = parsed.value("instance")
         let envInstance = context.environment[BelfryInstanceRegistry.instanceEnvironment].flatMap { $0.isEmpty ? nil : $0 }

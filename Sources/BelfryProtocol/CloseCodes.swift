@@ -23,6 +23,9 @@ public enum BelfryCloseCode {
     /// controls the terminal, so this one was not attached and the controller was left alone. Attach as an observer instead, or as
     /// a controller without the flag to take control.
     public static let controlled = 4002
+    /// A local client released the terminal's controller (`BelfryLocalPaths.release`, `belfry
+    /// disconnect`, issue 0143): the terminal keeps running. Don't reconnect.
+    public static let detached = 4003
 
     /// The close code and reason of a WebSocket close as URLSession reports it. URLSession has no
     /// case for codes it doesn't know (1013, 4001): it reports 1005 and puts the whole close
@@ -52,4 +55,6 @@ public enum BelfryCloseReason {
     public static let serverRestarting = "server restarting"
     /// With `BelfryCloseCode.controlled`.
     public static let controlled = "controlled"
+    /// With `BelfryCloseCode.detached`.
+    public static let detached = "detached"
 }

@@ -257,6 +257,7 @@ public final class BelfryHost: Sendable {
             }
         }
         shell.environment[BelfryEnvironment.socket] = configuration.socketPath
+        shell.environment[BelfryEnvironment.host] = configuration.serverName
         shell.environment[BelfryInstanceRegistry.instanceEnvironment] = configuration.instance
         let records = try Self.loadRecords(configuration, logger: logger)
         self.records = records

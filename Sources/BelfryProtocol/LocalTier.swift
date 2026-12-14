@@ -18,6 +18,10 @@ public enum BelfryLocalPaths {
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
     /// POST `LocalSignalRequest`; the control secret on a `creatorOnly` process.
     public static func signal(_ id: String) -> String { "\(terminal(id))/signal" }
+    /// POST, no body: ends the controller's stream with 4003 (`BelfryCloseCode.detached`) and
+    /// leaves the terminal running (issue 0143); 409 when nobody controls it. The control secret
+    /// on a `creatorOnly` process.
+    public static func release(_ id: String) -> String { "\(terminal(id))/release" }
     /// PUT `TerminalAttention`; the status or control secret.
     public static func attention(_ id: String) -> String { "\(terminal(id))/attention" }
     /// PUT `LocalStatusRequest`; the status or control secret.

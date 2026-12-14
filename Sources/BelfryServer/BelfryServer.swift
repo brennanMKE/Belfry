@@ -389,6 +389,8 @@ public struct BelfryServer: Sendable {
             + [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus,
                ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription]
             + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
+            + (provider.numbersTerminals ? [ServerCapability.terminalNumbers] : [])
+            + (provider.releasesControl ? [ServerCapability.terminalRelease] : [])
     }
 
     func makeRouter() throws -> Router {
@@ -817,7 +819,10 @@ public struct BelfryServer: Sendable {
                     last = frame
                 }
                 // A stream that ends on an error (a client that fell behind, say) says why.
-                if case .error(let message) = last {
+                if case .error(BelfryCloseReason.detached) = last {
+                    try await socket.close(code: WebSocketCloseCode(rawValue: UInt16(BelfryCloseCode.detached)),
+                                           reason: BelfryCloseReason.detached)
+                } else if case .error(let message) = last {
                     try await socket.close(code: .tryAgainLater, reason: closeReason(message))
                 } else {
                     try await socket.close()

@@ -55,6 +55,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `describe [id] [--set text \| --clear]` | shows the description, or sets or clears it and prints the new one (issue 0110): the same rules as `tag`; running processes only |
 | `signal [id] INT\|TERM\|...` | sends a signal |
 | `close [id]`, `forget [id]` | ends a process; removes an exited one |
+| `disconnect [id]` | ends whoever controls it (their stream closes with 4003); it keeps running. With no id, inside a Belfry terminal: that one (issue 0143) |
 
 `create`, `send`, `signal` and `close` are the verbs that change what runs; the rest observe or
 annotate.
@@ -146,6 +147,28 @@ annotate.
 - A process's `client` is the CLI's `BELFRY_CLIENT` name (it creates on the local tier, which
   records the caller's name), so `create` has no client flag. Tags follow `[a-z0-9._-]`, 1 to 64
   bytes, at most 32.
+
+## Another machine's terminals (issue 0143)
+
+For a person at a plain terminal (Apple's Terminal, say), not for agents. The CLI pairs with
+another machine's server as a device of its own. It keeps the server's key pin and its own
+device key in `<Application Support>/co.sstools.Belfry.cli` (`.beta.cli` for Beta), or in
+`BELFRY_CLI_HOME`. These verbs need macOS (`BelfryClient`).
+
+| Verb | Does |
+|---|---|
+| `hosts pair <address> [--name n]` | PIN pairing: run `belfry pair` on the host, then type the PIN it shows. The address is a host, `host:port` (default: the API port) or an `https` URL |
+| `hosts [list]`, `hosts default <name>`, `hosts remove <name>` | the paired hosts; `--host` defaults to the default one, or the only one |
+| `list --host <name> [--detached]` | that host's terminals by number: `#`, `ID`, `STATE` (controlled, detached, exited N), `CONTROLLER`, `OBSERVERS`, `IDLE`, `TITLE` |
+| `attach --new [--host n] [--cwd dir] [--tag t]... [--description text] [-- command...]` | creates a terminal there and drives it in this window (raw mode, resizes forwarded) |
+| `control <number\|id> [--host n] [--take]` | drives an existing one; refuses one that someone controls unless `--take` |
+| `observe <number\|id> [--host n]` | watches it, read only |
+
+An attached window ends on `~.` typed at the start of a line (`~~` sends one `~`), on `belfry
+disconnect` run inside the remote shell, when the terminal exits, or when another client takes
+control. Each case prints the command that returns to it. Each terminal gets a small number, the
+lowest one free on that server, which it keeps until it is forgotten. Its shell sees the number
+as `BELFRY_TERMINAL_NUMBER`, and the server's name as `BELFRY_HOST`.
 
 ## Instances (issue 0096)
 

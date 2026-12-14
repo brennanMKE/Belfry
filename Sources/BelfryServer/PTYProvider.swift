@@ -158,6 +158,18 @@ public protocol PTYProvider: Sendable {
     /// True when records outlive the process (a restart), so the server advertises
     /// `ServerCapability.terminalRecords`. The default is false.
     var keepsTerminalRecords: Bool { get }
+    /// Ends the controller's attachment with a last `.error(BelfryCloseReason.detached)` frame, so
+    /// the server closes its stream with 4003 (`BelfryCloseCode.detached`), and leaves the
+    /// terminal running with no controller; observers stay (issue 0143). Throws `notFound` for an
+    /// unknown id and `conflict` when it has exited or nobody controls it. The default throws
+    /// `conflict`.
+    func releaseControl(_ id: String) async throws
+    /// True when `releaseControl` is implemented, so the server advertises
+    /// `ServerCapability.terminalRelease`. The default is false.
+    var releasesControl: Bool { get }
+    /// True when terminals carry `TerminalInfo.number`, so the server advertises
+    /// `ServerCapability.terminalNumbers`. The default is false.
+    var numbersTerminals: Bool { get }
 }
 
 extension PTYProvider {
@@ -182,6 +194,14 @@ extension PTYProvider {
     public func terminalRecords(_ ids: [String]) async -> [String: TerminalRecord] { [:] }
 
     public var keepsTerminalRecords: Bool { false }
+
+    public func releaseControl(_ id: String) async throws {
+        throw PTYProviderError.conflict("this server can't release a terminal's controller")
+    }
+
+    public var releasesControl: Bool { false }
+
+    public var numbersTerminals: Bool { false }
 }
 
 /// Answers `GET /v1/terminals/{id}` and `POST /v1/terminals/status` from a provider's list and

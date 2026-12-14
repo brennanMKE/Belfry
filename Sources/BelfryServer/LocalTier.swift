@@ -80,6 +80,14 @@ public struct LocalTier: Sendable {
         try await local.signal(id, signal, by: client)
     }
 
+    /// Ends the controller's stream with 4003 and leaves the terminal running (issue 0143). The
+    /// same check as a signal: any local client, but a `creatorOnly` process needs its creator
+    /// with the control secret.
+    public func releaseControl(_ id: String, by client: ClientIdentity, secret: String?) async throws {
+        try await access.checkControl(id, by: client, secret: secret)
+        try await provider.releaseControl(id)
+    }
+
     /// Ending a process is not gated by `creatorOnly`: the server's user may end any process.
     public func terminate(_ id: String, by client: ClientIdentity) async throws {
         try await provider.terminate(id, by: client)

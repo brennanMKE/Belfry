@@ -12,6 +12,8 @@ public protocol LocalTierClient: Sendable {
     func terminate(_ id: String) async throws
     func forget(_ id: String) async throws
     func signal(_ id: String, _ signal: Int32, secret: String?) async throws
+    /// `POST /v1/local/terminals/{id}/release` (issue 0143): ends the controller's stream.
+    func releaseControl(_ id: String, secret: String?) async throws
     func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws
     func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String]
@@ -55,6 +57,7 @@ extension LocalTierClient {
     public func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse { throw Self.unsupported }
     public func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode { throw Self.unsupported }
     public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] { throw Self.unsupported }
+    public func releaseControl(_ id: String, secret: String?) async throws { throw Self.unsupported }
     public func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
         throw Self.unsupported
     }

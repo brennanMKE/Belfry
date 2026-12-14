@@ -175,8 +175,10 @@ public actor ShellProvider: LocalPTYProvider {
             arguments = [configuration.loginShell ? "-" + shellName : shellName]
         }
         let secrets = ProcessSecrets.generate()
+        let number = nextNumber()
         var environment = configuration.environment
         environment[BelfryEnvironment.terminalID] = id
+        environment[BelfryEnvironment.terminalNumber] = String(number)
         for scope in Set(request.exportSecrets) {
             environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
         }
@@ -192,10 +194,41 @@ public actor ShellProvider: LocalPTYProvider {
                                 client: client.appName(declared: request.client), labels: request.labels,
                                 tags: TerminalTags.normalized(request.tags), description: request.description, kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .interactive,
-                                foregroundPid: process.pid)
+                                foregroundPid: process.pid, number: number)
         start(Session(info: info, process: process, secrets: secrets, grid: grid))
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)
+    }
+
+    /// The lowest number no listed terminal holds (issue 0143).
+    private func nextNumber() -> Int {
+        let taken = Set(sessions.values.compactMap(\.info.number))
+        var number = 1
+        while taken.contains(number) { number += 1 }
+        return number
+    }
+
+    public nonisolated var numbersTerminals: Bool { true }
+
+    public nonisolated var releasesControl: Bool { true }
+
+    public func releaseControl(_ id: String) async throws {
+        guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        guard let controller = session.controller, let attachment = session.attachments.removeValue(forKey: controller) else {
+            throw PTYProviderError.conflict("nobody controls terminal \(id)")
+        }
+        attachment.outlet.yield(.error(BelfryCloseReason.detached))
+        attachment.outlet.finish()
+        Self.releaseControl(&session)
+        Self.updateCounts(&session)
+        if session.attachments.isEmpty {
+            session.ticker?.cancel()
+            session.ticker = nil
+        }
+        sessions[id] = session
+        saveRecord(id)
+        logger.notice("terminal \(id, privacy: .public): controller released")
     }
 
     private func checkHandingOff() throws(PTYProviderError) {
@@ -257,8 +290,10 @@ public actor ShellProvider: LocalPTYProvider {
                                 pixelWidth: Self.clamp(request.pixelWidth, default: 0),
                                 pixelHeight: Self.clamp(request.pixelHeight, default: 0))
         let secrets = ProcessSecrets.generate()
+        let number = nextNumber()
         var environment = request.environment
         environment[BelfryEnvironment.terminalID] = id
+        environment[BelfryEnvironment.terminalNumber] = String(number)
         for scope in Set(request.exportSecrets) {
             environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
         }
@@ -277,7 +312,7 @@ public actor ShellProvider: LocalPTYProvider {
                                 creator: client.creator, client: client.appName(declared: nil), labels: request.labels,
                                 tags: TerminalTags.normalized(request.tags), description: request.terminalDescription,
                                 kind: request.kind, controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .agent,
-                                foregroundPid: process.pid)
+                                foregroundPid: process.pid, number: number)
         start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)

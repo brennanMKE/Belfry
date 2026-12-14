@@ -364,6 +364,10 @@ public enum BelfryEnvironment {
     /// The local tier's socket, for the `belfry` CLI. A host sets it in the shells it starts;
     /// a local create's environment is used as given.
     public static let socket = "BELFRY_SOCKET"
+    /// `TerminalInfo.number` (issue 0143), for `belfry control <n>` from another machine.
+    public static let terminalNumber = "BELFRY_TERMINAL_NUMBER"
+    /// The server's name as clients see it (`ServerInfo.name`), set by the host (issue 0143).
+    public static let host = "BELFRY_HOST"
 
     public static func name(for scope: SecretScope) -> String {
         scope == .control ? controlSecret : statusSecret

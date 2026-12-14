@@ -93,6 +93,10 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
                            secret: secret, id: id)
     }
 
+    public func releaseControl(_ id: String, secret: String?) async throws {
+        _ = try await send(.post, BelfryLocalPaths.release(Self.escape(id)), secret: secret, id: id)
+    }
+
     public func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {
         _ = try await send(.put, BelfryLocalPaths.attention(Self.escape(id)), body: attention, secret: secret, id: id)
     }

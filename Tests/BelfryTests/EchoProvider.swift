@@ -260,6 +260,23 @@ actor EchoProvider: LocalPTYProvider {
         terminals[id] = terminal
     }
 
+    nonisolated var releasesControl: Bool { true }
+
+    func releaseControl(_ id: String) async throws {
+        guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
+        guard let controller = terminal.controller, let removed = terminal.attachments.removeValue(forKey: controller) else {
+            throw PTYProviderError.conflict("nobody controls terminal \(id)")
+        }
+        removed.continuation.yield(.error(BelfryCloseReason.detached))
+        removed.continuation.finish()
+        terminal.controller = nil
+        terminal.info.controller = nil
+        terminal.info.controlledBy = nil
+        terminal.info.lastControlledAt = Date()
+        terminal.info.observerCount = terminal.attachments.count
+        terminals[id] = terminal
+    }
+
     func info(_ id: String) -> TerminalInfo? { terminals[id]?.info }
 }
 

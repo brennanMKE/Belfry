@@ -320,6 +320,13 @@ public struct BelfryLocalServer: Sendable {
                     return HTTPResponse(status: .noContent)
                 }
             }
+            POST("\(BelfryLocalPaths.terminals)/:id/release") { request, context in
+                try await Self.respond {
+                    try await tier.releaseControl(try Self.id(context), by: try Self.client(request),
+                                                  secret: Self.secret(request))
+                    return HTTPResponse(status: .noContent)
+                }
+            }
             PUT("\(BelfryLocalPaths.terminals)/:id/attention") { request, context in
                 try await Self.respond {
                     let body: TerminalAttention = try await Self.body(request)

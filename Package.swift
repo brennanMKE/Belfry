@@ -88,12 +88,19 @@ let package = Package(
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),
                 .product(name: "WebSockets", package: "PhotonHTTP"),
             ]),
+        // The CLI's verbs for another machine's server, as a paired device (issue 0143): BelfryClient,
+        // so macOS only.
+        .target(name: "BelfryRemoteCLI", dependencies: ["BelfryCLIKit", "BelfryClient", "BelfryIdentity", "BelfryProtocol"]),
         // The executables add BelfryShell for `server start`'s launchctl.
-        .executableTarget(name: "belfry", dependencies: ["BelfryCLIKit", "BelfryShell"]),
+        .executableTarget(name: "belfry", dependencies: [
+            "BelfryCLIKit", "BelfryShell", .target(name: "BelfryRemoteCLI", condition: .when(platforms: [.macOS])),
+        ]),
         // Belfry.app's logic (App/): agent registration, data migration, status, update hand-off. macOS only.
         .target(name: "BelfryAppKit", dependencies: ["BelfryProtocol", "BelfryIdentity", "BelfryCLIKit"]),
         // The beta build of the CLI: the same code with `.beta` compiled in.
-        .executableTarget(name: "belfry-beta", dependencies: ["BelfryCLIKit", "BelfryShell"]),
+        .executableTarget(name: "belfry-beta", dependencies: [
+            "BelfryCLIKit", "BelfryShell", .target(name: "BelfryRemoteCLI", condition: .when(platforms: [.macOS])),
+        ]),
         // belfry-host's startup and server assembly, by variant; the executables only pick one.
         .target(name: "BelfryHost",
                 dependencies: ["BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfrySystem", "BelfryWeb"]),
@@ -107,6 +114,7 @@ let package = Package(
                 // suites that reach a server through it are compiled out (issue 0103).
                 .target(name: "BelfryClient", condition: .when(platforms: [.macOS])),
                 .target(name: "BelfryAppKit", condition: .when(platforms: [.macOS])),
+                .target(name: "BelfryRemoteCLI", condition: .when(platforms: [.macOS])),
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),

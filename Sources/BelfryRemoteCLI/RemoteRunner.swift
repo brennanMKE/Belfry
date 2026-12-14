@@ -1,0 +1,252 @@
+// RemoteRunner.swift
+
+#if os(macOS)
+import BelfryClient
+import BelfryCLIKit
+import BelfryIdentity
+import BelfryProtocol
+import Foundation
+
+/// The `belfry` verbs that reach another machine's server as a paired device (issue 0143).
+public struct RemoteRunner: RemoteVerbRunner {
+    public init() {}
+
+    public func run(_ verb: String, _ parsed: ParsedArguments, json: Bool, context: CLIContext) async throws -> Data {
+        let remote = Remote(parsed: parsed, json: json, context: context)
+        switch verb {
+        case "hosts": return Data(try await remote.hosts().utf8)
+        case "list": return Data(try await remote.list().utf8)
+        case "attach": return Data(try await remote.attach().utf8)
+        case "control": return Data(try await remote.open(role: .controller).utf8)
+        case "observe": return Data(try await remote.open(role: .observer).utf8)
+        default: throw UsageError("unknown verb \(verb)")
+        }
+    }
+}
+
+struct Remote {
+    let parsed: ParsedArguments
+    let json: Bool
+    let context: CLIContext
+
+    var cli: String { context.cliName }
+    var home: URL { RemoteVerbs.home(variant: context.variant, environment: context.environment) }
+
+    // MARK: - hosts
+
+    func hosts() async throws -> String {
+        var positionals = parsed.positionals
+        let action = positionals.isEmpty ? "list" : positionals.removeFirst()
+        var store = try RemoteHosts.load(from: home)
+        switch action {
+        case "list":
+            guard positionals.isEmpty else { throw UsageError("unexpected \(positionals[0])") }
+            if json { return try encode(store) }
+            guard !store.hosts.isEmpty else { return "" }
+            let rows = [["NAME", "ADDRESS", "KEY", "PAIRED", "DEFAULT"]] + store.hosts.map { host in
+                [host.name, host.url.absoluteString, String(host.keyHash.prefix(8)),
+                 ISO8601DateFormatter().string(from: host.pairedAt), host.name == store.defaultHost ? "yes" : ""]
+            }
+            return rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
+        case "pair":
+            guard positionals.count == 1 else { throw UsageError("hosts pair needs <address>") }
+            return try await pair(positionals[0], store: &store)
+        case "default":
+            guard positionals.count == 1 else { throw UsageError("hosts default needs <name>") }
+            let host = try store.resolve(positionals[0], cli: cli)
+            store.defaultHost = host.name
+            try store.save(to: home)
+            return json ? try encode(store) : ""
+        case "remove":
+            guard positionals.count == 1 else { throw UsageError("hosts remove needs <name>") }
+            let host = try store.resolve(positionals[0], cli: cli)
+            store.hosts.removeAll { $0.name == host.name }
+            if store.defaultHost == host.name { store.defaultHost = store.hosts.first?.name }
+            try store.save(to: home)
+            return json ? try encode(store)
+                : "removed \(host.name); unpair this machine there with `\(cli) devices unpair` too\n"
+        default:
+            throw UsageError("hosts takes list, pair, default or remove")
+        }
+    }
+
+    private func pair(_ address: String, store: inout RemoteHosts) async throws -> String {
+        guard context.isInteractive() else {
+            throw CLIFailure(code: .failed, message: "`\(cli) hosts pair` needs a person: run it in a terminal")
+        }
+        if let name = parsed.value("name"), !Self.isValidName(name) {
+            throw UsageError("--name needs 1 to 64 bytes of [A-Za-z0-9._-]")
+        }
+        let url = try HostAddress.url(address, defaultPort: context.variant.apiPort)
+        let identity = try identity()
+        let pairing: BelfryPINPairing
+        do {
+            pairing = try await BelfryPINPairing.start(baseURL: url, identity: identity, deviceName: deviceName)
+        } catch BelfryPINPairingError.notOpen {
+            throw CLIFailure(code: .failed, message: "pairing isn't open on \(url.host ?? address): run `\(cli) pair` there first")
+        } catch BelfryPINPairingError.notOffered {
+            throw CLIFailure(code: .failed, message: "\(url.host ?? address) doesn't pair by PIN; update its Belfry")
+        } catch let error as BelfryPINPairingError {
+            throw CLIFailure(code: .failed, message: "can't pair: \(error)")
+        } catch {
+            throw CLIFailure(code: .failed, message: "can't reach \(url.absoluteString): \(error.localizedDescription)")
+        }
+        context.write("Pairing with \(pairing.serverName) (key \(pairing.serverPin.hex.prefix(8))).\n")
+        var paired: PairedDevice?
+        while paired == nil {
+            context.write("Type the 4-digit PIN it shows: ")
+            guard let line = await context.readLine() else {
+                await pairing.cancel()
+                throw CLIFailure(code: .failed, message: "no PIN; pairing cancelled")
+            }
+            do {
+                paired = try await pairing.submit(pin: line.trimmingCharacters(in: .whitespaces))
+            } catch BelfryPINPairingError.wrongPIN(let left) {
+                context.write("Wrong PIN, \(left) \(left == 1 ? "try" : "tries") left.\n")
+            } catch BelfryPINPairingError.newPIN {
+                context.write("Wrong PIN; it shows a new one now.\n")
+            } catch BelfryPINPairingError.http(400, "invalidPIN") {
+                context.write("A PIN is four digits.\n")
+            } catch let error as BelfryPINPairingError {
+                throw CLIFailure(code: .failed, message: "pairing failed: \(error)")
+            }
+        }
+        let name = parsed.value("name") ?? Self.hostName(from: pairing.serverName)
+        let host = RemoteHost(name: name, url: url, keyHash: pairing.serverPin.hex, pairedAt: Date())
+        store.upsert(host)
+        try store.save(to: home)
+        if json { return try encode(host) }
+        return "Paired with \(pairing.serverName) as \(name). Try `\(cli) list --host \(name)`.\n"
+    }
+
+    /// A host name from a server's display name: `yoyo` from "yoyo", `Brennans-Mac-mini` from
+    /// "Brennan's Mac mini".
+    static func hostName(from serverName: String) -> String {
+        let mapped = serverName.unicodeScalars.map { scalar -> Character in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._-".unicodeScalars.contains(scalar))
+                ? Character(scalar) : "-"
+        }
+        let collapsed = String(mapped).split(separator: "-", omittingEmptySubsequences: true).joined(separator: "-")
+        return collapsed.isEmpty ? "host" : String(collapsed.prefix(64))
+    }
+
+    static func isValidName(_ name: String) -> Bool {
+        (1...64).contains(name.utf8.count)
+            && name.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0)) }
+    }
+
+    // MARK: - list, attach, control, observe
+
+    func list() async throws -> String {
+        try noExtraPositionals(0)
+        let (host, client) = try connect()
+        var terminals = try await call(host) { try await client.terminals() }
+        if parsed.has("detached") {
+            terminals = terminals.filter { $0.state == .running && $0.controller == nil }
+        }
+        if json { return try encode(terminals) }
+        return TerminalSelector.table(terminals, now: context.now())
+    }
+
+    func attach() async throws -> String {
+        guard parsed.has("new") else { throw UsageError("attach needs --new; to reattach use `\(cli) control <number>`") }
+        try noExtraPositionals(0)
+        try requirePerson()
+        let (host, client) = try connect()
+        let size = TerminalIO.windowSize() ?? TerminalGrid(columns: 80, rows: 24)
+        let command = parsed.rest.isEmpty ? nil : parsed.rest.map(Self.shellQuoted).joined(separator: " ")
+        let tags = parsed.all("tag")
+        if let bad = tags.first(where: { !TerminalTags.isValid($0) }) { throw UsageError("--tag: not a tag: \(bad)") }
+        let request = CreateTerminalRequest(workingDirectory: parsed.value("cwd"), command: command,
+                                            columns: Int(size.columns), rows: Int(size.rows),
+                                            pixelWidth: Int(size.pixelWidth), pixelHeight: Int(size.pixelHeight),
+                                            exportSecrets: [.status, .control], client: BelfryCLI.defaultClient,
+                                            tags: tags, description: parsed.value("description"))
+        let created = try await call(host) { try await client.create(request) }
+        return try await TerminalSession(client: client, host: host, terminal: created.terminal, role: .controller,
+                                         ifUncontrolled: true, cli: cli).run()
+    }
+
+    func open(role: TerminalRole) async throws -> String {
+        try noExtraPositionals(1)
+        guard let selector = parsed.positionals.first else { throw UsageError("which terminal? pass its number or id") }
+        try requirePerson()
+        let (host, client) = try connect()
+        let terminals = try await call(host) { try await client.terminals() }
+        let terminal = try TerminalSelector.find(selector, in: terminals, host: host.name)
+        guard terminal.state == .running else {
+            throw CLIFailure(code: .failed, message: "terminal \(selector) on \(host.name) has exited")
+        }
+        // The server lets this device take its own control back without asking, but another of
+        // this Mac's windows is someone else to a person: only --take takes it.
+        if role == .controller, !parsed.has("take"), let controller = terminal.controller {
+            let name = terminal.number.map(String.init) ?? terminal.id
+            throw CLIFailure(code: .failed, message: "\(host.name) #\(name) is controlled by \(controller): `\(cli) control \(name) --take` takes it, `\(cli) observe \(name)` watches")
+        }
+        return try await TerminalSession(client: client, host: host, terminal: terminal, role: role,
+                                         ifUncontrolled: !parsed.has("take"), cli: cli).run()
+    }
+
+    // MARK: - Helpers
+
+    private func requirePerson() throws {
+        guard context.isInteractive() else {
+            throw CLIFailure(code: .failed, message: "this needs a person: run it in a terminal (stdin and stdout a terminal)")
+        }
+    }
+
+    private func noExtraPositionals(_ allowed: Int) throws {
+        if parsed.positionals.count > allowed { throw UsageError("unexpected \(parsed.positionals[allowed])") }
+    }
+
+    private var deviceName: String {
+        "\(cli) on \(context.localHostName() ?? ProcessInfo.processInfo.hostName)"
+    }
+
+    private func identity() throws -> DeviceIdentity {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let store = FileDeviceKeyStore(url: home.appendingPathComponent("device.key"))
+        do {
+            return try DeviceIdentity(key: try store.loadOrCreate(), name: deviceName)
+        } catch {
+            throw CLIFailure(code: .failed, message: "can't load this CLI's device key: \(error)")
+        }
+    }
+
+    private func connect() throws -> (RemoteHost, BelfryClient) {
+        let host = try RemoteHosts.load(from: home).resolve(parsed.value("host"), cli: cli)
+        return (host, BelfryClient(baseURL: host.url, serverPin: KeyPin(hex: host.keyHash), identity: try identity()))
+    }
+
+    /// Runs a request, turning transport and refusal errors into one line naming the host.
+    private func call<T>(_ host: RemoteHost, _ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch let error as BelfryClientError {
+            switch error {
+            case .http(403, _), .http(401, _):
+                throw CLIFailure(code: .failed, message: "\(host.name) refused this device; is it still paired there?")
+            case .http(404, let message):
+                throw CLIFailure(code: .notFound, message: "\(host.name): \(message)")
+            case .limit(let refusal):
+                throw CLIFailure(code: .failed, message: "\(host.name): \(refusal)")
+            default:
+                throw CLIFailure(code: .failed, message: "\(host.name): \(error)")
+            }
+        } catch let error as URLError {
+            throw CLIFailure(code: .failed, message: "can't reach \(host.name) at \(host.url.absoluteString): \(error.localizedDescription)")
+        }
+    }
+
+    private func encode(_ value: some Encodable) throws -> String {
+        String(decoding: try BelfryJSON.encoder().encode(value), as: UTF8.self) + "\n"
+    }
+
+    static func shellQuoted(_ word: String) -> String {
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@%_+=:,./-")
+        if !word.isEmpty, word.unicodeScalars.allSatisfy(safe.contains) { return word }
+        return "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+#endif

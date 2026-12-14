@@ -109,6 +109,11 @@ public enum ServerCapability {
     /// frame (`TerminalMetadata.description` / `descriptionCleared`) and kept in records (issue
     /// 0110). A server without it ignores the create's `description` and answers the PATCH 404.
     public static let terminalDescription = "terminals.description"
+    /// Terminals carry `TerminalInfo.number`, and their shells `BELFRY_TERMINAL_NUMBER` (issue 0143).
+    public static let terminalNumbers = "terminals.numbers"
+    /// A local client can end a terminal's controller stream (`BelfryLocalPaths.release`), which
+    /// closes it with 4003 (`BelfryCloseCode.detached`): `belfry disconnect` (issue 0143).
+    public static let terminalRelease = "terminals.release"
 }
 
 extension ServerInfo {
@@ -262,6 +267,11 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// When the last controller detached (issue 0111): nil while a client controls it, when none
     /// ever has, or from older servers. Observers coming and going don't change it.
     public var lastControlledAt: Date?
+    /// A small number the server gave it at create (issue 0143), the lowest one no terminal it
+    /// still lists holds, so people can say `belfry control 2`. Fixed for the terminal's life;
+    /// freed once it is forgotten or evicted. Nil from servers without
+    /// `ServerCapability.terminalNumbers`.
+    public var number: Int?
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
@@ -270,8 +280,9 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 description: String? = nil, kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
-                foregroundPid: Int32? = nil, lastControlledAt: Date? = nil) {
+                foregroundPid: Int32? = nil, lastControlledAt: Date? = nil, number: Int? = nil) {
         self.lastControlledAt = lastControlledAt
+        self.number = number
         self.id = id
         self.title = title
         self.workingDirectory = workingDirectory
@@ -330,7 +341,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
-        case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt
+        case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt, number
     }
 
     public init(from decoder: any Decoder) throws {
@@ -368,6 +379,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         lastAttentionAt = try c.decodeIfPresent(Date.self, forKey: .lastAttentionAt)
         foregroundPid = try c.decodeIfPresent(Int32.self, forKey: .foregroundPid)
         lastControlledAt = try c.decodeIfPresent(Date.self, forKey: .lastControlledAt)
+        number = try c.decodeIfPresent(Int.self, forKey: .number)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -403,6 +415,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(lastAttentionAt, forKey: .lastAttentionAt)
         try c.encodeIfPresent(foregroundPid, forKey: .foregroundPid)
         try c.encodeIfPresent(lastControlledAt, forKey: .lastControlledAt)
+        try c.encodeIfPresent(number, forKey: .number)
     }
 }
 
