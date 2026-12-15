@@ -53,15 +53,28 @@ final class AppWindows: NSObject, NSWindowDelegate {
 
     private func make(_ kind: AppWindowKind) -> NSWindow {
         let controller = NSHostingController(rootView: content(kind))
-        controller.sizingOptions = [.preferredContentSize]
-        // On a display with a camera housing, the window's safe-area insets change as it resizes
-        // to fit its content, which changes the content's size again: AppKit aborts the launch
-        // after too many constraint passes (0.1.0 on a MacBook Air). These windows draw nothing
-        // under the title bar, so they take no safe area.
+        // A window that follows its content's size from inside AppKit's constraints pass
+        // (`.preferredContentSize`) never settled on a MacBook Air: each resize moved the hosting
+        // view, SwiftUI asked for another pass, and AppKit aborted (0.1.0 at launch, 0.2.0 on
+        // opening Settings). So the controller sizes nothing; fixed-size windows follow their
+        // content's measured size on the next turn of the run loop, outside layout.
+        controller.sizingOptions = []
         controller.safeAreaRegions = []
         let window = NSWindow(contentViewController: controller)
         window.title = kind == .settings ? "\(model.variant.displayName) Settings" : "\(model.variant.displayName) \(kind.title)"
-        window.styleMask = kind == .devices ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
+        let resizable = kind == .devices || kind == .settings
+        window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
+        switch kind {
+        case .devices:
+            window.contentMinSize = NSSize(width: 480, height: 320)
+            window.setContentSize(NSSize(width: 640, height: 420))
+        case .settings:
+            window.contentMinSize = NSSize(width: 560, height: 320)
+            window.contentMaxSize = NSSize(width: 560, height: 4000)
+            window.setContentSize(NSSize(width: 560, height: 620))
+        case .status, .pairing:
+            window.setContentSize(controller.view.fittingSize)
+        }
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.moveToActiveSpace)
         window.delegate = self
@@ -73,10 +86,25 @@ final class AppWindows: NSObject, NSWindowDelegate {
 
     private func content(_ kind: AppWindowKind) -> AnyView {
         switch kind {
-        case .status: AnyView(StatusView(model: model, windows: self))
-        case .pairing: AnyView(PairingView(model: model))
+        case .status: AnyView(StatusView(model: model, windows: self).reportingSize { [weak self] in self?.fit(.status, to: $0) })
+        case .pairing: AnyView(PairingView(model: model).reportingSize { [weak self] in self?.fit(.pairing, to: $0) })
         case .devices: AnyView(DevicesView(model: model))
         case .settings: AnyView(SettingsView(model: model))
+        }
+    }
+
+    /// Resizes a fixed-size window to its content, keeping its top edge, on the next turn of the
+    /// run loop so it never happens inside a layout or constraints pass.
+    private func fit(_ kind: AppWindowKind, to size: CGSize) {
+        DispatchQueue.main.async { [weak self] in
+            guard let window = self?.windows[kind] else { return }
+            let content = window.contentRect(forFrameRect: window.frame)
+            let width = size.width.rounded(.up), height = size.height.rounded(.up)
+            guard width > 0, height > 0,
+                  abs(content.width - width) > 0.5 || abs(content.height - height) > 0.5 else { return }
+            var frame = window.frameRect(forContentRect: NSRect(x: content.minX, y: content.minY, width: width, height: height))
+            frame.origin.y = window.frame.maxY - frame.height
+            window.setFrame(frame, display: true)
         }
     }
 
@@ -94,5 +122,14 @@ final class AppWindows: NSObject, NSWindowDelegate {
         guard let window = notification.object as? NSWindow,
               let kind = windows.first(where: { $0.value === window })?.key else { return }
         model.windowClosed(kind)
+    }
+}
+
+private extension View {
+    /// The view at its ideal height for its fixed width, with that size reported as it changes.
+    func reportingSize(_ action: @escaping (CGSize) -> Void) -> some View {
+        fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }, action: action)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }

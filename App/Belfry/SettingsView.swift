@@ -60,6 +60,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 560)
+        .frame(maxHeight: .infinity)
         .confirmationDialog("Remove the belfry-host that install-agent.sh installed?", isPresented: $confirmingLegacyRemoval) {
             Button("Remove and Install", role: .destructive) {
                 let server = stopping

@@ -1,0 +1,288 @@
+{"app_name":"Belfry","timestamp":"2026-12-14 16:22:47.00 -0800","app_version":"0.2.0","slice_uuid":"3905dacd-e020-3d7a-bc3a-7ad9d7c870f1","build_version":"202612150011","platform":1,"bundleID":"co.sstools.Belfry","share_with_app_devs":1,"is_first_party":0,"bug_type":"309","os_version":"macOS 27.0 (26A428)","roots_installed":0,"name":"Belfry","incident_id":"F9068328-CEA7-4AEA-82F1-637C4E9C0C54"}
+{
+  "uptime" : 6800000,
+  "procRole" : "Foreground",
+  "version" : 2,
+  "userID" : 501,
+  "deployVersion" : 210,
+  "modelCode" : "Mac16,12",
+  "coalitionID" : 668110,
+  "osVersion" : {
+    "train" : "macOS 27.0",
+    "build" : "26A428",
+    "releaseType" : "User"
+  },
+  "captureTime" : "2026-12-14 16:22:45.6704 -0800",
+  "codeSigningMonitor" : 2,
+  "incident" : "F9068328-CEA7-4AEA-82F1-637C4E9C0C54",
+  "pid" : 68732,
+  "translated" : false,
+  "cpuType" : "ARM-64",
+  "procLaunch" : "2026-12-14 16:22:34.6749 -0800",
+  "procStartAbsTime" : 164327708890771,
+  "procExitAbsTime" : 164327970806888,
+  "procName" : "Belfry",
+  "procPath" : "\/Applications\/Belfry.app\/Contents\/MacOS\/Belfry",
+  "bundleInfo" : {"CFBundleShortVersionString":"0.2.0","CFBundleVersion":"202612150011","CFBundleIdentifier":"co.sstools.Belfry"},
+  "storeInfo" : {"deviceIdentifierForVendor":"DA2BA4AA-7619-5036-8DA4-C5538D76745B","thirdParty":true},
+  "parentProc" : "launchd",
+  "parentPid" : 1,
+  "coalitionName" : "co.sstools.Belfry",
+  "crashReporterKey" : "E1B86413-9E4D-24D2-A472-FD7B279027D3",
+  "developerMode" : 1,
+  "codeSigningID" : "co.sstools.Belfry",
+  "codeSigningTeamID" : "XV8BAAVZ6V",
+  "codeSigningFlags" : 570503953,
+  "codeSigningValidationCategory" : 6,
+  "codeSigningTrustLevel" : 4294967295,
+  "codeSigningAuxiliaryInfo" : 0,
+  "instructionByteStream" : {"beforePC":"AIA+kQXm9pfgAxOqjXa1lAKOMfBCAD2RZoq1lF1wtZSolC+QABkF+Q==","atPC":"IAAg1OgbQPkZAUD56H4AkADtQv3gB4A9NuH\/8NYCAJG3jgDw9945kQ=="},
+  "bootSessionUUID" : "9BA938A0-7399-4C0C-8A20-E7F6074B0D3A",
+  "wakeTime" : 11368,
+  "sleepWakeUUID" : "7D42AFFC-BDDA-4B51-98EE-E603F71CF0E3",
+  "sip" : "enabled",
+  "exception" : {"codes":"0x0000000000000001, 0x00000001a17c0dd8","rawCodes":[1,7004229080],"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},
+  "termination" : {"flags":0,"code":5,"namespace":"SIGNAL","indicator":"Trace\/BPT trap: 5","byProc":"exc handler","byPid":68732},
+  "os_fault" : {"process":"Belfry"},
+  "asiBacktraces" : ["0   CoreFoundation                      0x000000019ceda8c0 __exceptionPreprocess + 176\n1   libobjc.A.dylib                     0x000000019c93860c objc_exception_throw + 88\n2   CoreFoundation                      0x000000019ceda7b0 +[NSException exceptionWithName:reason:userInfo:] + 0\n3   AppKit                              0x00000001a1d6f778 -[NSWindow(NSDisplayCycle) _postWindowNeedsUpdateConstraints] + 1716\n4   AppKit                              0x00000001a143b350 -[NSView _informContainerThatSubviewsNeedUpdateConstraints] + 72\n5   AppKit                              0x00000001a143b2cc -[NSView setNeedsUpdateConstraints:] + 452\n6   SwiftUI                             0x00000001d5bf5eac $s7SwiftUI13NSHostingViewC14setNeedsUpdateyyF + 176\n7   SwiftUI                             0x00000001d5c17670 $s7SwiftUI13NSHostingViewC13requestUpdate5afterySd_tF + 624\n8   SwiftUICore                         0x00000002417f7be8 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE14graphDidChangeyyF + 256\n9   SwiftUICore                         0x00000002417fe1bc $s7SwiftUI9ViewGraphC19invalidateTransformSbyF + 120\n10  SwiftUI                             0x00000001d5c165c0 $s7SwiftUI13NSHostingViewC15updateTransformyyF + 412\n11  SwiftUICore                         0x00000002417f9e58 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE06updateD0yyFyyXEfU_ + 568\n12  SwiftUICore                         0x00000002417f92a8 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE06updateD0yyF + 320\n13  SwiftUICore                         0x00000002417f9540 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE07_updatecD04bodyqd__Sgqd__AA0cD0CXE_tlF + 232\n14  SwiftUICore                         0x00000002417f7668 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE13_sizeThatFitsySo6CGSizeVAA08ProposedC4SizeVF + 100\n15  SwiftUI                             0x00000001d548c2ac $s7SwiftUI19NSHostingControllerC20preferredContentSizeSo6CGSizeVvg + 284\n16  SwiftUI                             0x00000001d548c168 $s7SwiftUI19NSHostingControllerC20preferredContentSizeSo6CGSizeVvgTo + 32\n17  AppKit                              0x00000001a14a7b84 -[NSViewController updateViewConstraints] + 260\n18  AppKit                              0x00000001a2434228 __swift__destructor.26 + 260\n19  AppKit                              0x00000001a2434250 __swift__destructor.26 + 300\n20  AppKit                              0x00000001a24e767c __swift_memcpy18_8 + 20812\n21  AppKit                              0x00000001a24e7c94 __swift_memcpy18_8 + 22372\n22  AppKit                              0x00000001a14a4968 -[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:] + 612\n23  AppKit                              0x00000001a14b0c64 __82-[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:]_block_invoke + 236\n24  CoreAutoLayout                      0x00000001a7cd8d54 -[NSISEngine withBehaviors:performModifications:] + 88\n25  AppKit                              0x00000001a14a47d4 -[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:] + 208\n26  AppKit                              0x00000001a1e4885c __45-[NSView updateConstraintsForSubtreeIfNeeded]_block_invoke_2 + 52\n27  CoreAutoLayout                      0x00000001a7cd8d54 -[NSISEngine withBehaviors:performModifications:] + 88\n28  AppKit                              0x00000001a2154bc0 -[NSView(NSConstraintBasedLayoutInternal) _withAutomaticEngineOptimizationDisabled:] + 48\n29  AppKit                              0x00000001a14a4560 __45-[NSView updateConstraintsForSubtreeIfNeeded]_block_invoke + 224\n30  AppKit                              0x00000001a1461b5c NSPerformVisuallyAtomicChange + 128\n31  AppKit                              0x00000001a14a4474 -[NSView updateConstraintsForSubtreeIfNeeded] + 96\n32  CoreAutoLayout                      0x00000001a7cd8d54 -[NSISEngine withBehaviors:performModifications:] + 88\n33  AppKit                              0x00000001a2154bc0 -[NSView(NSConstraintBasedLayoutInternal) _withAutomaticEngineOptimizationDisabled:] + 48\n34  AppKit                              0x00000001a2160be0 -[NSWindow(NSConstraintBasedLayoutInternal) updateConstraintsIfNeeded] + 176\n35  AppKit                              0x00000001a14c535c __NSWindowGetDisplayCycleObserverForUpdateConstraints_block_invoke + 364\n36  AppKit                              0x00000001a14c51d8 NSDisplayCycleObserverInvoke + 152\n37  AppKit                              0x00000001a14c4e64 NSDisplayCycleFlush + 656\n38  QuartzCore                          0x00000001a74f108c _ZN2CA11Transaction19run_commit_handlersE18CATransactionPhase + 120\n39  QuartzCore                          0x00000001a74ef68c _ZN2CA11Transaction6commitEv + 324\n40  QuartzCore                          0x00000001a74ef370 _ZN2CA11Transaction5flushEv + 84\n41  QuartzCore                          0x00000001a771d21c _ZN2CA11Transaction25flush_as_runloop_observerEb + 140\n42  AppKit                              0x00000001a192ed18 stepTransactionFlush + 588\n43  UpdateCycle                         0x00000002bc2cf5fc _ZN2UC10DriverCore18continueProcessingEv + 84\n44  CoreFoundation                      0x000000019ce69cc4 __CFRUNLOOP_IS_CALLING_OUT_TO_AN_OBSERVER_CALLBACK_FUNCTION__ + 36\n45  CoreFoundation                      0x000000019ce69bbc __CFRunLoopDoObservers + 648\n46  CoreFoundation                      0x000000019cf437fc _CFRunLoopRunSpecificWithOptions + 488\n47  HIToolbox                           0x00000001aa29c590 RunCurrentEventLoopInMode + 320\n48  HIToolbox                           0x00000001aa29f91c ReceiveNextEventCommon + 492\n49  HIToolbox                           0x00000001aa422380 _BlockUntilNextEventMatchingListInMode + 48\n50  AppKit                              0x00000001a176329c _DPSBlockUntilNextEventMatchingListInMode + 292\n51  AppKit                              0x00000001a14204fc _DPSNextEvent + 580\n52  AppKit                              0x00000001a1c98748 -[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:] + 780\n53  AppKit                              0x00000001a1c9826c -[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:] + 292\n54  AppKit                              0x00000001a141390c -[NSApplication run] + 396\n55  AppKit                              0x00000001a13ebc4c NSApplicationMain + 880\n56  SwiftUI                             0x00000001d5424c84 $s7SwiftUI6runAppys5NeverOSo21NSApplicationDelegate_So11NSResponderCXcFTf4e_nAA07TestingdG0C_Tg5Tm + 140\n57  SwiftUI                             0x00000001d5837c68 $s7SwiftUI6runAppys5NeverOxAA0D0RzlF + 108\n58  SwiftUI                             0x00000001d5b128b8 $s7SwiftUI3AppPAAE4mainyyFZ + 224\n59  Belfry                              0x000000010219fdf8 Belfry + 114168\n60  dyld                                0x000000019c9d3e80 start + 6688","0   CoreFoundation                      0x000000019ceda8c0 __exceptionPreprocess + 176\n1   libobjc.A.dylib                     0x000000019c93860c objc_exception_throw + 88\n2   CoreFoundation                      0x000000019ceda7b0 +[NSException exceptionWithName:reason:userInfo:] + 0\n3   AppKit                              0x00000001a1d6f778 -[NSWindow(NSDisplayCycle) _postWindowNeedsUpdateConstraints] + 1716\n4   AppKit                              0x00000001a143b350 -[NSView _informContainerThatSubviewsNeedUpdateConstraints] + 72\n5   AppKit                              0x00000001a143b2cc -[NSView setNeedsUpdateConstraints:] + 452\n6   SwiftUI                             0x00000001d5bf5eac $s7SwiftUI13NSHostingViewC14setNeedsUpdateyyF + 176\n7   SwiftUI                             0x00000001d5c17670 $s7SwiftUI13NSHostingViewC13requestUpdate5afterySd_tF + 624\n8   SwiftUICore                         0x00000002417f7be8 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE14graphDidChangeyyF + 256\n9   SwiftUICore                         0x00000002417fe1bc $s7SwiftUI9ViewGraphC19invalidateTransformSbyF + 120\n10  SwiftUI                             0x00000001d5c165c0 $s7SwiftUI13NSHostingViewC15updateTransformyyF + 412\n11  SwiftUICore                         0x00000002417f9e58 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE06updateD0yyFyyXEfU_ + 568\n12  SwiftUICore                         0x00000002417f92a8 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE06updateD0yyF + 320\n13  SwiftUICore                         0x00000002417f9540 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE07_updatecD04bodyqd__Sgqd__AA0cD0CXE_tlF + 232\n14  SwiftUICore                         0x00000002417f7668 $s7SwiftUI25ViewGraphRootValueUpdaterPAAE13_sizeThatFitsySo6CGSizeVAA08ProposedC4SizeVF + 100\n15  SwiftUI                             0x00000001d548c2ac $s7SwiftUI19NSHostingControllerC20preferredContentSizeSo6CGSizeVvg + 284\n16  SwiftUI                             0x00000001d548c168 $s7SwiftUI19NSHostingControllerC20preferredContentSizeSo6CGSizeVvgTo + 32\n17  AppKit                              0x00000001a14a7b84 -[NSViewController updateViewConstraints] + 260\n18  AppKit                              0x00000001a2434228 __swift__destructor.26 + 260\n19  AppKit                              0x00000001a2434250 __swift__destructor.26 + 300\n20  AppKit                              0x00000001a24e767c __swift_memcpy18_8 + 20812\n21  AppKit                              0x00000001a24e7c94 __swift_memcpy18_8 + 22372\n22  AppKit                              0x00000001a14a4968 -[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:] + 612\n23  AppKit                              0x00000001a14b0c64 __82-[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:]_block_invoke + 236\n24  CoreAutoLayout                      0x00000001a7cd8d54 -[NSISEngine withBehaviors:performModifications:] + 88\n25  AppKit                              0x00000001a14a47d4 -[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:] + 208\n26  AppKit                              0x00000001a1e4885c __45-[NSView updateConstraintsForSubtreeIfNeeded]_block_invoke_2 + 52\n27  CoreAutoLayout                      0x00000001a7cd8d54 -[NSISEngine withBehaviors:performModifications:] + 88\n28  AppKit                              0x00000001a2154bc0 -[NSView(NSConstraintBasedLayoutInternal) _withAutomaticEngineOptimizationDisabled:] + 48\n29  AppKit                              0x00000001a14a4560 __45-[NSView updateConstraintsForSubtreeIfNeeded]_block_invoke + 224\n30  AppKit                              0x00000001a1461b5c NSPerformVisuallyAtomicChange + 128\n31  AppKit                              0x00000001a14a4474 -[NSView updateConstraintsForSubtreeIfNeeded] + 96\n32  CoreAutoLayout                      0x00000001a7cd8d54 -[NSISEngine withBehaviors:performModifications:] + 88\n33  AppKit                              0x00000001a2154bc0 -[NSView(NSConstraintBasedLayoutInternal) _withAutomaticEngineOptimizationDisabled:] + 48\n34  AppKit                              0x00000001a2160be0 -[NSWindow(NSConstraintBasedLayoutInternal) updateConstraintsIfNeeded] + 176\n35  AppKit                              0x00000001a14c535c __NSWindowGetDisplayCycleObserverForUpdateConstraints_block_invoke + 364\n36  AppKit                              0x00000001a14c51d8 NSDisplayCycleObserverInvoke + 152\n37  AppKit                              0x00000001a14c4e64 NSDisplayCycleFlush + 656\n38  QuartzCore                          0x00000001a74f108c _ZN2CA11Transaction19run_commit_handlersE18CATransactionPhase + 120\n39  QuartzCore                          0x00000001a74ef68c _ZN2CA11Transaction6commitEv + 324\n40  QuartzCore                          0x00000001a74ef370 _ZN2CA11Transaction5flushEv + 84\n41  QuartzCore                          0x00000001a771d21c _ZN2CA11Transaction25flush_as_runloop_observerEb + 140\n42  AppKit                              0x00000001a192ed18 stepTransactionFlush + 588\n43  UpdateCycle                         0x00000002bc2cf5fc _ZN2UC10DriverCore18continueProcessingEv + 84\n44  CoreFoundation                      0x000000019ce69cc4 __CFRUNLOOP_IS_CALLING_OUT_TO_AN_OBSERVER_CALLBACK_FUNCTION__ + 36\n45  CoreFoundation                      0x000000019ce69bbc __CFRunLoopDoObservers + 648\n46  CoreFoundation                      0x000000019cf437fc _CFRunLoopRunSpecificWithOptions + 488\n47  HIToolbox                           0x00000001aa29c590 RunCurrentEventLoopInMode + 320\n48  HIToolbox                           0x00000001aa29f91c ReceiveNextEventCommon + 492\n49  HIToolbox                           0x00000001aa422380 _BlockUntilNextEventMatchingListInMode + 48\n50  AppKit                              0x00000001a176329c _DPSBlockUntilNextEventMatchingListInMode + 292\n51  AppKit                              0x00000001a14204fc _DPSNextEvent + 580\n52  AppKit                              0x00000001a1c98748 -[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:] + 780\n53  AppKit                              0x00000001a1c9826c -[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:] + 292\n54  AppKit                              0x00000001a141390c -[NSApplication run] + 396\n55  AppKit                              0x00000001a13ebc4c NSApplicationMain + 880\n56  SwiftUI                             0x00000001d5424c84 $s7SwiftUI6runAppys5NeverOSo21NSApplicationDelegate_So11NSResponderCXcFTf4e_nAA07TestingdG0C_Tg5Tm + 140\n57  SwiftUI                             0x00000001d5837c68 $s7SwiftUI6runAppys5NeverOxAA0D0RzlF + 108\n58  SwiftUI                             0x00000001d5b128b8 $s7SwiftUI3AppPAAE4mainyyFZ + 224\n59  Belfry                              0x000000010219fdf8 Belfry + 114168\n60  dyld                                0x000000019c9d3e80 start + 6688"],
+  "extMods" : {"caller":{"thread_create":0,"thread_set_state":0,"task_for_pid":0},"system":{"thread_create":0,"thread_set_state":3438,"task_for_pid":615},"targeted":{"thread_create":0,"thread_set_state":0,"task_for_pid":0},"warnings":0},
+  "faultingThread" : 0,
+  "threads" : [{"triggered":true,"id":156613499,"threadState":{"x":[{"value":524311810048},{"value":524314213043},{"value":18446744073709551602},{"value":524311816850},{"value":2396161},{"value":32},{"value":524311810048},{"value":6866},{"value":8600764416,"symbolLocation":144,"symbol":"_OBJC_PROTOCOL_$_NSSceneDelegate"},{"value":9237917719325311111},{"value":9237917719325311111},{"value":127},{"value":119},{"value":524313735008},{"value":72057602670798633,"symbolLocation":72057594037927937,"symbol":"OBJC_CLASS_$___NSCFString"},{"value":8632870696,"symbolLocation":0,"symbol":"OBJC_CLASS_$___NSCFString"},{"value":6926581088,"symbolLocation":0,"symbol":"_platform_memmove"},{"value":8662344256},{"value":0},{"value":524302401920},{"value":524302408304},{"value":0},{"value":7000190976},{"value":7022935671},{"value":524300634688},{"value":61},{"value":13},{"value":524290204576},{"value":12596968016,"symbolLocation":56,"symbol":"value witness table for ObservationTracking._AccessList"}],"flavor":"ARM_THREAD_STATE64","lr":{"value":7004229072},"cpsr":{"value":1610612736},"fp":{"value":6136765040},"sp":{"value":6136764704},"esr":{"value":4060086273,"description":"(Breakpoint) brk 1"},"pc":{"value":7004229080,"matchesCrashFrame":1},"far":{"value":0}},"queue":"com.apple.main-thread","frames":[{"imageOffset":4038104,"symbol":"+[NSApplication _crashOnException:]","symbolLocation":268,"imageIndex":3},{"imageOffset":17828484,"imageIndex":3},{"imageOffset":17829012,"imageIndex":3},{"imageOffset":776552,"symbol":"-[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:]","symbolLocation":612,"imageIndex":3},{"imageOffset":826468,"symbol":"__82-[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:]_block_invoke","symbolLocation":236,"imageIndex":3},{"imageOffset":48468,"symbol":"-[NSISEngine withBehaviors:performModifications:]","symbolLocation":88,"imageIndex":4},{"imageOffset":776148,"symbol":"-[NSView _updateConstraintsForSubtreeIfNeededCollectingViewsWithInvalidBaselines:]","symbolLocation":208,"imageIndex":3},{"imageOffset":10885212,"symbol":"__45-[NSView updateConstraintsForSubtreeIfNeeded]_block_invoke_2","symbolLocation":52,"imageIndex":3},{"imageOffset":48468,"symbol":"-[NSISEngine withBehaviors:performModifications:]","symbolLocation":88,"imageIndex":4},{"imageOffset":14080960,"symbol":"-[NSView(NSConstraintBasedLayoutInternal) _withAutomaticEngineOptimizationDisabled:]","symbolLocation":48,"imageIndex":3},{"imageOffset":775520,"symbol":"__45-[NSView updateConstraintsForSubtreeIfNeeded]_block_invoke","symbolLocation":224,"imageIndex":3},{"imageOffset":502620,"symbol":"NSPerformVisuallyAtomicChange","symbolLocation":128,"imageIndex":3},{"imageOffset":775284,"symbol":"-[NSView updateConstraintsForSubtreeIfNeeded]","symbolLocation":96,"imageIndex":3},{"imageOffset":48468,"symbol":"-[NSISEngine withBehaviors:performModifications:]","symbolLocation":88,"imageIndex":4},{"imageOffset":14080960,"symbol":"-[NSView(NSConstraintBasedLayoutInternal) _withAutomaticEngineOptimizationDisabled:]","symbolLocation":48,"imageIndex":3},{"imageOffset":14130144,"symbol":"-[NSWindow(NSConstraintBasedLayoutInternal) updateConstraintsIfNeeded]","symbolLocation":176,"imageIndex":3},{"imageOffset":910172,"symbol":"__NSWindowGetDisplayCycleObserverForUpdateConstraints_block_invoke","symbolLocation":364,"imageIndex":3},{"imageOffset":909784,"symbol":"NSDisplayCycleObserverInvoke","symbolLocation":152,"imageIndex":3},{"imageOffset":908900,"symbol":"NSDisplayCycleFlush","symbolLocation":656,"imageIndex":3},{"imageOffset":16524,"symbol":"CA::Transaction::run_commit_handlers(CATransactionPhase)","symbolLocation":120,"imageIndex":5},{"imageOffset":9868,"symbol":"CA::Transaction::commit()","symbolLocation":324,"imageIndex":5},{"imageOffset":9072,"symbol":"CA::Transaction::flush()","symbolLocation":84,"imageIndex":5},{"imageOffset":2294300,"symbol":"CA::Transaction::flush_as_runloop_observer(bool)","symbolLocation":140,"imageIndex":5},{"imageOffset":5537048,"symbol":"stepTransactionFlush","symbolLocation":588,"imageIndex":3},{"imageOffset":5628,"symbol":"UC::DriverCore::continueProcessing()","symbolLocation":84,"imageIndex":6},{"imageOffset":527556,"symbol":"__CFRUNLOOP_IS_CALLING_OUT_TO_AN_OBSERVER_CALLBACK_FUNCTION__","symbolLocation":36,"imageIndex":7},{"imageOffset":527292,"symbol":"__CFRunLoopDoObservers","symbolLocation":648,"imageIndex":7},{"imageOffset":1419260,"symbol":"_CFRunLoopRunSpecificWithOptions","symbolLocation":488,"imageIndex":7},{"imageOffset":767376,"symbol":"RunCurrentEventLoopInMode","symbolLocation":320,"imageIndex":8},{"imageOffset":780572,"symbol":"ReceiveNextEventCommon","symbolLocation":492,"imageIndex":8},{"imageOffset":2364288,"symbol":"_BlockUntilNextEventMatchingListInMode","symbolLocation":48,"imageIndex":8},{"imageOffset":3654300,"symbol":"_DPSBlockUntilNextEventMatchingListInMode","symbolLocation":292,"imageIndex":3},{"imageOffset":234748,"symbol":"_DPSNextEvent","symbolLocation":580,"imageIndex":3},{"imageOffset":9115464,"symbol":"-[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:]","symbolLocation":780,"imageIndex":3},{"imageOffset":9114220,"symbol":"-[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:]","symbolLocation":292,"imageIndex":3},{"imageOffset":182540,"symbol":"-[NSApplication run]","symbolLocation":396,"imageIndex":3},{"imageOffset":19532,"symbol":"NSApplicationMain","symbolLocation":880,"imageIndex":3},{"imageOffset":1055876,"symbol":"specialized runApp(_:)","symbolLocation":140,"imageIndex":9},{"imageOffset":5327976,"symbol":"runApp<A>(_:)","symbolLocation":108,"imageIndex":9},{"imageOffset":8321208,"symbol":"static App.main()","symbolLocation":224,"imageIndex":9},{"imageOffset":114168,"imageIndex":0},{"imageOffset":204416,"symbol":"start","symbolLocation":6688,"imageIndex":10}]},{"id":156613665,"frames":[],"threadState":{"x":[{"value":6137327616},{"value":4627},{"value":6136791040},{"value":0},{"value":409604},{"value":18446744073709551615},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":0},"cpsr":{"value":0},"fp":{"value":0},"sp":{"value":6137327616},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926519512},"far":{"value":0}}},{"id":156613666,"frames":[],"threadState":{"x":[{"value":6137901056},{"value":8451},{"value":6137364480},{"value":0},{"value":409604},{"value":18446744073709551615},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":0},"cpsr":{"value":0},"fp":{"value":0},"sp":{"value":6137901056},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926519512},"far":{"value":0}}},{"id":156613667,"frames":[],"threadState":{"x":[{"value":6138474496},{"value":18435},{"value":6137937920},{"value":0},{"value":409604},{"value":18446744073709551615},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":0},"cpsr":{"value":0},"fp":{"value":0},"sp":{"value":6138474496},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926519512},"far":{"value":0}}},{"id":156613671,"threadState":{"x":[{"value":18446744073709551612},{"value":0},{"value":257},{"value":0},{"value":8632764864,"symbolLocation":0,"symbol":"_dispatch_main_q"},{"value":18},{"value":2},{"value":18446744072367376383},{"value":1},{"value":3},{"value":524289812806},{"value":4},{"value":5},{"value":0},{"value":8632764912,"symbolLocation":48,"symbol":"_dispatch_main_q"},{"value":524289812806},{"value":515},{"value":8662349232},{"value":0},{"value":6139045696},{"value":1},{"value":17409},{"value":6139048160},{"value":6139045648},{"value":524309949952},{"value":7050231808},{"value":0},{"value":524297420856},{"value":8599429120,"symbolLocation":56,"symbol":"_OBJC_PROTOCOL_$_OS_xpc_uuid"}],"flavor":"ARM_THREAD_STATE64","lr":{"value":6924707428},"cpsr":{"value":1073741824},"fp":{"value":6139045520},"sp":{"value":6139045488},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926265076},"far":{"value":0}},"queue":"com.apple.libtrace.state.block-list","frames":[{"imageOffset":10996,"symbol":"__ulock_wait","symbolLocation":8,"imageIndex":13},{"imageOffset":13924,"symbol":"_dispatch_thread_main_event_wait_slow","symbolLocation":76,"imageIndex":14},{"imageOffset":71676,"symbol":"__DISPATCH_WAIT_FOR_QUEUE__","symbolLocation":464,"imageIndex":14},{"imageOffset":70440,"symbol":"_dispatch_sync_f_slow","symbolLocation":144,"imageIndex":14},{"imageOffset":47776,"symbol":"___os_state_request_for_self_block_invoke","symbolLocation":376,"imageIndex":15},{"imageOffset":6708,"symbol":"_dispatch_call_block_and_release","symbolLocation":32,"imageIndex":14},{"imageOffset":112032,"symbol":"_dispatch_client_callout","symbolLocation":16,"imageIndex":14},{"imageOffset":40896,"symbol":"_dispatch_lane_serial_drain","symbolLocation":744,"imageIndex":14},{"imageOffset":43764,"symbol":"_dispatch_lane_invoke","symbolLocation":448,"imageIndex":14},{"imageOffset":85848,"symbol":"_dispatch_root_queue_drain_deferred_wlh","symbolLocation":284,"imageIndex":14},{"imageOffset":84060,"symbol":"_dispatch_workloop_worker_thread","symbolLocation":720,"imageIndex":14},{"imageOffset":12188,"symbol":"_pthread_wqthread","symbolLocation":292,"imageIndex":16},{"imageOffset":7392,"symbol":"start_wqthread","symbolLocation":8,"imageIndex":16}]},{"id":156613672,"name":"com.apple.NSEventThread","threadState":{"x":[{"value":268451845},{"value":21592279046},{"value":8589934592},{"value":133053791862784},{"value":0},{"value":133053791862784},{"value":2},{"value":4294967295},{"value":0},{"value":17179869184},{"value":0},{"value":2},{"value":0},{"value":0},{"value":30979},{"value":0},{"value":18446744073709551569},{"value":8662350864},{"value":0},{"value":4294967295},{"value":2},{"value":133053791862784},{"value":0},{"value":133053791862784},{"value":21592279046},{"value":6139617432},{"value":8589934592},{"value":18446744073709550527},{"value":4412409862}],"flavor":"ARM_THREAD_STATE64","lr":{"value":6926334176},"cpsr":{"value":0},"fp":{"value":6139617280},"sp":{"value":6139617200},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926257184},"far":{"value":0}},"frames":[{"imageOffset":3104,"symbol":"mach_msg2_trap","symbolLocation":8,"imageIndex":13},{"imageOffset":80096,"symbol":"mach_msg2_internal","symbolLocation":76,"imageIndex":13},{"imageOffset":39464,"symbol":"mach_msg_overwrite","symbolLocation":480,"imageIndex":13},{"imageOffset":4012,"symbol":"mach_msg","symbolLocation":24,"imageIndex":13},{"imageOffset":531180,"symbol":"__CFRunLoopServiceMachPort","symbolLocation":160,"imageIndex":7},{"imageOffset":525108,"symbol":"__CFRunLoopRun","symbolLocation":1172,"imageIndex":7},{"imageOffset":1419308,"symbol":"_CFRunLoopRunSpecificWithOptions","symbolLocation":536,"imageIndex":7},{"imageOffset":1431620,"symbol":"_NSEventThread","symbolLocation":184,"imageIndex":3},{"imageOffset":27904,"symbol":"_pthread_start","symbolLocation":136,"imageIndex":16},{"imageOffset":7404,"symbol":"thread_start","symbolLocation":8,"imageIndex":16}]},{"id":156613702,"frames":[],"threadState":{"x":[{"value":6140768256},{"value":45587},{"value":6140231680},{"value":0},{"value":409604},{"value":18446744073709551615},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":0},"cpsr":{"value":0},"fp":{"value":0},"sp":{"value":6140768256},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926519512},"far":{"value":0}}},{"id":156613703,"frames":[],"threadState":{"x":[{"value":6140194816},{"value":59407},{"value":6139658240},{"value":0},{"value":409604},{"value":18446744073709551615},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":0},"cpsr":{"value":0},"fp":{"value":0},"sp":{"value":6140194816},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926519512},"far":{"value":0}}},{"id":156613819,"frames":[],"threadState":{"x":[{"value":6141341696},{"value":49159},{"value":6140805120},{"value":0},{"value":409604},{"value":18446744073709551615},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":0},"cpsr":{"value":0},"fp":{"value":0},"sp":{"value":6141341696},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926519512},"far":{"value":0}}},{"id":156613820,"frames":[],"threadState":{"x":[{"value":6141915136},{"value":49411},{"value":6141378560},{"value":0},{"value":409604},{"value":18446744073709551615},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":0},"cpsr":{"value":0},"fp":{"value":0},"sp":{"value":6141915136},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926519512},"far":{"value":0}}},{"id":156613821,"frames":[],"threadState":{"x":[{"value":6142488576},{"value":0},{"value":6141952000},{"value":0},{"value":278532},{"value":18446744073709551615},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":0},"cpsr":{"value":0},"fp":{"value":0},"sp":{"value":6142488576},"esr":{"value":0},"pc":{"value":6926519512},"far":{"value":0}}},{"id":156614000,"name":"HIE: M_ 2d1087de13a4d69d 2026-12-14 16:22:45.582","threadState":{"x":[{"value":0},{"value":8589934595},{"value":103079220499},{"value":286985419804807},{"value":15483357102080},{"value":286985419751424},{"value":44},{"value":0},{"value":6926475264,"symbolLocation":28,"symbol":"abort_with_payload_wrapper_internal"},{"value":1},{"value":523995920888},{"value":7},{"value":4},{"value":524310027696},{"value":8632752728,"symbolLocation":0,"symbol":"_NSConcreteMallocBlock"},{"value":8632752728,"symbolLocation":0,"symbol":"_NSConcreteMallocBlock"},{"value":18446744073709551569},{"value":8662354032},{"value":0},{"value":0},{"value":44},{"value":286985419751424},{"value":15483357102080},{"value":286985419804807},{"value":8589934595},{"value":6143061264},{"value":103079220499},{"value":18446744073709550527},{"value":0}],"flavor":"ARM_THREAD_STATE64","lr":{"value":6926334176},"cpsr":{"value":2147483648},"fp":{"value":6143061248},"sp":{"value":6143061168},"esr":{"value":1442840704,"description":"(Syscall)"},"pc":{"value":6926257184},"far":{"value":0}},"frames":[{"imageOffset":3104,"symbol":"mach_msg2_trap","symbolLocation":8,"imageIndex":13},{"imageOffset":80096,"symbol":"mach_msg2_internal","symbolLocation":76,"imageIndex":13},{"imageOffset":202628,"symbol":"thread_suspend","symbolLocation":108,"imageIndex":13},{"imageOffset":224948,"symbol":"SOME_OTHER_THREAD_SWALLOWED_AT_LEAST_ONE_EXCEPTION","symbolLocation":20,"imageIndex":17},{"imageOffset":343208,"symbol":"__NSThread__start__","symbolLocation":732,"imageIndex":18},{"imageOffset":27904,"symbol":"_pthread_start","symbolLocation":136,"imageIndex":16},{"imageOffset":7404,"symbol":"thread_start","symbolLocation":8,"imageIndex":16}]}],
+  "usedImages" : [
+  {
+    "source" : "P",
+    "arch" : "arm64",
+    "base" : 4330110976,
+    "CFBundleShortVersionString" : "0.2.0",
+    "CFBundleIdentifier" : "co.sstools.Belfry",
+    "size" : 6897664,
+    "uuid" : "3905dacd-e020-3d7a-bc3a-7ad9d7c870f1",
+    "path" : "\/Applications\/Belfry.app\/Contents\/MacOS\/Belfry",
+    "name" : "Belfry",
+    "CFBundleVersion" : "202612150011"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64",
+    "base" : 4339630080,
+    "CFBundleShortVersionString" : "2.10.1",
+    "CFBundleIdentifier" : "org.sparkle-project.Sparkle",
+    "size" : 344064,
+    "uuid" : "c4231eec-0faa-35b1-943b-2dd9bd1523ab",
+    "path" : "\/Applications\/Belfry.app\/Contents\/Frameworks\/Sparkle.framework\/Versions\/B\/Sparkle",
+    "name" : "Sparkle",
+    "CFBundleVersion" : "2065"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 4342251520,
+    "size" : 49152,
+    "uuid" : "9ef9e491-f3d3-322c-918a-559d3b858d9a",
+    "path" : "\/usr\/lib\/libobjc-trampolines.dylib",
+    "name" : "libobjc-trampolines.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7000190976,
+    "CFBundleShortVersionString" : "6.9",
+    "CFBundleIdentifier" : "com.apple.AppKit",
+    "size" : 23340300,
+    "uuid" : "2688afbc-5c39-3132-bcf5-8d00d32d7615",
+    "path" : "\/System\/Library\/Frameworks\/AppKit.framework\/Versions\/C\/AppKit",
+    "name" : "AppKit",
+    "CFBundleVersion" : "2775.10.103.1"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7110184960,
+    "CFBundleShortVersionString" : "1.0",
+    "CFBundleIdentifier" : "com.apple.CoreAutoLayout",
+    "size" : 255208,
+    "uuid" : "759521bc-e562-3be6-8aa2-3248573b8e1e",
+    "path" : "\/System\/Library\/PrivateFrameworks\/CoreAutoLayout.framework\/Versions\/A\/CoreAutoLayout",
+    "name" : "CoreAutoLayout",
+    "CFBundleVersion" : "35"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7101927424,
+    "CFBundleShortVersionString" : "1223.2.3",
+    "CFBundleIdentifier" : "com.apple.QuartzCore",
+    "size" : 4655944,
+    "uuid" : "216f70f6-aef9-3d60-942b-f64c636def69",
+    "path" : "\/System\/Library\/Frameworks\/QuartzCore.framework\/Versions\/A\/QuartzCore",
+    "name" : "QuartzCore",
+    "CFBundleVersion" : "1223.2.3"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 11746992128,
+    "CFBundleShortVersionString" : "1",
+    "CFBundleIdentifier" : "com.apple.UpdateCycle",
+    "size" : 7830,
+    "uuid" : "ea84c9b9-d270-3fbc-a530-8b1caa54c793",
+    "path" : "\/System\/Library\/PrivateFrameworks\/UpdateCycle.framework\/Versions\/A\/UpdateCycle",
+    "name" : "UpdateCycle",
+    "CFBundleVersion" : "1"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6926798848,
+    "CFBundleShortVersionString" : "6.9",
+    "CFBundleIdentifier" : "com.apple.CoreFoundation",
+    "size" : 4787872,
+    "uuid" : "727e905e-f344-3823-8e13-e7a096388321",
+    "path" : "\/System\/Library\/Frameworks\/CoreFoundation.framework\/Versions\/A\/CoreFoundation",
+    "name" : "CoreFoundation",
+    "CFBundleVersion" : "5027.0.69"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7149064192,
+    "CFBundleShortVersionString" : "2.1.1",
+    "CFBundleIdentifier" : "com.apple.HIToolbox",
+    "size" : 3032320,
+    "uuid" : "5d739a34-36b7-39b9-ba3b-7608b59c07a8",
+    "path" : "\/System\/Library\/Frameworks\/Carbon.framework\/Versions\/A\/Frameworks\/HIToolbox.framework\/Versions\/A\/HIToolbox",
+    "name" : "HIToolbox"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7871803392,
+    "CFBundleShortVersionString" : "8.0.84.1.406",
+    "CFBundleIdentifier" : "com.apple.SwiftUI",
+    "size" : 25513144,
+    "uuid" : "d3349306-583a-30d3-afc7-a64e41430375",
+    "path" : "\/System\/Library\/Frameworks\/SwiftUI.framework\/Versions\/A\/SwiftUI",
+    "name" : "SwiftUI",
+    "CFBundleVersion" : "8.0.84.1.406"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6922313728,
+    "size" : 784100,
+    "uuid" : "d341ddcb-7969-3a9c-8e03-0cf4751398a9",
+    "path" : "\/usr\/lib\/dyld",
+    "name" : "dyld"
+  },
+  {
+    "size" : 0,
+    "source" : "A",
+    "base" : 0,
+    "uuid" : "00000000-0000-0000-0000-000000000000"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6926565376,
+    "size" : 38132,
+    "uuid" : "080e4444-a0fb-3913-9756-4e470015f32f",
+    "path" : "\/usr\/lib\/system\/libsystem_platform.dylib",
+    "name" : "libsystem_platform.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6926254080,
+    "size" : 256428,
+    "uuid" : "f63bf418-8f75-34a4-aaf1-8caf2b9b6a05",
+    "path" : "\/usr\/lib\/system\/libsystem_kernel.dylib",
+    "name" : "libsystem_kernel.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6924693504,
+    "size" : 287136,
+    "uuid" : "022bf08f-0b3a-3225-9e65-16d1553ce90d",
+    "path" : "\/usr\/lib\/system\/libdispatch.dylib",
+    "name" : "libdispatch.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6923468800,
+    "size" : 130068,
+    "uuid" : "b48a8e3e-a12a-3342-8321-428b555e965e",
+    "path" : "\/usr\/lib\/system\/libsystem_trace.dylib",
+    "name" : "libsystem_trace.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6926512128,
+    "size" : 51484,
+    "uuid" : "5a1828c3-cbc2-3b85-bd07-c8ed10021a41",
+    "path" : "\/usr\/lib\/system\/libsystem_pthread.dylib",
+    "name" : "libsystem_pthread.dylib"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 7050231808,
+    "CFBundleShortVersionString" : "1.22",
+    "CFBundleIdentifier" : "com.apple.HIServices",
+    "size" : 426812,
+    "uuid" : "185a502d-7e89-344d-9718-11ffb39205ff",
+    "path" : "\/System\/Library\/Frameworks\/ApplicationServices.framework\/Versions\/A\/Frameworks\/HIServices.framework\/Versions\/A\/HIServices",
+    "name" : "HIServices"
+  },
+  {
+    "source" : "P",
+    "arch" : "arm64e",
+    "base" : 6951088128,
+    "CFBundleShortVersionString" : "6.9",
+    "CFBundleIdentifier" : "com.apple.Foundation",
+    "size" : 19649160,
+    "uuid" : "4317f7c6-73d2-3be9-b010-f318f1198a1b",
+    "path" : "\/System\/Library\/Frameworks\/Foundation.framework\/Versions\/C\/Foundation",
+    "name" : "Foundation",
+    "CFBundleVersion" : "5027.0.69"
+  }
+],
+  "sharedCache" : {
+  "base" : 6917570560,
+  "size" : 7410352128,
+  "uuid" : "ea2c265e-297c-39c2-8646-7d8a2dff648a"
+},
+  "vmSummary" : "ReadOnly portion of Libraries: Total=2.9G resident=0K(0%) swapped_out_or_unallocated=2.9G(100%)\nWritable regions: Total=143.9M written=673K(0%) resident=673K(0%) swapped_out=0K(0%) unallocated=143.2M(100%)\n\n                                VIRTUAL   REGION \nREGION TYPE                        SIZE    COUNT (non-coalesced) \n===========                     =======  ======= \nAccelerate Framework               128K        1 \nActivity Tracing                   256K        1 \nAttributeGraph Data               1024K        1 \nCG Image                           144K        6 \nColorSync                           16K        1 \nCoreAnimation                     1056K       28 \nCoreGraphics                        32K        2 \nCoreUI Image Data                   96K        1 \nDeferred Reclaim                  64.0M        1 \nFoundation                          16K        1 \nGuard                            385.0G        1 \nMalloc                            61.9M       25 \nMalloc Guard Page                 3904K        4 \nOS Alloc Once                       32K        1 \nSQLite Page Cache                  384K        3 \nStack                             13.8M       12 \nStack Guard                       56.2M       12 \nUntagged                           288K       10 \n__AUTH                            6722K      715 \n__AUTH_CONST                     100.6M     1071 \n__CTF                               824        1 \n__DATA                            41.1M     1078 \n__DATA_CONST                      37.4M     1078 \n__DATA_DIRTY                      14.8M      958 \n__FONT_DATA                        2352        1 \n__LINKEDIT                         1.6G        4 \n__OBJC_RO                        118.0M        1 \n__OBJC_RW                         2735K        1 \n__TEXT                             1.4G     1168 \n__TPRO_CONST                       132K        4 \nmapped file                      245.3M       39 \npage table in kernel               673K        1 \nshared memory                      864K       14 \n===========                     =======  ======= \nTOTAL                            388.7G     6245 \n",
+  "legacyInfo" : {
+  "threadTriggered" : {
+    "queue" : "com.apple.main-thread"
+  }
+},
+  "logWritingSignature" : "3fa6e50998cda277b1b6298160c03a0924c27abe",
+  "bug_type" : "309",
+  "roots_installed" : 0,
+  "trmStatus" : 1,
+  "trialInfo" : {
+  "rollouts" : [
+    {
+      "rolloutId" : "64c025b28b7f0e739e4fbe58",
+      "factorPackIds" : [
+        "657ba0a39ec5da283662e9d2"
+      ],
+      "deploymentId" : 240000044
+    },
+    {
+      "rolloutId" : "67d07cd6a7affa169ae21f45",
+      "factorPackIds" : [
+
+      ],
+      "deploymentId" : 240000002
+    }
+  ],
+  "experiments" : [
+
+  ]
+}
+}
