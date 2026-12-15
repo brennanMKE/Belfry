@@ -11,6 +11,31 @@
         No items yet: Belfry 0.1.0 is unreleased.
     -->
     <item>
+      <title>0.2.0</title>
+      <pubDate>Tue, 15 Dec 2026 00:19:17 +0000</pubDate>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://belfry.sstools.co/changelog.html#v0-2-0</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <p>Reach another Mac's terminals from any terminal app, and a launch fix.</p>
+        <ul>
+          <li>The belfry CLI pairs with a Belfry host by PIN and opens terminals there: belfry attach --new --host &lt;name&gt;.</li>
+          <li>Detach with belfry disconnect or ~. and the terminal keeps running; reattach with belfry control 2 or belfry observe 3.</li>
+          <li>Each terminal gets a short number, set in its shell as BELFRY_TERMINAL_NUMBER.</li>
+          <li>The web UI shows Belfry's icon in the browser tab.</li>
+          <li>Fixed: a crash at launch on some Macs, such as a MacBook Air.</li>
+          <li>The app icon has the standard macOS shape.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://belfry.sstools.co/downloads/Belfry-0.2.0.dmg"
+        sparkle:version="202612150011"
+        sparkle:shortVersionString="0.2.0"
+        sparkle:edSignature="gvZouUGFdQ579QGGufLLQSMXeJZrU9Bbsnbm0QZLYDtQO325q9NxFx/a1hNkLx2IwnIRhLFYdEycNWLa59bhAw=="
+        length="32166950"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>0.1.0</title>
       <pubDate>Sun, 13 Dec 2026 08:56:40 +0000</pubDate>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
