@@ -52,15 +52,18 @@ final class AppWindows: NSObject, NSWindowDelegate {
     }
 
     private func make(_ kind: AppWindowKind) -> NSWindow {
-        let controller = NSHostingController(rootView: content(kind))
-        // A window that follows its content's size from inside AppKit's constraints pass
-        // (`.preferredContentSize`) never settled on a MacBook Air: each resize moved the hosting
-        // view, SwiftUI asked for another pass, and AppKit aborted (0.1.0 at launch, 0.2.0 on
-        // opening Settings). So the controller sizes nothing; fixed-size windows follow their
-        // content's measured size on the next turn of the run loop, outside layout.
-        controller.sizingOptions = []
-        controller.safeAreaRegions = []
-        let window = NSWindow(contentViewController: controller)
+        // On a MacBook Air (macOS 27), AppKit's constraints pass asked the window's
+        // NSHostingController for its preferredContentSize, which updated SwiftUI's graph and
+        // asked for another pass, until AppKit aborted (0.1.0 and 0.2.0, issue 0142). So there
+        // is no view controller: the content is a plain NSHostingView that sizes nothing, and
+        // fixed-size windows follow their content's measured size on the next turn of the run
+        // loop, outside layout.
+        let hostingView = NSHostingView(rootView: content(kind))
+        hostingView.sizingOptions = []
+        hostingView.safeAreaRegions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.contentView = hostingView
         window.title = kind == .settings ? "\(model.variant.displayName) Settings" : "\(model.variant.displayName) \(kind.title)"
         let resizable = kind == .devices || kind == .settings
         window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
@@ -73,7 +76,7 @@ final class AppWindows: NSObject, NSWindowDelegate {
             window.contentMaxSize = NSSize(width: 560, height: 4000)
             window.setContentSize(NSSize(width: 560, height: 620))
         case .status, .pairing:
-            window.setContentSize(controller.view.fittingSize)
+            window.setContentSize(hostingView.fittingSize)
         }
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.moveToActiveSpace)
