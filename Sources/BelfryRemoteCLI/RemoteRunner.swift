@@ -30,47 +30,51 @@ struct Remote {
     let context: CLIContext
 
     var cli: String { context.cliName }
-    var home: URL { RemoteVerbs.home(variant: context.variant, environment: context.environment) }
+    var store: BelfryClientStore { RemoteVerbs.store(variant: context.variant, environment: context.environment) }
 
     // MARK: - hosts
 
     func hosts() async throws -> String {
         var positionals = parsed.positionals
         let action = positionals.isEmpty ? "list" : positionals.removeFirst()
-        var store = try RemoteHosts.load(from: home)
+        let store = self.store
+        let hosts = try store.hosts()
         switch action {
         case "list":
             guard positionals.isEmpty else { throw UsageError("unexpected \(positionals[0])") }
-            if json { return try encode(store) }
-            guard !store.hosts.isEmpty else { return "" }
-            let rows = [["NAME", "ADDRESS", "KEY", "PAIRED", "DEFAULT"]] + store.hosts.map { host in
+            if json { return try encode(hosts) }
+            guard !hosts.hosts.isEmpty else { return "" }
+            let rows = [["NAME", "ADDRESS", "KEY", "PAIRED", "DEFAULT"]] + hosts.hosts.map { host in
                 [host.name, host.url.absoluteString, String(host.keyHash.prefix(8)),
-                 ISO8601DateFormatter().string(from: host.pairedAt), host.name == store.defaultHost ? "yes" : ""]
+                 ISO8601DateFormatter().string(from: host.pairedAt), host.name == hosts.defaultHost ? "yes" : ""]
             }
             return rows.map { $0.joined(separator: "\t") }.joined(separator: "\n") + "\n"
         case "pair":
             guard positionals.count == 1 else { throw UsageError("hosts pair needs <address>") }
-            return try await pair(positionals[0], store: &store)
+            return try await pair(positionals[0], store: store)
         case "default":
             guard positionals.count == 1 else { throw UsageError("hosts default needs <name>") }
-            let host = try store.resolve(positionals[0], cli: cli)
-            store.defaultHost = host.name
-            try store.save(to: home)
-            return json ? try encode(store) : ""
+            let host = try hosts.resolve(positionals[0], cli: cli)
+            let updated = try store.updateHosts { hosts in
+                hosts.defaultHost = host.name
+                return hosts
+            }
+            return json ? try encode(updated) : ""
         case "remove":
             guard positionals.count == 1 else { throw UsageError("hosts remove needs <name>") }
-            let host = try store.resolve(positionals[0], cli: cli)
-            store.hosts.removeAll { $0.name == host.name }
-            if store.defaultHost == host.name { store.defaultHost = store.hosts.first?.name }
-            try store.save(to: home)
-            return json ? try encode(store)
+            let host = try hosts.resolve(positionals[0], cli: cli)
+            let updated = try store.updateHosts { hosts in
+                hosts.remove(host.name)
+                return hosts
+            }
+            return json ? try encode(updated)
                 : "removed \(host.name); unpair this machine there with `\(cli) devices unpair` too\n"
         default:
             throw UsageError("hosts takes list, pair, default or remove")
         }
     }
 
-    private func pair(_ address: String, store: inout RemoteHosts) async throws -> String {
+    private func pair(_ address: String, store: BelfryClientStore) async throws -> String {
         guard context.isInteractive() else {
             throw CLIFailure(code: .failed, message: "`\(cli) hosts pair` needs a person: run it in a terminal")
         }
@@ -112,9 +116,8 @@ struct Remote {
             }
         }
         let name = parsed.value("name") ?? Self.hostName(from: pairing.serverName)
-        let host = RemoteHost(name: name, url: url, keyHash: pairing.serverPin.hex, pairedAt: Date())
-        store.upsert(host)
-        try store.save(to: home)
+        let host = PairedHost(name: name, url: url, keyHash: pairing.serverPin.hex, pairedAt: Date())
+        try store.updateHosts { $0.upsert(host) }
         if json { return try encode(host) }
         return "Paired with \(pairing.serverName) as \(name). Try `\(cli) list --host \(name)`.\n"
     }
@@ -199,28 +202,27 @@ struct Remote {
         if parsed.positionals.count > allowed { throw UsageError("unexpected \(parsed.positionals[allowed])") }
     }
 
+    /// The Mac's name: every client here shares this identity, so the host's device list shows the
+    /// Mac, not the app.
     private var deviceName: String {
-        "\(cli) on \(context.localHostName() ?? ProcessInfo.processInfo.hostName)"
+        context.localHostName() ?? ProcessInfo.processInfo.hostName
     }
 
     private func identity() throws -> DeviceIdentity {
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let store = FileDeviceKeyStore(url: home.appendingPathComponent("device.key"))
         do {
-            return try DeviceIdentity(key: try store.loadOrCreate(), name: deviceName)
+            return try store.identity(name: deviceName)
         } catch {
-            throw CLIFailure(code: .failed, message: "can't load this CLI's device key: \(error)")
+            throw CLIFailure(code: .failed, message: "can't load this Mac's client key: \(error)")
         }
     }
 
-    private func connect() throws -> (RemoteHost, BelfryClient) {
-        let host = try RemoteHosts.load(from: home).resolve(parsed.value("host"), cli: cli)
+    private func connect() throws -> (PairedHost, BelfryClient) {
+        let host = try store.hosts().resolve(parsed.value("host"), cli: cli)
         return (host, BelfryClient(baseURL: host.url, serverPin: KeyPin(hex: host.keyHash), identity: try identity()))
     }
 
     /// Runs a request, turning transport and refusal errors into one line naming the host.
-    private func call<T>(_ host: RemoteHost, _ body: () async throws -> T) async throws -> T {
+    private func call<T>(_ host: PairedHost, _ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch let error as BelfryClientError {

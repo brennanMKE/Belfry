@@ -1,5 +1,6 @@
 // Remote.swift
 
+import BelfryIdentity
 import BelfryProtocol
 import Foundation
 #if canImport(Darwin)
@@ -25,86 +26,35 @@ public enum RemoteVerbs {
         names.contains(verb) || (verb == "list" && parsed.value("host") != nil)
     }
 
-    /// Where the CLI keeps its paired hosts and device key: `BELFRY_CLI_HOME`, else
-    /// `<Application Support>/<bundle id>.cli`, apart from any server's data folder.
-    public static func home(variant: BelfryVariant, environment: [String: String]) -> URL {
-        if let path = environment["BELFRY_CLI_HOME"], !path.isEmpty {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+    /// This Mac's shared client store (issue 0146), which the CLIs and Batty all use. The first
+    /// time, it takes the key and hosts of the CLI's own folder from 0143
+    /// (`<Application Support>/<bundle id>.cli`), so nothing pairs again.
+    public static func store(variant: BelfryVariant, environment: [String: String]) -> BelfryClientStore {
+        let store = BelfryClientStore.standard(environment: environment)
+        if environment["BELFRY_CLIENT_HOME"] == nil, environment["BELFRY_CLI_HOME"] == nil {
+            for legacyVariant in [variant] + BelfryVariant.allCases.filter({ $0 != variant }) {
+                let legacy = BelfryClientStore.applicationSupportFolder
+                    .appendingPathComponent(legacyVariant.bundleIdentifier + ".cli", isDirectory: true)
+                let hosts = (try? BelfryClientStore(folder: legacy).hosts()) ?? PairedHosts()
+                if (try? store.adopt(keyFile: legacy.appendingPathComponent("device.key"), hosts: hosts)) == true { break }
+            }
         }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return support.appendingPathComponent(variant.bundleIdentifier + ".cli", isDirectory: true)
+        return store
     }
 }
 
-/// A server this CLI paired with: where it is and the key it must present.
-public struct RemoteHost: Codable, Sendable, Equatable {
-    public var name: String
-    public var url: URL
-    /// The server's `KeyPin`, hex. The only thing about the server that is trusted.
-    public var keyHash: String
-    public var pairedAt: Date
-
-    public init(name: String, url: URL, keyHash: String, pairedAt: Date) {
-        self.name = name
-        self.url = url
-        self.keyHash = keyHash
-        self.pairedAt = pairedAt
-    }
-}
-
-/// `hosts.json` in the CLI's home: the paired hosts and which one `--host` defaults to.
-public struct RemoteHosts: Codable, Sendable, Equatable {
-    public var hosts: [RemoteHost] = []
-    public var defaultHost: String?
-
-    public init(hosts: [RemoteHost] = [], defaultHost: String? = nil) {
-        self.hosts = hosts
-        self.defaultHost = defaultHost
-    }
-
-    public static func load(from folder: URL) throws -> RemoteHosts {
-        let url = folder.appendingPathComponent("hosts.json")
-        guard FileManager.default.fileExists(atPath: url.path) else { return RemoteHosts() }
-        do {
-            return try BelfryJSON.decoder().decode(RemoteHosts.self, from: Data(contentsOf: url))
-        } catch {
-            throw CLIFailure(code: .failed, message: "can't read \(url.path)")
-        }
-    }
-
-    /// Writes `hosts.json` (0600) in `folder` (0700), replacing it in one step.
-    public func save(to folder: URL) throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let url = folder.appendingPathComponent("hosts.json")
-        let temporary = folder.appendingPathComponent(".hosts.json.\(getpid())")
-        try? FileManager.default.removeItem(at: temporary)
-        try CLIContext.writePrivateFile(temporary.path, try BelfryJSON.encoder().encode(self))
-        guard rename(temporary.path, url.path) == 0 else {
-            throw CLIFailure(code: .failed, message: "can't write \(url.path): \(String(cString: strerror(errno)))")
-        }
-    }
-
+extension PairedHosts {
     /// `name`, else the default host, else the only one.
-    public func resolve(_ name: String?, cli: String) throws -> RemoteHost {
+    public func resolve(_ name: String?, cli: String) throws -> PairedHost {
         if let name {
-            guard let host = hosts.first(where: { $0.name == name }) else {
+            guard let host = host(named: name) else {
                 throw CLIFailure(code: .notFound, message: "no paired host \(name); `\(cli) hosts` lists them")
             }
             return host
         }
-        if let preferred = defaultHost, let host = hosts.first(where: { $0.name == preferred }) { return host }
-        if hosts.count == 1 { return hosts[0] }
+        if let host = preferred { return host }
         if hosts.isEmpty { throw CLIFailure(code: .failed, message: "no paired hosts; pair one with `\(cli) hosts pair <address>`") }
         throw UsageError("which host? pass --host, or set one with `\(cli) hosts default <name>`")
-    }
-
-    /// Adds or replaces the host of that name; the first one becomes the default.
-    public mutating func upsert(_ host: RemoteHost) {
-        hosts.removeAll { $0.name == host.name }
-        hosts.append(host)
-        hosts.sort { $0.name < $1.name }
-        if defaultHost == nil { defaultHost = host.name }
     }
 }
 

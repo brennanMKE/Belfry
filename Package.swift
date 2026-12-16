@@ -83,6 +83,7 @@ let package = Package(
             name: "BelfryCLIKit",
             dependencies: [
                 "BelfryProtocol",
+                "BelfryIdentity",
                 .product(name: "HTTPCore", package: "PhotonHTTP"),
                 .product(name: "HTTPClient", package: "PhotonHTTP"),
                 .product(name: "NetworkTransport", package: "PhotonHTTP"),

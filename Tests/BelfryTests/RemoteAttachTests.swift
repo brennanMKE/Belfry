@@ -1,6 +1,7 @@
 // RemoteAttachTests.swift
 
 import BelfryCLIKit
+import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
 @testable import BelfryShell
@@ -179,28 +180,30 @@ struct RemoteAttachTests {
     @Test func hostsAreSavedPrivatelyAndResolveByNameOrDefault() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("belfry-cli-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
-        #expect(try RemoteHosts.load(from: folder) == RemoteHosts())
-        #expect(throws: CLIFailure.self) { try RemoteHosts().resolve(nil, cli: "belfry") }
+        let store = BelfryClientStore(folder: folder)
+        #expect(try store.hosts() == PairedHosts())
+        #expect(throws: CLIFailure.self) { try PairedHosts().resolve(nil, cli: "belfry") }
 
-        var store = RemoteHosts()
         let when = Date(timeIntervalSince1970: 1_800_000_000)
-        store.upsert(RemoteHost(name: "yoyo", url: URL(string: "https://yoyo:7622")!, keyHash: "aa", pairedAt: when))
-        store.upsert(RemoteHost(name: "diane", url: URL(string: "https://diane:7622")!, keyHash: "bb", pairedAt: when))
-        #expect(store.defaultHost == "yoyo")
-        #expect(try store.resolve(nil, cli: "belfry").name == "yoyo")
-        #expect(try store.resolve("diane", cli: "belfry").keyHash == "bb")
-        #expect(throws: CLIFailure.self) { try store.resolve("nope", cli: "belfry") }
-        try store.save(to: folder)
-        #expect(try RemoteHosts.load(from: folder) == store)
+        try store.updateHosts { hosts in
+            hosts.upsert(PairedHost(name: "yoyo", url: URL(string: "https://yoyo:7622")!, keyHash: "aa", pairedAt: when))
+            hosts.upsert(PairedHost(name: "diane", url: URL(string: "https://diane:7622")!, keyHash: "bb", pairedAt: when))
+        }
+        var hosts = try store.hosts()
+        #expect(hosts.defaultHost == "yoyo")
+        #expect(try hosts.resolve(nil, cli: "belfry").name == "yoyo")
+        #expect(try hosts.resolve("diane", cli: "belfry").keyHash == "bb")
+        #expect(throws: CLIFailure.self) { try hosts.resolve("nope", cli: "belfry") }
         let file = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("hosts.json").path)
         #expect((file[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         let dir = try FileManager.default.attributesOfItem(atPath: folder.path)
         #expect((dir[.posixPermissions] as? NSNumber)?.intValue == 0o700)
 
-        store.defaultHost = nil
-        #expect(throws: UsageError.self) { try store.resolve(nil, cli: "belfry") }
-        #expect(RemoteVerbs.home(variant: .prod, environment: ["BELFRY_CLI_HOME": folder.path]).standardizedFileURL.path == folder.standardizedFileURL.path)
-        #expect(RemoteVerbs.home(variant: .beta, environment: [:]).lastPathComponent == "co.sstools.Belfry.beta.cli")
+        hosts.defaultHost = nil
+        #expect(throws: UsageError.self) { try hosts.resolve(nil, cli: "belfry") }
+        #expect(RemoteVerbs.store(variant: .prod, environment: ["BELFRY_CLI_HOME": folder.path]).folder.standardizedFileURL.path == folder.standardizedFileURL.path)
+        #expect(RemoteVerbs.store(variant: .beta, environment: ["BELFRY_CLIENT_HOME": folder.path]).folder.standardizedFileURL.path == folder.standardizedFileURL.path)
+        #expect(BelfryClientStore.standard(environment: [:]).folder.lastPathComponent == "co.sstools.Belfry.client")
     }
 
     @Test func numbersAndIdsSelectTerminalsAndTheTableIsByNumber() throws {

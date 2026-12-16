@@ -3,6 +3,7 @@
 #if os(macOS)
 import BelfryClient
 import BelfryCLIKit
+import BelfryIdentity
 import BelfryProtocol
 import Darwin
 import Foundation
@@ -13,7 +14,7 @@ import Foundation
 /// control. Never logs what passes through.
 struct TerminalSession {
     let client: BelfryClient
-    let host: RemoteHost
+    let host: PairedHost
     let terminal: TerminalInfo
     let role: TerminalRole
     let ifUncontrolled: Bool

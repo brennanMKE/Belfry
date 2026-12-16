@@ -150,10 +150,14 @@ annotate.
 
 ## Another machine's terminals (issue 0143)
 
-For a person at a plain terminal (Apple's Terminal, say), not for agents. The CLI pairs with
-another machine's server as a device of its own. It keeps the server's key pin and its own
-device key in `<Application Support>/co.sstools.Belfry.cli` (`.beta.cli` for Beta), or in
-`BELFRY_CLI_HOME`. These verbs need macOS (`BelfryClient`).
+For a person at any terminal app (Terminal, Ghostty, Batty), not for agents. Pairing is per Mac,
+not per app (issue 0146): the CLIs and Batty share one client identity, `BelfryClientStore` in
+`<Application Support>/co.sstools.Belfry.client` (`BELFRY_CLIENT_HOME` overrides; 0143's
+`BELFRY_CLI_HOME` still works), holding the device key and `hosts.json`, the paired hosts' names,
+addresses and key pins. A host paired from any of them is reachable from all, and the host lists
+one device, named after the Mac. The first run moves 0143's per-CLI folder
+(`co.sstools.Belfry.cli`, `.beta.cli`) in, so nothing pairs again. These verbs need macOS
+(`BelfryClient`).
 
 | Verb | Does |
 |---|---|
