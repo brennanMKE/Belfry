@@ -67,8 +67,11 @@ struct Remote {
                 hosts.remove(host.name)
                 return hosts
             }
-            return json ? try encode(updated)
-                : "removed \(host.name); unpair this machine there with `\(cli) devices unpair` too\n"
+            if json { return try encode(updated) }
+            let defaultNote = host.name == hosts.defaultHost
+                ? updated.defaultHost.map { "; \($0) is now the default" } ?? "; no host is the default now"
+                : ""
+            return "removed \(host.name)\(defaultNote); unpair this machine there with `\(cli) devices unpair` too\n"
         default:
             throw UsageError("hosts takes list, pair, default or remove")
         }

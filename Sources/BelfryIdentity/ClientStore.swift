@@ -186,12 +186,15 @@ public struct BelfryClientStore: Sendable {
     /// pairing), so nothing has to pair again. It does when this store has no key yet, or has one
     /// that nothing is paired with (a CLI that ran first and made a key, but never paired). It
     /// takes nothing once this store's key has paired hosts: the older hosts were paired with the
-    /// other key and would refuse this one. Returns whether it took them.
+    /// other key and would refuse this one. Nor once this store has ever held a paired host, so
+    /// hosts the user removed don't come back when another client first runs. Returns whether it
+    /// took them.
     @discardableResult
     public func adopt(keyFile: URL, hosts legacy: PairedHosts) throws -> Bool {
         try locked {
             let manager = FileManager.default
-            guard manager.fileExists(atPath: keyFile.path),
+            guard !manager.fileExists(atPath: pairedMarkerURL.path),
+                  manager.fileExists(atPath: keyFile.path),
                   keyFile.standardizedFileURL.path != keyURL.standardizedFileURL.path else { return false }
             if manager.fileExists(atPath: keyURL.path) {
                 guard try self.hosts().hosts.isEmpty else { return false }
@@ -212,8 +215,15 @@ public struct BelfryClientStore: Sendable {
         }
     }
 
+    private var pairedMarkerURL: URL { folder.appendingPathComponent(".has-paired") }
+
     private func save(_ hosts: PairedHosts) throws {
         try prepareFolder()
+        if !hosts.hosts.isEmpty, !FileManager.default.fileExists(atPath: pairedMarkerURL.path) {
+            guard FileManager.default.createFile(atPath: pairedMarkerURL.path, contents: Data(), attributes: [.posixPermissions: 0o600]) else {
+                throw Failure.unwritable("\(pairedMarkerURL.path): \(String(cString: strerror(errno)))")
+            }
+        }
         let temporary = folder.appendingPathComponent(".hosts.json.\(getpid())")
         let data: Data
         do { data = try BelfryJSON.encoder().encode(hosts) } catch { throw Failure.unwritable("\(error)") }

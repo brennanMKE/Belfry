@@ -76,6 +76,18 @@ import Testing
         #expect(try shared.hosts().host(named: "cameron") != nil)
     }
 
+    @Test func adoptTakesNothingOnceTheStoreHasPaired() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shared = BelfryClientStore(folder: root.appendingPathComponent("shared"))
+        _ = try shared.identity(name: "Mac", protection: .software)
+        try shared.updateHosts { $0.upsert(host("cameron")) }
+        try shared.updateHosts { $0.remove("cameron") }
+        let batty = BelfryClientStore(folder: root.appendingPathComponent("batty"))
+        _ = try batty.identity(name: "Mac", protection: .software)
+        #expect(try shared.adopt(keyFile: batty.keyURL, hosts: PairedHosts(hosts: [host("cameron")])) == false)
+        #expect(try shared.hosts().hosts.isEmpty)
+    }
+
     @Test func removingTheDefaultPicksAnother() {
         var hosts = PairedHosts()
         hosts.upsert(host("yoyo"))
