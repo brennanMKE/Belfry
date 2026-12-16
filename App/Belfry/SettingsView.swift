@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var confirmingStop: HandStartedServer?
     /// Confirmed in the first dialog, stopped once the legacy agent's dialog is answered too.
     @State private var stopping: HandStartedServer?
+    @State private var cli = CLIInstallModel()
 
     var body: some View {
         Form {
@@ -42,6 +43,9 @@ struct SettingsView: View {
                         }
                     }
                 }
+            }
+            Section("Command Line") {
+                CLIInstallRow(model: cli)
             }
             Section("Limits") {
                 if let limits = model.status.report?.limits {
