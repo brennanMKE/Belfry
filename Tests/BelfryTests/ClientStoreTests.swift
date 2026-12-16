@@ -10,8 +10,9 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("client-store-\(UUID().uuidString)")
     let when = Date(timeIntervalSince1970: 1_800_000_000)
 
-    func host(_ name: String, _ pin: String = "aa") -> PairedHost {
-        PairedHost(name: name, url: URL(string: "https://\(name):7622")!, keyHash: pin, pairedAt: when)
+    func host(_ name: String, _ pin: String? = nil) -> PairedHost {
+        let pin = pin ?? String(name.utf8.map { String(format: "%02x", $0) }.joined())
+        return PairedHost(name: name, url: URL(string: "https://\(name):7622")!, keyHash: pin, pairedAt: when)
     }
 
     @Test func concurrentWritersLoseNothing() throws {
@@ -50,6 +51,29 @@ import Testing
         #expect(try shared.adopt(keyFile: other.keyURL, hosts: PairedHosts(hosts: [host("diane")])) == false)
         #expect(try shared.identity(name: "Mac").pin == legacyPin)
         #expect(try shared.hosts().host(named: "diane") == nil)
+    }
+
+    @Test func aHostIsItsKeyAndItsNameOnlyALabel() {
+        var hosts = PairedHosts()
+        hosts.upsert(host("mac", "aa"))
+        #expect(hosts.upsert(host("mac", "bb")).name == "mac-2")
+        #expect(hosts.upsert(host("mac", "cc")).name == "mac-3")
+        #expect(hosts.hosts.count == 3)
+        // Pairing the same server again replaces it, even under a new name, and keeps it the default.
+        hosts.upsert(PairedHost(name: "studio", url: URL(string: "https://studio:7622")!, keyHash: "aa", pairedAt: when))
+        #expect(hosts.hosts.map(\.name) == ["mac-2", "mac-3", "studio"])
+        #expect(hosts.defaultHost == "studio")
+    }
+
+    @Test func adoptReplacesAKeyThatNeverPaired() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shared = BelfryClientStore(folder: root.appendingPathComponent("shared"))
+        _ = try shared.identity(name: "Mac", protection: .software)
+        let batty = BelfryClientStore(folder: root.appendingPathComponent("batty"))
+        let battyPin = try batty.identity(name: "Mac", protection: .software).pin
+        #expect(try shared.adopt(keyFile: batty.keyURL, hosts: PairedHosts(hosts: [host("cameron")])))
+        #expect(try shared.identity(name: "Mac").pin == battyPin)
+        #expect(try shared.hosts().host(named: "cameron") != nil)
     }
 
     @Test func removingTheDefaultPicksAnother() {

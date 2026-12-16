@@ -44,12 +44,26 @@ public struct PairedHosts: Codable, Sendable, Equatable {
         return hosts.count == 1 ? hosts[0] : nil
     }
 
-    /// Adds or replaces the host of that name; the first one becomes the default.
-    public mutating func upsert(_ host: PairedHost) {
-        hosts.removeAll { $0.name == host.name }
+    public func host(pin keyHash: String) -> PairedHost? { hosts.first { $0.keyHash == keyHash } }
+
+    /// Adds a host, or replaces the one with the same key: a host is its key, and its name only a
+    /// label, made unique (`yoyo-2`) when another key already uses it. The first host becomes the
+    /// default. Returns the host as stored.
+    @discardableResult
+    public mutating func upsert(_ host: PairedHost) -> PairedHost {
+        var host = host
+        let replaced = self.host(pin: host.keyHash)
+        hosts.removeAll { $0.keyHash == host.keyHash }
+        let base = host.name
+        var suffix = 2
+        while self.host(named: host.name) != nil {
+            host.name = "\(base)-\(suffix)"
+            suffix += 1
+        }
         hosts.append(host)
         hosts.sort { $0.name < $1.name }
-        if defaultHost == nil { defaultHost = host.name }
+        if defaultHost == nil || defaultHost == replaced?.name { defaultHost = host.name }
+        return host
     }
 
     public mutating func remove(_ name: String) {
@@ -134,23 +148,31 @@ public struct BelfryClientStore: Sendable {
         try DeviceIdentity(key: try deviceKey(protection: protection), name: name)
     }
 
-    /// Moves an older client folder's key and hosts in when this store has no key yet (the
-    /// per-app folders 0143 used, or an app's own pairing), so nothing has to pair again.
-    /// Returns whether it took them. A store that already has a key takes nothing: those hosts
-    /// were paired with the other key and would refuse this one.
+    /// Moves an older client's key and hosts in (the per-CLI folders of 0143, or an app's own
+    /// pairing), so nothing has to pair again. It does when this store has no key yet, or has one
+    /// that nothing is paired with (a CLI that ran first and made a key, but never paired). It
+    /// takes nothing once this store's key has paired hosts: the older hosts were paired with the
+    /// other key and would refuse this one. Returns whether it took them.
     @discardableResult
     public func adopt(keyFile: URL, hosts legacy: PairedHosts) throws -> Bool {
         try locked {
             let manager = FileManager.default
-            guard !manager.fileExists(atPath: keyURL.path), manager.fileExists(atPath: keyFile.path) else { return false }
+            guard manager.fileExists(atPath: keyFile.path),
+                  keyFile.standardizedFileURL.path != keyURL.standardizedFileURL.path else { return false }
+            if manager.fileExists(atPath: keyURL.path) {
+                guard try self.hosts().hosts.isEmpty else { return false }
+                try manager.removeItem(at: keyURL)
+            }
             try prepareFolder()
             try manager.copyItem(at: keyFile, to: keyURL)
             try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
             var merged = try self.hosts()
-            for host in legacy.hosts where merged.host(named: host.name) == nil { merged.upsert(host) }
-            if merged.defaultHost == nil || merged.host(named: merged.defaultHost ?? "") == nil {
-                merged.defaultHost = legacy.defaultHost.flatMap { merged.host(named: $0)?.name } ?? merged.hosts.first?.name
+            var defaultHost = merged.defaultHost
+            for host in legacy.hosts {
+                let stored = merged.upsert(host)
+                if host.name == legacy.defaultHost { defaultHost = stored.name }
             }
+            merged.defaultHost = defaultHost.flatMap { merged.host(named: $0)?.name } ?? merged.hosts.first?.name
             try save(merged)
             return true
         }

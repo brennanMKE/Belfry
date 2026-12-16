@@ -117,9 +117,9 @@ struct Remote {
         }
         let name = parsed.value("name") ?? Self.hostName(from: pairing.serverName)
         let host = PairedHost(name: name, url: url, keyHash: pairing.serverPin.hex, pairedAt: Date())
-        try store.updateHosts { $0.upsert(host) }
-        if json { return try encode(host) }
-        return "Paired with \(pairing.serverName) as \(name). Try `\(cli) list --host \(name)`.\n"
+        let stored = try store.updateHosts { $0.upsert(host) }
+        if json { return try encode(stored) }
+        return "Paired with \(pairing.serverName) as \(stored.name). Try `\(cli) list --host \(stored.name)`.\n"
     }
 
     /// A host name from a server's display name: `yoyo` from "yoyo", `Brennans-Mac-mini` from
