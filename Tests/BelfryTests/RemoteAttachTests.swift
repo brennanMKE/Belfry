@@ -203,7 +203,8 @@ struct RemoteAttachTests {
         #expect(throws: UsageError.self) { try hosts.resolve(nil, cli: "belfry") }
         #expect(RemoteVerbs.store(variant: .prod, environment: ["BELFRY_CLI_HOME": folder.path]).folder.standardizedFileURL.path == folder.standardizedFileURL.path)
         #expect(RemoteVerbs.store(variant: .beta, environment: ["BELFRY_CLIENT_HOME": folder.path]).folder.standardizedFileURL.path == folder.standardizedFileURL.path)
-        #expect(BelfryClientStore.standard(environment: [:]).folder.lastPathComponent == "co.sstools.Belfry.client")
+        #expect(BelfryClientStore.folderName(for: .prod) == "co.sstools.Belfry.client")
+        #expect(BelfryClientStore.folderName(for: .beta) == "co.sstools.Belfry.beta.client")
     }
 
     @Test func numbersAndIdsSelectTerminalsAndTheTableIsByNumber() throws {

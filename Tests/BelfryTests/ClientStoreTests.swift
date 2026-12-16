@@ -86,4 +86,51 @@ import Testing
         hosts.remove("cameron")
         #expect(hosts.preferred == nil)
     }
+
+    @Test func eachVariantHasItsOwnStore() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prod = BelfryClientStore.standard(variant: .prod, environment: [:], applicationSupport: root)
+        let beta = BelfryClientStore.standard(variant: .beta, environment: [:], applicationSupport: root)
+        #expect(prod.folder.lastPathComponent == "co.sstools.Belfry.client")
+        #expect(beta.folder.lastPathComponent == "co.sstools.Belfry.beta.client")
+        try beta.updateHosts { $0.upsert(host("cameron")) }
+        _ = try beta.identity(name: "Mac", protection: .software)
+        #expect(try prod.hosts().hosts.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: prod.keyURL.path))
+        try prod.updateHosts { $0.upsert(host("yoyo")) }
+        #expect(try beta.hosts().hosts.map(\.name) == ["cameron"])
+        // A marked regular store is never taken for the old shared one.
+        let again = BelfryClientStore.standard(variant: .beta, environment: [:], applicationSupport: root)
+        #expect(try again.hosts().hosts.map(\.name) == ["cameron"])
+        #expect(try BelfryClientStore.standard(variant: .prod, environment: [:], applicationSupport: root).hosts().hosts.map(\.name) == ["yoyo"])
+    }
+
+    @Test func theOldPerMacStoreBecomesBetas() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = BelfryClientStore(folder: root.appendingPathComponent("co.sstools.Belfry.client"))
+        try old.updateHosts { $0.upsert(host("cameron")) }
+        let key = try old.identity(name: "Mac", protection: .software)
+
+        let prod = BelfryClientStore.standard(variant: .prod, environment: [:], applicationSupport: root)
+        #expect(try prod.hosts().hosts.isEmpty)
+        let beta = BelfryClientStore.standard(variant: .beta, environment: [:], applicationSupport: root)
+        #expect(try beta.hosts().hosts.map(\.name) == ["cameron"])
+        #expect(try beta.identity(name: "Mac", protection: .software).pin == key.pin)
+        try prod.updateHosts { $0.upsert(host("yoyo")) }
+        #expect(try BelfryClientStore.standard(variant: .beta, environment: [:], applicationSupport: root).hosts().hosts.map(\.name) == ["cameron"])
+    }
+
+    @Test func theOldPerMacStoreIsMovedAsideWhenBetaHasItsOwn() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let beta = BelfryClientStore.standard(variant: .beta, environment: [:], applicationSupport: root)
+        try beta.updateHosts { $0.upsert(host("yoyo")) }
+        let old = BelfryClientStore(folder: root.appendingPathComponent("co.sstools.Belfry.client"))
+        try old.updateHosts { $0.upsert(host("cameron")) }
+
+        let prod = BelfryClientStore.standard(variant: .prod, environment: [:], applicationSupport: root)
+        #expect(try prod.hosts().hosts.isEmpty)
+        #expect(try beta.hosts().hosts.map(\.name) == ["yoyo"])
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(names.contains { $0.hasPrefix("co.sstools.Belfry.client.per-mac-") })
+    }
 }

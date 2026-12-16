@@ -72,30 +72,64 @@ public struct PairedHosts: Codable, Sendable, Equatable {
     }
 }
 
-/// The one client identity of this user on this Mac (issue 0146): a device key and the hosts it
-/// paired with, shared by every client here, the `belfry` CLIs and Batty alike, so a host is
-/// paired once per Mac rather than once per app. The folder is
-/// `<Application Support>/co.sstools.Belfry.client` (0700), or `BELFRY_CLIENT_HOME`.
+/// The client identity of this user on this Mac for one variant (issues 0146, 0148): a device key
+/// and the hosts it paired with, shared by every client of that variant here (`belfry` and Batty;
+/// `belfry-beta` and Batty Beta), so a host is paired once per variant rather than once per app,
+/// and a Beta never reads or writes the regular build's pairing. The folder is
+/// `<Application Support>/<variant bundle id>.client` (0700), or `BELFRY_CLIENT_HOME`.
 ///
 /// Several apps write it, so every change and the key's creation happen under an exclusive lock
 /// on `.lock` in the folder, and `hosts.json` (0600) is replaced in one step.
 public struct BelfryClientStore: Sendable {
-    public static let folderName = "co.sstools.Belfry.client"
+    public static func folderName(for variant: BelfryVariant) -> String { variant.bundleIdentifier + ".client" }
+
+    /// In a variant's own folder, written when the folder is made. 0.2.3 and 0.2.4 kept one store
+    /// per Mac at what is now the regular build's path, without it.
+    static let markerName = ".variant"
 
     public let folder: URL
+    /// Set for a variant's standard folder, which is made with its marker in one step.
+    let variant: BelfryVariant?
 
     public init(folder: URL) {
-        self.folder = folder
+        self.init(folder: folder, variant: nil)
     }
 
-    /// `BELFRY_CLIENT_HOME`, else `BELFRY_CLI_HOME` (0143's name for it), else the shared folder.
-    public static func standard(environment: [String: String] = ProcessInfo.processInfo.environment) -> BelfryClientStore {
+    init(folder: URL, variant: BelfryVariant?) {
+        self.folder = folder
+        self.variant = variant
+    }
+
+    /// `BELFRY_CLIENT_HOME`, else `BELFRY_CLI_HOME` (0143's name for it), else the variant's folder.
+    public static func standard(variant: BelfryVariant,
+                                environment: [String: String] = ProcessInfo.processInfo.environment,
+                                applicationSupport: URL = applicationSupportFolder) -> BelfryClientStore {
         for name in ["BELFRY_CLIENT_HOME", "BELFRY_CLI_HOME"] {
             if let path = environment[name], !path.isEmpty {
                 return BelfryClientStore(folder: URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true))
             }
         }
-        return BelfryClientStore(folder: applicationSupportFolder.appendingPathComponent(folderName, isDirectory: true))
+        separatePerMacStore(in: applicationSupport)
+        return BelfryClientStore(folder: applicationSupport.appendingPathComponent(folderName(for: variant), isDirectory: true),
+                                 variant: variant)
+    }
+
+    /// 0.2.3 and 0.2.4 shared one store between the variants, at the regular build's path; on the
+    /// Macs that have one, only Batty Beta and the Beta CLI ever paired it. It becomes Beta's, or,
+    /// when Beta already has its own, is moved aside, so the regular build starts unpaired.
+    static func separatePerMacStore(in applicationSupport: URL) {
+        let manager = FileManager.default
+        let shared = applicationSupport.appendingPathComponent(folderName(for: .prod), isDirectory: true)
+        guard manager.fileExists(atPath: shared.path),
+              !manager.fileExists(atPath: shared.appendingPathComponent(markerName).path) else { return }
+        let beta = applicationSupport.appendingPathComponent(folderName(for: .beta), isDirectory: true)
+        if rename(shared.path, beta.path) == 0 {
+            try? Data(BelfryVariant.beta.rawValue.utf8).write(to: beta.appendingPathComponent(markerName))
+            return
+        }
+        guard errno == ENOTEMPTY || errno == EEXIST else { return }
+        let aside = applicationSupport.appendingPathComponent(folderName(for: .prod) + ".per-mac-\(Int(Date().timeIntervalSince1970))")
+        _ = rename(shared.path, aside.path)
     }
 
     public static var applicationSupportFolder: URL {
@@ -192,9 +226,21 @@ public struct BelfryClientStore: Sendable {
     }
 
     private func prepareFolder() throws {
+        let manager = FileManager.default
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            guard let variant, !manager.fileExists(atPath: folder.path) else {
+                try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                return
+            }
+            // Made beside it with its marker, then renamed into place, so a folder at this path
+            // without a marker is always one from 0.2.3 or 0.2.4.
+            let parent = folder.deletingLastPathComponent()
+            try manager.createDirectory(at: parent, withIntermediateDirectories: true)
+            let staging = parent.appendingPathComponent(".\(folder.lastPathComponent).\(getpid()).\(UUID().uuidString)")
+            try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try Data(variant.rawValue.utf8).write(to: staging.appendingPathComponent(Self.markerName))
+            if rename(staging.path, folder.path) != 0 { try? manager.removeItem(at: staging) }
+            guard manager.fileExists(atPath: folder.path) else { throw CocoaError(.fileWriteUnknown) }
         } catch {
             throw Failure.unwritable("\(folder.path): \(error.localizedDescription)")
         }

@@ -150,14 +150,18 @@ annotate.
 
 ## Another machine's terminals (issue 0143)
 
-For a person at any terminal app (Terminal, Ghostty, Batty), not for agents. Pairing is per Mac,
-not per app (issue 0146): the CLIs and Batty share one client identity, `BelfryClientStore` in
-`<Application Support>/co.sstools.Belfry.client` (`BELFRY_CLIENT_HOME` overrides; 0143's
-`BELFRY_CLI_HOME` still works), holding the device key and `hosts.json`, the paired hosts' names,
-addresses and key pins. A host paired from any of them is reachable from all, and the host lists
-one device, named after the Mac. The first run moves 0143's per-CLI folder
-(`co.sstools.Belfry.cli`, `.beta.cli`) in, so nothing pairs again. These verbs need macOS
-(`BelfryClient`).
+For a person at any terminal app (Terminal, Ghostty, Batty), not for agents. Pairing is per Mac
+and variant, not per app (issues 0146, 0148): `belfry` and Batty share one client identity, and
+`belfry-beta` and Batty Beta share another, so a Beta never reads or writes the regular build's
+pairing. Each is a `BelfryClientStore` in `<Application Support>/co.sstools.Belfry.client` or
+`co.sstools.Belfry.beta.client` (`BELFRY_CLIENT_HOME` overrides; 0143's `BELFRY_CLI_HOME` still
+works), holding the device key and `hosts.json`, the paired hosts' names, addresses and key pins.
+A host paired from one client of a variant is reachable from the others of that variant, and the
+host lists one device, named after the Mac. The first run moves the variant's own 0143 per-CLI
+folder (`co.sstools.Belfry.cli` or `.beta.cli`) in, so nothing pairs again. The one store per Mac
+that 0.2.3 and 0.2.4 kept (at the regular path, with no `.variant` marker) becomes Beta's, since
+only Batty Beta filled it, or is moved aside as `co.sstools.Belfry.client.per-mac-<time>` when
+Beta already has a store. These verbs need macOS (`BelfryClient`).
 
 | Verb | Does |
 |---|---|

@@ -26,18 +26,16 @@ public enum RemoteVerbs {
         names.contains(verb) || (verb == "list" && parsed.value("host") != nil)
     }
 
-    /// This Mac's shared client store (issue 0146), which the CLIs and Batty all use. The first
-    /// time, it takes the key and hosts of the CLI's own folder from 0143
-    /// (`<Application Support>/<bundle id>.cli`), so nothing pairs again.
+    /// This variant's client store on this Mac (issues 0146, 0148), which its CLI and its Batty
+    /// share. The first time, it takes the key and hosts of this variant's CLI folder from 0143
+    /// (`<Application Support>/<bundle id>.cli`), so nothing pairs again; never the other variant's.
     public static func store(variant: BelfryVariant, environment: [String: String]) -> BelfryClientStore {
-        let store = BelfryClientStore.standard(environment: environment)
+        let store = BelfryClientStore.standard(variant: variant, environment: environment)
         if environment["BELFRY_CLIENT_HOME"] == nil, environment["BELFRY_CLI_HOME"] == nil {
-            for legacyVariant in [variant] + BelfryVariant.allCases.filter({ $0 != variant }) {
-                let legacy = BelfryClientStore.applicationSupportFolder
-                    .appendingPathComponent(legacyVariant.bundleIdentifier + ".cli", isDirectory: true)
-                let hosts = (try? BelfryClientStore(folder: legacy).hosts()) ?? PairedHosts()
-                if (try? store.adopt(keyFile: legacy.appendingPathComponent("device.key"), hosts: hosts)) == true { break }
-            }
+            let legacy = BelfryClientStore.applicationSupportFolder
+                .appendingPathComponent(variant.bundleIdentifier + ".cli", isDirectory: true)
+            let hosts = (try? BelfryClientStore(folder: legacy).hosts()) ?? PairedHosts()
+            _ = try? store.adopt(keyFile: legacy.appendingPathComponent("device.key"), hosts: hosts)
         }
         return store
     }
