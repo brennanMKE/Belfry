@@ -307,6 +307,7 @@ public enum Verbs {
             "  $BELFRY_SOCKET, else $BELFRY_INSTANCE's" + (defaultSocket.map { ", else \($0))" } ?? ")"),
             "env: BELFRY_SOCKET, BELFRY_INSTANCE, BELFRY_TERMINAL_ID (default id), BELFRY_STATUS_SECRET, BELFRY_CONTROL_SECRET,",
             "  BELFRY_CLIENT (your local client name, default belfry). Secrets never go in argv.",
+            "\(cli) --version (or -v) prints this \(cli)'s version.",
             "exit: 0 ok, 1 refused or failed, 2 usage, 3 not found, 4 timed out; errors are one line on stderr",
         ]
         return lines.joined(separator: "\n") + "\n"

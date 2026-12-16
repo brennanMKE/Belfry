@@ -271,6 +271,7 @@ public enum BelfryCLI {
             throw UsageError("no verb; run `\(cli) capabilities`")
         }
         if name == "--help" || name == "-h" { return Data(capabilities.utf8) }
+        if name == "--version" || name == "-v" { return Data("\(cli) \(BelfryVersion.string)\n".utf8) }
         guard let verb = Verbs.named(name) else { throw UsageError("unknown verb \(name); run `\(cli) capabilities`") }
         var rest = Array(arguments.dropFirst())
         // `devices permissions <pin> -mcp`: a permission to take away, not a flag.

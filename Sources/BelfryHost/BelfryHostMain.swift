@@ -71,6 +71,7 @@ public struct HostOptions: Sendable, Equatable {
 
     public enum ParseError: Error, Equatable, CustomStringConvertible {
         case help
+        case version
         case missingValue(String)
         case badValue(String, String)
         case unknown(String)
@@ -81,6 +82,7 @@ public struct HostOptions: Sendable, Equatable {
             switch self {
             case .instance(let why): why
             case .help: "help"
+            case .version: "version"
             case .missingValue(let flag): "\(flag) needs a value"
             case .badValue(let flag, let value): "bad \(flag) \(value)"
             case .unknown(let flag): "unknown option \(flag)"
@@ -145,6 +147,7 @@ public struct HostOptions: Sendable, Equatable {
                 guard let fd = Int32(text), fd > 2 else { throw .badValue(argument, text) }
                 options.adoptFD = fd
             case "-h", "--help": throw .help
+            case "-v", "--version": throw .version
             default: throw .unknown(argument)
             }
         }
@@ -173,7 +176,7 @@ public struct HostOptions: Sendable, Equatable {
         let data = variant.dataFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
         return """
             usage: \(name) [--instance TAG] [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--socket PATH]
-                   [--local-only] [--api-port N] [--api-off] [--web-off] [--no-advertise] [--pair]
+                   [--local-only] [--api-port N] [--api-off] [--web-off] [--no-advertise] [--pair] [--version]
                    [--oidc-issuer URL --oidc-audience ID]
 
             Serves this Mac's shells (\(variant.displayName)) to its owner's browser and paired devices.
@@ -220,6 +223,9 @@ public enum BelfryHostMain {
             BelfryLogging.configure(subsystem: BelfryInstance.logSubsystem(options.instance))
         } catch .help {
             print(HostOptions.usage(variant))
+            exit(0)
+        } catch .version {
+            print("\(variant.hostExecutableName) \(BelfryVersion.string)")
             exit(0)
         } catch {
             fail(variant, "\(error)\n\(HostOptions.usage(variant))")

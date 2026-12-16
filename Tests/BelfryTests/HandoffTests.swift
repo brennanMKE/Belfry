@@ -59,6 +59,12 @@ import Testing
         }
     }
 
+    @Test func versionFlagsAskForTheVersion() {
+        #expect(throws: HostOptions.ParseError.version) { try HostOptions.parse(["--version"], variant: .prod) }
+        #expect(throws: HostOptions.ParseError.version) { try HostOptions.parse(["-v"], variant: .beta) }
+        #expect(HostOptions.usage(.prod).contains("--version"))
+    }
+
     @Test func parsesTheAdoptionFlagAndDropsItWhenPassingArgumentsOn() throws {
         let options = try HostOptions.parse(["--local-only", "--adopt-fd", "7"], variant: .beta)
         #expect(options.adoptFD == 7)

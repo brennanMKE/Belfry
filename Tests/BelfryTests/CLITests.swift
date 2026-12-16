@@ -151,6 +151,15 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run([], socket: false).exitCode == .usage)
     }
 
+    @Test func versionFlagsPrintTheVersion() async {
+        for flag in ["--version", "-v"] {
+            let output = await fixture.run([flag], socket: false)
+            #expect(output.exitCode == .ok)
+            #expect(output.stdout == "belfry \(BelfryVersion.string)\n")
+        }
+        #expect(await fixture.run(["capabilities"], socket: false).stdout.contains("--version"))
+    }
+
     @Test func contextNamesTheCLIAndTheCallersOwnID() async throws {
         let plain = await fixture.run(["context"], socket: false)
         #expect(plain.stdout.contains("`belfry capabilities`"))
