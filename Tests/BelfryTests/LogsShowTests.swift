@@ -454,9 +454,10 @@ struct RealLogShowTests {
         }
 
         let since = LogTime(Date().addingTimeInterval(-2))
-        // One process's records: the whole machine's com.apple records over a busy full-suite
-        // window can pass maxShowOutputBytes and be refused showTooLarge (issue 0080).
-        try pipe.show(1, id: 1, LogShowParams(query: .predicate("processIdentifier == \(getpid())"), since: since, limit: 5))
+        // A subsystem nothing logs to: even this one process's records over a busy full-suite
+        // window can pass maxShowOutputBytes and be refused showTooLarge (issues 0080, 0088).
+        let predicate = "processIdentifier == \(getpid()) AND subsystem == \"co.sstools.Belfry.tests.\(UUID().uuidString)\""
+        try pipe.show(1, id: 1, LogShowParams(query: .predicate(predicate), since: since, limit: 5))
         guard let latest = try await batch(1) else { return }
         #expect(latest.records.count <= 5)
         #expect(latest.records.allSatisfy { $0.time >= since })
@@ -475,7 +476,7 @@ struct RealLogShowTests {
         // is answered.
         let now = Date()
         let window = (since: LogTime(now.addingTimeInterval(-3)), until: LogTime(now.addingTimeInterval(-1)))
-        try pipe.show(1, id: 3, LogShowParams(query: .predicate("processIdentifier == \(getpid())"), since: window.since,
+        try pipe.show(1, id: 3, LogShowParams(query: .predicate(predicate), since: window.since,
                                               until: window.until, limit: 5))
         guard let bounded = try await batch(3) else { return }
         #expect(bounded.records.count <= 5)
