@@ -86,6 +86,9 @@ After a deploy, `curl -sI` should return 200 for `https://belfry.sstools.co/`, `
    `<article>` at the top.
 4. In `download.html` and `index.html`, point the download at the new DMG and remove the
    "coming soon" wording and the `pending` class; update `llms.txt`.
+   The first release with the standalone CLI zip also drops the "From the next release" note
+   in `download.html`'s "Just the command" section (`#cli`), and the matching wording in
+   `README.md` and `docs/client-only.md`.
 5. Run the checks, commit, then deploy as above.
 
 Belfry.app's `SUFeedURL` (`BELFRY_SU_FEED_URL` in `App/Config/Prod.xcconfig`) must be

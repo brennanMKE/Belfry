@@ -181,7 +181,8 @@ as `BELFRY_TERMINAL_NUMBER`, and the server's name as `BELFRY_HOST`.
 ## A machine without a server (issue 0157)
 
 A laptop that reaches its Mac minis and Raspberry Pis may never run belfry-host; `belfry` alone
-serves it. The CLI counts a server as set up here when something is at the default socket or the
+serves it; installing and pairing one: [client-only.md](client-only.md). The CLI counts a server
+as set up here when something is at the default socket or the
 instance registry lists any instance (prod's or beta's data folder, a configured instance, a
 running alpha or gamma). It only checks files: it never connects, starts or creates anything to
 find out. `--socket`, `--instance`, `BELFRY_SOCKET` or `BELFRY_INSTANCE` name a server, so with

@@ -122,6 +122,26 @@ one, and belfry-host refuses them from processes running inside agent terminals.
 --pair` still opens a window at startup and asks on its own stdin. Each variant (prod, beta) has
 its own ports, key and paired devices: see `docs/batty-integration.md`.
 
+## A Mac that is only a client
+
+A Mac that reaches other machines' servers, and never runs one, needs only the `belfry` command.
+From the first release after 0.2.5 it installs on its own (`brew install brennanMKE/tap/belfry`, or
+the notarized zip on [the download page](https://belfry.sstools.co/download.html#cli)); until
+then, `swift build -c release --product belfry`. Run `belfry pair` on the host (or **Pair a
+Device** in Belfry.app; `belfry pair --instance beta` for a Linux beta server), then on the
+client:
+
+```bash
+belfry hosts pair mini.example.ts.net --name mini   # type the PIN the host shows; port 7622, beta 7632
+belfry hosts default mini
+belfry list                                          # the default host's terminals, by number
+belfry attach --new                                  # a new terminal there, in this window
+belfry control 2                                     # drive terminal 2
+belfry observe 3                                     # watch terminal 3, read only
+```
+
+The guide: [`docs/client-only.md`](docs/client-only.md).
+
 ## Belfry Beta beside prod
 
 `belfry-host-beta` and `belfry-beta` are the same code as `belfry-host` and `belfry` with the beta
