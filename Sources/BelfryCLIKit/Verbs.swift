@@ -298,10 +298,26 @@ public enum Verbs {
 
     public static var capabilities: String { capabilities(cli: "belfry") }
 
-    public static func capabilities(cli: String, defaultSocket: String? = nil) -> String {
+    /// `clientOnly` names this machine ("this Mac") when no Belfry server is set up on it (issue
+    /// 0157): the verbs that reach paired hosts come first.
+    public static func capabilities(cli: String, defaultSocket: String? = nil, clientOnly machine: String? = nil) -> String {
         let width = all.map(\.name.count).max() ?? 0
-        var lines = ["\(cli): drive this Mac's Belfry processes. `\(cli) help <verb>` for flags and examples."]
-        lines += all.map { $0.name.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + $0.summary }
+        func line(_ verb: VerbSpec) -> String { verb.name.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + verb.summary }
+        var lines: [String]
+        if let machine {
+            let client = ClientOnly.clientVerbs.compactMap(named)
+            lines = ["\(cli): there is no Belfry server on \(machine); reach your paired hosts' terminals. `\(cli) help <verb>` for flags and examples.",
+                     "paired hosts (`list` with no --host lists the default host's):"]
+            lines += client.map(line)
+            let general = ["capabilities", "help", "context"]
+            lines.append("this CLI:")
+            lines += general.compactMap(named).map(line)
+            lines.append("a Belfry server on \(machine) (none here; `instance create` sets one up):")
+            lines += all.filter { !ClientOnly.clientVerbs.contains($0.name) && !general.contains($0.name) }.map(line)
+        } else {
+            lines = ["\(cli): drive this Mac's Belfry processes. `\(cli) help <verb>` for flags and examples."]
+            lines += all.map(line)
+        }
         lines += [
             "every verb: --json (one JSON value on stdout), --instance <tag> (a server by name), --socket <path> (else",
             "  $BELFRY_SOCKET, else $BELFRY_INSTANCE's" + (defaultSocket.map { ", else \($0))" } ?? ")"),

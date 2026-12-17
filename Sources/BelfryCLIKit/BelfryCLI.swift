@@ -65,6 +65,9 @@ public struct CLIContext: Sendable {
     /// `hosts`, `attach`, `control`, `observe` and `list --host` (issue 0143); nil where the
     /// platform has no paired-device client.
     public var remote: (any RemoteVerbRunner)?
+    /// Whether this machine has a Belfry server set up (issue 0157); without one, the verbs that
+    /// need it say so and `list` lists the default paired host's terminals. Tests default to yes.
+    public var hasLocalServer: @Sendable () -> Bool
 
     public init(environment: [String: String], variant: BelfryVariant = .prod, defaultSocket: String? = nil,
                 readStandardInput: @escaping @Sendable () -> Data = { Data() },
@@ -90,8 +93,10 @@ public struct CLIContext: Sendable {
                 interfaceAddresses: @escaping @Sendable () -> [InterfaceAddress] = { [] },
                 interrupts: @escaping @Sendable () -> AsyncStream<Void> = { AsyncStream { $0.finish() } },
                 portListening: @escaping @Sendable (UInt16) -> Bool = { _ in false },
-                hostExecutable: String? = nil, remote: (any RemoteVerbRunner)? = nil) {
+                hostExecutable: String? = nil, remote: (any RemoteVerbRunner)? = nil,
+                hasLocalServer: @escaping @Sendable () -> Bool = { true }) {
         self.remote = remote
+        self.hasLocalServer = hasLocalServer
         self.registry = registry ?? .current(environment: environment)
         self.services = services
         self.tailscale = tailscale
@@ -150,7 +155,8 @@ public struct CLIContext: Sendable {
                    services: services, tailscale: tailscale, localHostName: LocalHost.bonjourName,
                    interfaceAddresses: { NetworkInterfaces.current() }, interrupts: CLIContext.sigints,
                    portListening: LocalHost.isListening, hostExecutable: LocalHost.sibling(variant.hostExecutableName),
-                   remote: remote)
+                   remote: remote,
+                   hasLocalServer: { ClientOnly.localServerExists(registry: registry, defaultSocket: socket ?? variant.socketPath) })
     }
 
     /// SIGINT as a stream: ignored by the default handler while iterated, restored after.
@@ -220,6 +226,11 @@ public enum BelfryCLI {
 
     public static func run(_ arguments: [String], context: CLIContext) async -> CLIOutput {
         let name = context.cliName
+        if arguments.isEmpty {
+            // No verb is a usage error, but it prints the verbs (client ones first without a server here).
+            let help = (try? await dispatch(["--help"], context: context)) ?? Data()
+            return CLIOutput(exitCode: .usage, stdoutData: help, stderr: "")
+        }
         do {
             return CLIOutput(exitCode: .ok, stdoutData: try await dispatch(arguments, context: context), stderr: "")
         } catch let failure as CLIFailure {
@@ -254,7 +265,6 @@ public enum BelfryCLI {
 
     private static func dispatch(_ arguments: [String], context: CLIContext) async throws -> Data {
         let cli = context.cliName
-        let capabilities = Verbs.capabilities(cli: cli, defaultSocket: context.defaultSocket)
         var arguments = arguments
         var leadingInstance: String?
         if let first = arguments.first, first == "--instance" || first.hasPrefix("--instance=") {
@@ -266,6 +276,14 @@ public enum BelfryCLI {
                 leadingInstance = String(first.dropFirst("--instance=".count))
                 arguments.removeFirst()
             }
+        }
+        let env = context.environment
+        let targetsServer = leadingInstance != nil || [socketEnvironment, BelfryInstanceRegistry.instanceEnvironment]
+            .contains { env[$0].map { !$0.isEmpty } ?? false }
+        var capabilities: String {
+            let clientOnly = !targetsServer && context.remote != nil && !context.hasLocalServer()
+            return Verbs.capabilities(cli: cli, defaultSocket: context.defaultSocket,
+                                      clientOnly: clientOnly ? ClientOnly.machine(context) : nil)
         }
         guard let name = arguments.first else {
             throw UsageError("no verb; run `\(cli) capabilities`")
@@ -306,10 +324,15 @@ public enum BelfryCLI {
             }
             return try await remote.run(verb.name, parsed, json: json, context: context)
         }
-        if parsed.has("detached") { throw UsageError("--detached needs --host") }
-
         let flagInstance = parsed.value("instance")
         let envInstance = context.environment[BelfryInstanceRegistry.instanceEnvironment].flatMap { $0.isEmpty ? nil : $0 }
+        let explicitSocket = parsed.value("socket").map { !$0.isEmpty } ?? false
+        if !targetsServer, !explicitSocket, flagInstance == nil, ClientOnly.needsLocalServer(verb.name), !context.hasLocalServer() {
+            if verb.name == "list" { return try await ClientOnly.listDefaultHost(parsed, json: json, context: context) }
+            throw ClientOnly.refusal(verb.name, parsed: parsed, context: context)
+        }
+        if parsed.has("detached") { throw UsageError("--detached needs --host") }
+
         func socketPath(of tag: String) throws -> String {
             do {
                 guard let instance = try context.registry.instance(tag) else {

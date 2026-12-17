@@ -178,6 +178,32 @@ control. Each case prints the command that returns to it. Each terminal gets a s
 lowest one free on that server, which it keeps until it is forgotten. Its shell sees the number
 as `BELFRY_TERMINAL_NUMBER`, and the server's name as `BELFRY_HOST`.
 
+## A machine without a server (issue 0157)
+
+A laptop that reaches its Mac minis and Raspberry Pis may never run belfry-host; `belfry` alone
+serves it. The CLI counts a server as set up here when something is at the default socket or the
+instance registry lists any instance (prod's or beta's data folder, a configured instance, a
+running alpha or gamma). It only checks files: it never connects, starts or creates anything to
+find out. `--socket`, `--instance`, `BELFRY_SOCKET` or `BELFRY_INSTANCE` name a server, so with
+any of them every verb asks it as before.
+
+With no server here:
+
+| Verbs | Needs | Without a server here |
+|---|---|---|
+| `hosts`, `attach`, `control`, `observe`, `list --host` | paired hosts | work as always |
+| `list` | either | lists the default paired host's terminals (the only one when there is one); with none paired, or several and no default, says to pair one or to pass `--host` / run `hosts default <name>` |
+| `diagnostics`, `pair`, `devices`, `handoff`, `server`, `web`, `status` (no id) | this machine's server | exit 1: "There is no Belfry server on this Mac. `belfry pair` manages a server here; to reach other machines use `belfry hosts`, then ..." |
+| `info`, `create`, `output`, `send`, `wait`, `attention`, `status <id>`, `label`, `tag`, `describe`, `signal`, `disconnect`, `close`, `forget` | this machine's server | exit 1, the same, "works on the processes of a server here" |
+| `instances`, `urls` | the registry only | say there is no Belfry server on this Mac and point at `hosts` |
+| `instance create`, `app open` | the registry, Belfry.app | unchanged: `instance create` is how a server is set up here; `app open` says when Belfry.app isn't installed |
+| `capabilities`, `help`, `context`, `--help`, `--version` | nothing | work anywhere |
+
+`belfry` with no arguments prints the same as `--help` and exits 2 (usage). On a machine without a server
+both, and `capabilities`, lead with the paired-host verbs under "paired hosts", then this CLI's
+own, then the server verbs under "a Belfry server on this Mac (none here)". Where the remote verbs
+aren't built (Linux), the refusals say this CLI can't reach other machines.
+
 ## Instances (issue 0096)
 
 One machine can run several belfry-hosts, each a named **instance**: `prod`, `beta`, or any tag

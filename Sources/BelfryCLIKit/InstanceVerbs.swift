@@ -156,7 +156,7 @@ extension Command {
         try noExtraPositionals(0)
         let entries = await entries(context.registry.all())
         if json { return try BelfryCLI.encode(entries) }
-        guard !entries.isEmpty else { return "no instances in \(context.registry.root.path)\n" }
+        guard !entries.isEmpty else { return noServers }
         let header = ["TAG", "STATE", "VERSION", "PID", "UP", "PORTS", "TERMINALS", "DEVICES"]
         let rows = entries.map { entry -> [String] in
             let api: String = entry.apiOff == true ? "off" : String(entry.ports.api)
@@ -222,6 +222,7 @@ extension Command {
                                         note: note))
         }
         if json { return try BelfryCLI.encode(tag == nil ? AnyEncodable(results) : AnyEncodable(results[0])) }
+        if results.isEmpty { return noServers }
         var lines: [String] = []
         for result in results {
             lines.append("\(result.tag) (\(result.state.rawValue))")
@@ -258,6 +259,12 @@ extension Command {
             if let note = result.note { lines.append("  note: \(Format.oneLine(note))") }
         }
         return lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")
+    }
+
+    /// What `instances` and `urls` say on a machine with no server (issue 0157).
+    var noServers: String {
+        let hosts = context.remote == nil ? "" : "; `\(context.cliName) hosts` lists the paired hosts this one reaches"
+        return "no Belfry server on \(ClientOnly.machine(context)) (no instances in \(context.registry.root.path))\(hosts)\n"
     }
 
     private func entryPort(_ web: InstanceURLs.Web) -> String {
