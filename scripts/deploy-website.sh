@@ -9,13 +9,15 @@
 #
 #   -n, --dry-run   rsync -n: list what would be sent, change nothing
 #   --dest DEST     rsync destination instead of the target (host:path, or a local directory)
-#   --check         only check the site (links, assets, appcast); copy nothing
+#   --check         only check the site (links, assets, appcast, CLI manifests); copy nothing
 #
 # Before copying it checks that every internal link and asset in the pages, sitemap.xml,
-# robots.txt and llms.txt resolves to a file in website/ (a missing downloads/*.dmg is a warning
-# only: older DMGs live on the server alone), that every page's tags nest and its ids are unique,
-# that appcast.xml and sitemap.xml are well-formed XML, and that every file is world-readable.
-# Any failure stops it.
+# robots.txt and llms.txt resolves to a file in website/ (a missing downloads/*.dmg or *.zip is a
+# warning only: older downloads live on the server alone), that every page's tags nest and its ids
+# are unique, that appcast.xml and sitemap.xml are well-formed XML, that every CLI manifest
+# (downloads/belfry*-cli.json, issue 0159) passes scripts/check-cli-manifest.sh (its zip missing is
+# a warning; present, its SHA-256 must match), and that every file is world-readable. Any failure
+# stops it.
 #
 # website/.deploy-hold holds the whole site: while it exists a real deploy is refused (its text
 # says why), and a dry run warns. It is never copied, nor are README.md, .gitkeep and editor
@@ -171,7 +173,7 @@ def check(page_rel, ref, line):
     _, rel, fragment = resolved
     where = f"{page_rel}:{line}"
     if not (site / rel).is_file():
-        if rel.startswith("downloads/") and rel.endswith(".dmg"):
+        if rel.startswith("downloads/") and rel.endswith((".dmg", ".zip")):
             warnings.append(f"{where}: {rel} is not in website/ (fine once it is on the server)")
         else:
             failures.append(f"{where}: {ref} -> {rel} does not exist")
@@ -211,6 +213,16 @@ print(f"OK: {len(pages)} pages nest their tags, {checked} internal references re
 PY
 then
     print -u2 "error: the site check failed; nothing deployed"
+    exit 1
+fi
+
+# The CLI manifests Batty's Settings reads (docs/batty-integration.md, "Installing the CLI").
+manifest_failed=0
+for manifest in "$SITE_DIR"/downloads/belfry*-cli.json(N); do
+    "$SCRIPT_DIR/check-cli-manifest.sh" "$manifest" || manifest_failed=1
+done
+if (( manifest_failed )); then
+    print -u2 "error: a CLI manifest in website/downloads is wrong; nothing deployed"
     exit 1
 fi
 

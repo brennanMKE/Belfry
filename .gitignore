@@ -9,3 +9,4 @@ DerivedData/
 App/build/
 dist/
 *.dmg
+website/downloads/*.zip

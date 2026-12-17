@@ -229,6 +229,23 @@ final class CLIFixture: Sendable {
         let (prod, _) = await run(["help", "wait"], variant: .prod)
         #expect(prod.stdout.hasPrefix("usage: belfry wait"))
     }
+
+    /// Batty compares this line with the CLI manifest's version (issue 0159): exactly one line,
+    /// `<cli> X.Y.Z`, nothing on stderr, whatever the environment.
+    @Test(arguments: [BelfryVariant.prod, .beta]) func versionIsOneParseableLine(_ variant: BelfryVariant) async throws {
+        let name = variant == .prod ? "belfry" : "belfry-beta"
+        #expect(BelfryVersion.string.wholeMatch(of: /\d+\.\d+\.\d+/) != nil)
+        for env in [[:], ["BELFRY_SOCKET": "/tmp/x/b.sock"], ["BELFRY_TERMINAL_ID": "t1"]] {
+            for flag in ["--version", "-v"] {
+                let (output, paths) = await run([flag], variant: variant, env: env)
+                #expect(output.exitCode == .ok)
+                #expect(output.stdout == "\(name) \(BelfryVersion.string)\n")
+                #expect(output.stdout.wholeMatch(of: /belfry(-beta)? \d+\.\d+\.\d+\n/) != nil)
+                #expect(output.stderr.isEmpty)
+                #expect(paths.isEmpty)
+            }
+        }
+    }
 }
 
 /// Every verb runs twice: in-process, and over a real local-tier Unix socket with the real client.

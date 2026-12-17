@@ -10,7 +10,7 @@
 #                                       key). Output: dist/Belfry-<version>.dmg and its dSYMs,
 #                                       and dist/belfry-cli-<version>.zip (the CLI alone, for Macs
 #                                       that never run a server; notarized, not stapled) with its
-#                                       .sha256.
+#                                       .sha256, and dist/belfry-cli.json (its manifest).
 #   scripts/release.sh --no-notarize    the owner's: the same, Developer ID signed, but not
 #                                       submitted to Apple (a signing check; not distributable)
 #   scripts/release.sh --dry-run        anyone, agents included: the same pipeline signed ad hoc
@@ -34,6 +34,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=release-lib.sh
 source "$SCRIPT_DIR/release-lib.sh"
+# shellcheck source=website-target.sh
+source "$SCRIPT_DIR/website-target.sh"
 REPO="$RELEASE_REPO"
 
 dry_run=0
@@ -384,6 +386,25 @@ if (( dry_run )); then cli_mode=(--adhoc); elif (( !notarize )); then cli_mode=(
 cli_sha=$(awk '{ print $1 }' "$cli_zip.sha256")
 echo "    SHA-256 $cli_sha ($(basename "$cli_zip").sha256)"
 
+# The manifest Batty's Settings reads to offer the current CLI (issue 0159), served beside the zip
+# on the website. Each variant's manifest names only its own binary.
+step "Writing the CLI manifest"
+cli_manifest="$dist/$cli_name-cli.json"
+cli_url="$BELFRY_WEBSITE_URL/downloads/$(basename "$cli_zip")"
+cat > "$cli_manifest" <<EOF
+{
+  "version": "$version",
+  "url": "$cli_url",
+  "sha256": "$cli_sha",
+  "minimumMacOS": "15.0",
+  "teamID": "$BELFRY_TEAM_ID",
+  "binary": "$cli_name"
+}
+EOF
+"$SCRIPT_DIR/check-cli-manifest.sh" --require-zip --zip "$cli_zip" "$cli_manifest" \
+    || die "the CLI manifest failed its checks (FAIL lines above)"
+echo "    $cli_manifest"
+
 if (( !dry_run )); then
     # Leaving a Release Belfry.app on disk lets LaunchServices pick it for co.sstools.Belfry.
     rm -rf "$export_dir"
@@ -393,6 +414,7 @@ echo
 echo "Done: $dmg"
 echo "      $dsym_zip ($(basename "$dsym_txt") has the UUIDs)"
 echo "      $cli_zip (SHA-256 $cli_sha)"
+echo "      $cli_manifest (for website/downloads, beside the zip)"
 echo "      $app_name $version, build $build_number"
 if [[ $variant == prod ]]; then
     echo

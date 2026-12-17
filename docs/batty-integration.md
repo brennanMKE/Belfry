@@ -1344,6 +1344,66 @@ terminals stay `running` (never `lost`) and `ServerInfo.instanceID` is carried (
 carried: rate-limit buckets (a hand-off resets them), an open pairing window, the setup code. **Batty:** treat close reason "server restarting" as
 "reconnect", like a dropped connection; ids, secrets and labels are unchanged.
 
+## Installing the CLI (issue 0159, Batty #0981)
+
+A Mac that only reaches other machines' servers needs `belfry`, not Belfry.app. Each release puts
+the CLI alone on the website, beside the DMGs, with a manifest that says which version is current:
+
+| Variant | Manifest | Zip | Binary |
+|---|---|---|---|
+| prod | `https://belfry.sstools.co/downloads/belfry-cli.json` | `belfry-cli-X.Y.Z.zip` | `belfry` |
+| Beta | `https://belfry.sstools.co/downloads/belfry-beta-cli.json` | `belfry-beta-cli-X.Y.Z.zip` | `belfry-beta` |
+
+```json
+{"version": "0.3.0", "url": "https://belfry.sstools.co/downloads/belfry-cli-0.3.0.zip",
+ "sha256": "<64 lowercase hex>", "minimumMacOS": "15.0", "teamID": "XV8BAAVZ6V", "binary": "belfry"}
+```
+
+What Belfry promises (checked by `scripts/check-cli-manifest.sh` in `release.sh` and in
+`deploy-website.sh --check` before every deploy):
+
+- Every key above is always present, a string, and keeps its meaning; keys may be added, never
+  dropped or renamed. `teamID` is always there.
+- `url` is always `https://belfry.sstools.co/downloads/<binary>-cli-<version>.zip`: HTTPS, on
+  belfry.sstools.co, naming the manifest's own version.
+- `belfry-cli.json` only ever names `belfry` and `belfry-beta-cli.json` only `belfry-beta`, never
+  across variants, and the zip holds exactly one file, named `binary`.
+- `sha256` is the SHA-256 of the zip.
+- The binary is universal (arm64, x86_64), signed with Developer ID by team `XV8BAAVZ6V`, hardened
+  runtime, notarized (not stapled: a bare binary can't hold a ticket; Gatekeeper checks online).
+- `<binary> --version` prints exactly one line, `<binary> X.Y.Z` and a newline, on stdout, exit 0,
+  nothing on stderr, in any environment (pinned by `CLIVariantTests.versionIsOneParseableLine`).
+
+What Batty does (Settings only):
+
+1. **Only when the user asks** there (with Remote Terminals opted in): fetch the variant's manifest
+   over HTTPS. Never in the background, never at launch.
+2. **Compare** `version` with the installed `<binary> --version` (parse the one line; anything
+   else, or no binary on the PATH, counts as not installed). Offer the install only when the
+   manifest's version is greater, or nothing is installed. Refuse a manifest whose `binary` isn't
+   the variant's name, or whose `url` isn't on `https://belfry.sstools.co/downloads/`.
+3. **Download** the zip over HTTPS to a private temporary folder.
+4. **Verify** before installing, and stop on any failure: the zip's SHA-256 equals `sha256`; it
+   holds exactly one file, named `binary`; `codesign --verify --strict <file>` passes; `codesign
+   -dv <file>` reports `TeamIdentifier=XV8BAAVZ6V` (compare with the manifest's `teamID` and with
+   the team Batty has built in: both must match); the unpacked `<file> --version` prints
+   `<binary> <version>` with the manifest's version.
+5. **Where it goes**: `/usr/local/bin/<binary>`, with the user's admin consent (the system
+   authorization prompt), as a regular file, mode 755.
+6. **Never replace**:
+   - a Homebrew-managed `belfry`: anything in `/opt/homebrew/bin` or under `/usr/local/Cellar`, or
+     a symlink (at the install path or the one found on the PATH) whose target is in a Cellar.
+     Say "Installed with Homebrew: run `brew upgrade belfry`" (`belfry-beta` for Beta) instead;
+   - a symlink into a Belfry.app (`.../Belfry.app/Contents/Helpers/belfry` or `Belfry Beta.app`):
+     Belfry.app's own Settings > Command Line made it, and it follows the app's updates. Say
+     "Installed by Belfry.app; it updates with the app";
+   - any other symlink, or a file that isn't a Mach-O signed by team `XV8BAAVZ6V`: say what is
+     there and leave it.
+   Replacing a regular file signed by `XV8BAAVZ6V` (an earlier install from this manifest) is fine.
+7. Belfry.app's own installer treats a regular file at `/usr/local/bin/belfry` as not its own and
+   won't replace it (`CLIInstaller.State.blockedByFile`); a user who later installs Belfry.app
+   removes Batty's copy first. Batty's Settings should say so next to the install.
+
 ## Builds
 
 Universal (arm64 + x86_64) Release at `-O`, Swift 6 language mode, macOS 15. Batty pins a pushed
@@ -1758,6 +1818,13 @@ revision of https://github.com/brennanMKE/Belfry.
     window and notifications show only the PIN.
   **Batty changes:** none beyond #0936, which is PIN-only and no longer calls `BelfryPairing` or
   the code routes.
+
+- 2026-12-17 (#0159): the standalone CLI manifest, see "Installing the CLI":
+  `https://belfry.sstools.co/downloads/belfry-cli.json` and `belfry-beta-cli.json` (`version`,
+  `url`, `sha256`, `minimumMacOS`, `teamID`, `binary`), written by `release.sh` and checked before
+  every deploy; `belfry --version` pinned to one line. No API or wire change. The manifest is live
+  once the owner deploys the first release that has it. **Batty changes (#0981):** the Settings
+  install described there.
 
 ## Later: multiplexed connection
 
