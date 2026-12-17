@@ -1,7 +1,8 @@
 # Releasing Belfry.app
 
 The checklist for a release of Belfry.app: a Developer ID signed, notarized, stapled DMG that
-Gatekeeper accepts on a Mac that has never seen it, offered to installed copies by Sparkle. The
+Gatekeeper accepts on a Mac that has never seen it, offered to installed copies by Sparkle, plus
+the `belfry` CLI on its own, for Macs that only reach other machines' servers. The
 first release is **0.1.0**. The tag `vX.Y.Z` names both the app release and the Swift package
 version (`BelfryVersion.string`).
 
@@ -13,13 +14,15 @@ generates the gitignored `App/Belfry.xcodeproj`, and every script regenerates it
 | Script | What it does | Who |
 |---|---|---|
 | `scripts/preflight.sh` | Every release gate: credentials, build and tests, versions, Sparkle, website, working tree. `--credentials-only` for "can this Mac release". Reads only. | anyone; `--check-sparkle-key` is the owner's |
-| `scripts/release.sh` | Archive, export, re-sign the helpers, check every signature, keep the dSYMs, DMG, notarize, staple, verify, print the appcast item. | the owner; `--dry-run` anyone |
+| `scripts/release.sh` | Archive, export, re-sign the helpers, check every signature, keep the dSYMs, DMG, notarize, staple, verify, the standalone CLI zip (notarized), print the appcast item. | the owner; `--dry-run` anyone |
 | `scripts/check-signatures.sh` | Checks every piece of code in an app one by one (used by `release.sh` and `verify-dmg.sh`). | anyone |
 | `scripts/verify-dmg.sh` | Gatekeeper, notarization, stapling, the quarantined-download case, and every signature in the app. Reads only. | anyone |
+| `scripts/check-cli-zip.sh` | The standalone CLI zip: one file, universal, signed (Developer ID, hardened runtime, timestamp), runs outside the app, and Gatekeeper sees its notarization (online). `--signed-only`, `--adhoc`. Reads only. | anyone |
 | `scripts/appcast-item.sh` | The Sparkle `<item>`, made from the DMG. Signing reads the Sparkle key. | the owner; `--dry-run` anyone |
 | `scripts/build-number.sh` | The build number a release would get now, against the appcast's newest. | anyone |
 | `scripts/tag-release.sh` | Annotated `vX.Y.Z` tag from `MARKETING_VERSION`; asks before pushing. | the owner (pushing) |
 | `scripts/test-signature-checks.sh` | Proves `check-signatures.sh` catches an unsigned helper, a helper without hardened runtime, an unlisted helper and ad hoc code. | anyone |
+| `scripts/test-cli-zip-checks.sh` | Proves `check-cli-zip.sh` catches an unsigned binary, no hardened runtime, one architecture, an extra file, a wrong version and ad hoc code. | anyone |
 | `App/build.sh package` | Hands over to `release.sh` (`--sign` → Developer ID, `--notarize` → notarized, neither → `--dry-run`). | as `release.sh` |
 
 The website (`website/`, its `appcast.xml` and `downloads/`, and `scripts/deploy-website.sh`) is
@@ -34,7 +37,7 @@ Developer ID identity, never contact Apple's notary service, never push, tag, de
 |---|---|
 | `swift build`, `swift test`, `App/build.sh build prod --release` | agent |
 | `scripts/preflight.sh` (any flags but `--check-sparkle-key`) | agent |
-| `scripts/release.sh --dry-run`, `scripts/appcast-item.sh --dry-run`, `scripts/verify-dmg.sh`, `scripts/test-signature-checks.sh` | agent |
+| `scripts/release.sh --dry-run`, `scripts/appcast-item.sh --dry-run`, `scripts/verify-dmg.sh`, `scripts/check-cli-zip.sh`, `scripts/test-signature-checks.sh`, `scripts/test-cli-zip-checks.sh` | agent |
 | Confirming the bundle ids, making the Sparkle key, pasting its public key | **owner** |
 | `scripts/release.sh` (signs with Developer ID, notarizes) and `--no-notarize` | **owner** |
 | `scripts/appcast-item.sh` without `--dry-run` (reads the Sparkle private key) | **owner** |
@@ -158,7 +161,11 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
    ```bash
    scripts/release.sh --dry-run
    scripts/test-signature-checks.sh <the printed build folder>/release-prod/Export/Belfry.app
+   scripts/test-cli-zip-checks.sh <the printed dist folder>/belfry-cli-X.Y.Z.zip
    ```
+
+   Before the version is bumped past the appcast's newest, a prod dry run stops at the version
+   gate; `--beta` runs the whole pipeline (it makes `belfry-beta-cli-X.Y.Z.zip`).
 
 4. **Release** (**owner**, from a clean `main`):
 
@@ -175,6 +182,8 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
    - `dist/Belfry-X.Y.Z-<build>-dSYM.zip` and `.txt` (every dSYM, the helpers' included, and
      their UUIDs). Keep them with the release: they're the only way to symbolicate a crash report.
      The archive is also copied to `~/Library/Developer/Xcode/Archives/`.
+   - `dist/belfry-cli-X.Y.Z.zip` and `dist/belfry-cli-X.Y.Z.zip.sha256`: the CLI alone (see
+     "The standalone CLI" below).
    - the appcast item (signed with the Sparkle key).
 
    `scripts/release.sh --no-notarize` does all but notarization: a signing check, not
@@ -206,9 +215,42 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
 10. **GitHub release** (**owner**): from the website copy, so both places serve the same file:
 
     ```bash
-    gh release create vX.Y.Z website/downloads/Belfry-X.Y.Z.dmg --repo brennanMKE/Belfry \
+    gh release create vX.Y.Z website/downloads/Belfry-X.Y.Z.dmg dist/belfry-cli-X.Y.Z.zip \
+        dist/belfry-cli-X.Y.Z.zip.sha256 --repo brennanMKE/Belfry \
         --verify-tag --title "X.Y.Z" --notes-file dist/release-notes-X.Y.Z.md
     ```
+
+## The standalone CLI
+
+A Mac that only reaches other machines' servers (a MacBook driving Mac minis and Raspberry Pis)
+needs `belfry`, not Belfry.app. `release.sh` makes `dist/belfry-cli-X.Y.Z.zip` (with `--beta`,
+`belfry-beta-cli-X.Y.Z.zip`) holding one file, `belfry` (`belfry-beta`), taken from the exported
+app's `Contents/Helpers` after the re-sign and `check-signatures.sh`: the same bytes the app ships,
+universal (arm64, x86_64), Developer ID, hardened runtime, secure timestamp, no entitlements (its
+device key is a Secure Enclave blob in a file, `FileDeviceKeyStore`, which needs none). It links
+only system libraries and finds nothing beside itself it can't do without: away from the app,
+`belfry-host` isn't found beside it and verbs that start a server fall back to the name on PATH.
+
+- **Notarized, not stapled.** `notarytool submit --wait` sends the zip with the same profile as the
+  DMG. A bare Mach-O has nowhere to hold a ticket, so there is no staple step: Gatekeeper looks the
+  ticket up online the first time a quarantined copy runs. A Mac that's offline at that moment
+  can't confirm it and refuses a quarantined copy; Homebrew installs don't quarantine.
+- **Checked** by `check-cli-zip.sh`: one top-level entry, universal, `codesign --verify --strict`,
+  hardened runtime, Developer ID authority and team, timestamp, no `get-task-allow`, no
+  `@rpath` loads, `--version` prints the release's version when run from a temporary folder, and
+  `spctl --assess --type execute` reports `source=Notarized Developer ID` (spctl calls any command
+  line tool "rejected... does not seem to be an app"; the source line is what shows the ticket).
+  A `--no-notarize` run checks the signatures only; a dry run makes the same zip signed ad hoc and
+  checks it with `--adhoc`.
+- **SHA-256** is printed and written to `<zip>.sha256` (`shasum -a 256` format): the Homebrew
+  formula needs it.
+- **Published** with the release (owner): attached to the GitHub release with its `.sha256`
+  (step 10). The Homebrew formula (issue 0156) points its `url` at that asset and its `sha256` at
+  the hash; 0156 also decides whether the website serves a copy. Beta zips are never published.
+- **Recovery**: rejected: `xcrun notarytool log <id> --keychain-profile sstools-notary`; the DMG is
+  already done, so fix and re-run `release.sh` (new build number), or, if only the CLI check
+  failed on the Gatekeeper source right after acceptance, re-run `scripts/check-cli-zip.sh
+  dist/belfry-cli-X.Y.Z.zip` once the ticket has propagated.
 
 ## First release (0.1.0) extras
 

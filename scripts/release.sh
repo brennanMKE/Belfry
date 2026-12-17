@@ -7,7 +7,10 @@
 #                                       and sign the DMG, notarize (keychain profile
 #                                       $BELFRY_NOTARY_PROFILE, default sstools-notary), staple,
 #                                       verify, and print the appcast item (signs with the Sparkle
-#                                       key). Output: dist/Belfry-<version>.dmg and its dSYMs.
+#                                       key). Output: dist/Belfry-<version>.dmg and its dSYMs,
+#                                       and dist/belfry-cli-<version>.zip (the CLI alone, for Macs
+#                                       that never run a server; notarized, not stapled) with its
+#                                       .sha256.
 #   scripts/release.sh --no-notarize    the owner's: the same, Developer ID signed, but not
 #                                       submitted to Apple (a signing check; not distributable)
 #   scripts/release.sh --dry-run        anyone, agents included: the same pipeline signed ad hoc
@@ -346,6 +349,41 @@ else
     "$SCRIPT_DIR/verify-dmg.sh" "$dmg"
 fi
 
+# --- Standalone CLI zip --------------------------------------------------------
+
+# A client-only Mac needs the CLI, not the server app (issue 0155). The binary is the one in the
+# app's Contents/Helpers, already re-signed and checked above. A bare Mach-O can't be stapled, so
+# the zip is notarized and Gatekeeper looks the ticket up online at first run.
+step "Making the standalone CLI zip"
+if [[ $variant == prod ]]; then cli_name=belfry; else cli_name=belfry-beta; fi
+cli_bin="$helpers/$cli_name"
+[[ -f "$cli_bin" ]] || die "no $cli_name in $app_name.app/Contents/Helpers"
+cli_zip="$dist/$cli_name-cli-$version.zip"
+cli_stage="$work/cli"
+rm -rf "$cli_stage" "$cli_zip" "$cli_zip.sha256"
+mkdir -p "$cli_stage"
+ditto "$cli_bin" "$cli_stage/$cli_name"
+ditto -c -k --norsrc "$cli_stage/$cli_name" "$cli_zip"
+echo "    $cli_zip"
+
+if (( notarize )); then
+    step "Notarizing the CLI zip (keychain profile $BELFRY_NOTARY_PROFILE; no stapling: a bare binary can't hold a ticket)"
+    notary_out=$(xcrun notarytool submit "$cli_zip" --keychain-profile "$BELFRY_NOTARY_PROFILE" --wait 2>&1) || true
+    echo "$notary_out" | sed 's/^/    /'
+    if ! grep -qE '^[[:space:]]*status: Accepted' <<< "$notary_out"; then
+        submission=$(echo "$notary_out" | awk '/^[[:space:]]*id:/ { print $2; exit }')
+        die "the CLI zip's notarization was not accepted. Log: xcrun notarytool log ${submission:-<id>} --keychain-profile $BELFRY_NOTARY_PROFILE"
+    fi
+fi
+
+step "Verifying the CLI zip"
+if (( dry_run )); then cli_mode=(--adhoc); elif (( !notarize )); then cli_mode=(--signed-only); else cli_mode=(); fi
+"$SCRIPT_DIR/check-cli-zip.sh" ${cli_mode[@]+"${cli_mode[@]}"} --name "$cli_name" --version "$version" "$cli_zip" \
+    || die "the CLI zip failed its checks (FAIL lines above)"
+(cd "$dist" && shasum -a 256 "$(basename "$cli_zip")" > "$(basename "$cli_zip").sha256")
+cli_sha=$(awk '{ print $1 }' "$cli_zip.sha256")
+echo "    SHA-256 $cli_sha ($(basename "$cli_zip").sha256)"
+
 if (( !dry_run )); then
     # Leaving a Release Belfry.app on disk lets LaunchServices pick it for co.sstools.Belfry.
     rm -rf "$export_dir"
@@ -354,6 +392,7 @@ fi
 echo
 echo "Done: $dmg"
 echo "      $dsym_zip ($(basename "$dsym_txt") has the UUIDs)"
+echo "      $cli_zip (SHA-256 $cli_sha)"
 echo "      $app_name $version, build $build_number"
 if [[ $variant == prod ]]; then
     echo
