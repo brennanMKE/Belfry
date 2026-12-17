@@ -1160,7 +1160,10 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   `.role(.observer)` as before. Treat `displaced` like losing control: don't reconnect on your own.
   A provider implements `PTYProvider.attach(_:role:ifUncontrolled:maxObservers:for:)` to do this;
   the default checks a snapshot first, which concurrent requests can get past, and demotes as before.
-  BattyHost should implement it.
+  `ShellProvider` implements it, and remote terminals (belfry-host, Belfry.app) go through it. Batty
+  today is only a Belfry client (its one `PTYProvider` is a test double), so it has nothing to
+  implement; a provider that serves its own PTYs through `BelfryServer` (the gateway design in
+  docs/plan.md, "Local transport") must implement it. Clients, Batty included, handle `displaced`.
 - **Refusals** (never 403), JSON bodies (`BelfryLimitRefusal`):
   - `429 {"error":"terminal limit reached","limit":N,"active":N,"scope":"device"|"agent"|"server","usage":{...}}`
   - `429 {"error":"create rate limit","retryAfterSeconds":N,"usage":{...}}` with `Retry-After: N`
