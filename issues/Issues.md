@@ -310,3 +310,4 @@ Work milestones in order; the issue number is only filing order. Each issue's No
 | M5 Account binding | 0013 (four decisions pending) |
 | M6 Agent CLI | 0014 |
 | M7 Reconnect remote terminals | 0109 (done), 0110, 0111; Batty side in Batty docs/design/remote-reconnect-ui.md |
+| M8 CLI without a server | 0155, 0157, 0156, 0158 (in that order); bundling `belfry` in Batty is a Batty follow-up |
