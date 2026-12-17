@@ -37,5 +37,18 @@ import Testing
         let result = await BelfryCLI.run(["hosts", "remove", "yoyo"], context: context)
         #expect(result.stdout.hasPrefix("removed yoyo; unpair this machine"))
     }
+
+    /// A client-only Mac's first run says how to pair; `--json` stays an empty list.
+    @Test func listingNoHostsSaysHowToPair() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("belfry-hosts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let context = CLIContext(environment: ["BELFRY_CLIENT_HOME": folder.path], remote: RemoteRunner())
+        let result = await BelfryCLI.run(["hosts"], context: context)
+        #expect(result.exitCode == .ok)
+        #expect(result.stdout.hasPrefix("no hosts paired yet; run `belfry pair` on the host, then `belfry hosts pair <host>:<port>` here"))
+        let json = await BelfryCLI.run(["hosts", "--json"], context: context)
+        #expect(json.exitCode == .ok)
+        #expect(!json.stdout.contains("no hosts paired"))
+    }
 }
 #endif

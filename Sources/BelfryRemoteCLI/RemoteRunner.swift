@@ -43,7 +43,9 @@ struct Remote {
         case "list":
             guard positionals.isEmpty else { throw UsageError("unexpected \(positionals[0])") }
             if json { return try encode(hosts) }
-            guard !hosts.hosts.isEmpty else { return "" }
+            guard !hosts.hosts.isEmpty else {
+                return "no hosts paired yet; run `\(cli) pair` on the host, then `\(cli) hosts pair <host>:<port>` here\n"
+            }
             let rows = [["NAME", "ADDRESS", "KEY", "PAIRED", "DEFAULT"]] + hosts.hosts.map { host in
                 [host.name, host.url.absoluteString, String(host.keyHash.prefix(8)),
                  ISO8601DateFormatter().string(from: host.pairedAt), host.name == hosts.defaultHost ? "yes" : ""]
