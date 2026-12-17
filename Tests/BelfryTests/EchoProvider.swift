@@ -178,11 +178,20 @@ actor EchoProvider: LocalPTYProvider {
             beforeAttach = nil
             await body()
         }
-        return try attach(id, role: role, ifUncontrolled: false, for: client)
+        return try attach(id, role: role, ifUncontrolled: false, maxObservers: nil, for: client)
     }
 
     func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment {
-        try attach(id, role: .controller, ifUncontrolled: true, for: client)
+        try attach(id, role: .controller, ifUncontrolled: true, maxObservers: nil, for: client)
+    }
+
+    func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, maxObservers: Int,
+                for client: ClientIdentity) async throws -> any TerminalAttachment {
+        if let body = beforeAttach {
+            beforeAttach = nil
+            await body()
+        }
+        return try attach(id, role: role, ifUncontrolled: ifUncontrolled, maxObservers: Optional(maxObservers), for: client)
     }
 
     nonisolated var attachesIfUncontrolled: Bool { true }
@@ -191,21 +200,29 @@ actor EchoProvider: LocalPTYProvider {
 
     func outputOffset(of id: String) async -> UInt64? { terminals[id]?.outputOffset }
 
-    private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, for client: ClientIdentity) throws
-        -> any TerminalAttachment {
+    private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, maxObservers: Int?,
+                        for client: ClientIdentity) throws -> any TerminalAttachment {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
         guard terminal.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
         if ifUncontrolled, terminal.controller != nil, !client.isController(of: terminal.info) {
             throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
         }
+        let full = maxObservers.map { terminal.info.observerCount >= $0 } ?? false
+        if role == .observer, full, let maxObservers { throw PTYProviderError.tooManyObservers(id, max: maxObservers) }
         let grid = TerminalGrid(columns: UInt16(terminal.info.columns), rows: UInt16(terminal.info.rows),
                                 pixelWidth: UInt16(terminal.info.pixelWidth), pixelHeight: UInt16(terminal.info.pixelHeight))
         let attachment = EchoAttachment(provider: self, terminal: id, role: role, replay: terminal.scrollback,
                                         replayEndOffset: terminal.outputOffset, grid: grid, statusReport: terminal.info.statusReportIfSet)
         if role == .controller {
-            if let previous = terminal.controller, let demoted = terminal.attachments[previous] {
-                demoted.setRole(.observer)
-                demoted.continuation.yield(.role(.observer))
+            if let previous = terminal.controller, let replaced = terminal.attachments[previous] {
+                if full {
+                    terminal.attachments[previous] = nil
+                    replaced.continuation.yield(.error(BelfryCloseReason.displaced))
+                    replaced.continuation.finish()
+                } else {
+                    replaced.setRole(.observer)
+                    replaced.continuation.yield(.role(.observer))
+                }
             }
             terminal.controller = attachment.id
             terminal.info.controller = client.deviceName

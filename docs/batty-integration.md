@@ -1151,7 +1151,16 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   active limits pass; refused creates spend none. Tokens are not refunded when the provider fails.
 - **Observers:** at most 8 per terminal (the controller doesn't count). A further observer attach
   is refused like other stream refusals: one `error("terminal <id> already has 8 observers")`
-  frame, then close 1008 (the 409 class). Controller attaches are never refused by it.
+  frame, then close 1008 (the 409 class). Controller attaches are never refused by it. The provider
+  checks the cap in the same step as the attach (issue 0154), on every transport, so concurrent
+  observer requests for the last slot get exactly one attachment and the rest the refusal above.
+  A controller that takes over a terminal already at the cap doesn't demote the old controller: that
+  stream gets a last `error("control taken; the terminal has no room for another observer")` frame
+  (`BelfryCloseReason.displaced`) and closes 1008. With room, the old controller is demoted with
+  `.role(.observer)` as before. Treat `displaced` like losing control: don't reconnect on your own.
+  A provider implements `PTYProvider.attach(_:role:ifUncontrolled:maxObservers:for:)` to do this;
+  the default checks a snapshot first, which concurrent requests can get past, and demotes as before.
+  BattyHost should implement it.
 - **Refusals** (never 403), JSON bodies (`BelfryLimitRefusal`):
   - `429 {"error":"terminal limit reached","limit":N,"active":N,"scope":"device"|"agent"|"server","usage":{...}}`
   - `429 {"error":"create rate limit","retryAfterSeconds":N,"usage":{...}}` with `Retry-After: N`

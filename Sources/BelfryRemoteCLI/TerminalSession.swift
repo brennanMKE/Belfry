@@ -78,6 +78,8 @@ struct TerminalSession {
                     return .controlTaken
                 case .error(BelfryCloseReason.detached):
                     return .detachedThere
+                case .error(BelfryCloseReason.displaced):
+                    return .controlTaken
                 case .error(let message):
                     lastError = message
                 default:

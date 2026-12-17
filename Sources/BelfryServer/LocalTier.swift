@@ -163,7 +163,8 @@ public struct LocalTier: Sendable {
         return try await TerminalOutputReader.read(id, request, from: provider)
     }
 
-    /// Attaches after the `creatorOnly` check for a controller. The caller sends
+    /// Attaches after the `creatorOnly` check for a controller, holding the terminal to the
+    /// limiter's `maxObservers` (`PTYProvider.attach(_:role:ifUncontrolled:maxObservers:for:)`). The caller sends
     /// `openingFrames(for:)` before the attachment's live frames. With `ifUncontrolled` (a
     /// controller only), throws `PTYProviderError.controlled` when another client controls it;
     /// `client`'s own control is taken (`PTYProvider.attachIfUncontrolled`). With `replay`, throws
@@ -174,12 +175,10 @@ public struct LocalTier: Sendable {
         if ifUncontrolled, role != .controller { throw PTYProviderError.invalidRequest("ifUncontrolled needs role=controller") }
         if role == .controller {
             try await access.checkControl(id, by: client, secret: secret)
-        } else {
-            try await BelfryServer.checkObservers(id, provider: provider, max: limiter.limits.maxObservers)
         }
         try await BelfryServer.checkReplay(replay, id, provider: provider)
-        let attachment = ifUncontrolled ? try await provider.attachIfUncontrolled(id, for: client)
-            : try await provider.attach(id, role: role, for: client)
+        let attachment = try await provider.attach(id, role: role, ifUncontrolled: ifUncontrolled,
+                                                   maxObservers: limiter.limits.maxObservers, for: client)
         do {
             try BelfryServer.verifyReplay(replay, attachment)
         } catch {

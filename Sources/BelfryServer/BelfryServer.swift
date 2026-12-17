@@ -707,11 +707,11 @@ public struct BelfryServer: Sendable {
         guard request.since <= end else { throw sincePastEnd(request.since, end) }
     }
 
-    /// Refuses another observer on a terminal that already has `max`. An unknown id passes, for
-    /// `attach` to report.
+    /// Refuses another observer on a terminal that already has `max`, from a snapshot: only the
+    /// default capped `PTYProvider.attach` uses it. An unknown id passes, for `attach` to report.
     public static func checkObservers(_ id: String, provider: any PTYProvider, max: Int) async throws(PTYProviderError) {
         guard let terminal = await provider.terminals().first(where: { $0.id == id }), terminal.observerCount >= max else { return }
-        throw .conflict("terminal \(id) already has \(max) observers")
+        throw .tooManyObservers(id, max: max)
     }
 
     /// The terminal with `id` as the provider lists it.
@@ -726,7 +726,9 @@ public struct BelfryServer: Sendable {
     /// stream is registered under the client's key before it attaches, so unpairing can drop it;
     /// `ticket`, taken before the caller was checked, closes it when a drop came in between. A controller attach
     /// to a `creatorOnly` process is checked with `ProcessAccess.checkControl` and `secret`. An
-    /// observer past `maxObservers` is refused. With `ifUncontrolled=1`, a terminal another
+    /// observer past `maxObservers` is refused, by the provider in the attach step; a controller
+    /// that takes over a terminal at the cap detaches the old controller (1008,
+    /// `BelfryCloseReason.displaced`) instead of demoting it. With `ifUncontrolled=1`, a terminal another
     /// client controls is refused with 4002 (`BelfryCloseCode.controlled`) and nothing changes.
     /// With `since` (`StreamReplayRequest`), the stream opens with a `.replayPosition`; a bad
     /// value, a `since` past the terminal's output, or a provider without offsets is refused with
@@ -743,8 +745,6 @@ public struct BelfryServer: Sendable {
         do throws(PTYProviderError) {
             if role == .controller {
                 try await ProcessAccess(provider: provider).checkControl(id, by: client, secret: secret)
-            } else {
-                try await checkObservers(id, provider: provider, max: maxObservers)
             }
         } catch {
             try await refuse(socket, error)
@@ -776,9 +776,8 @@ public struct BelfryServer: Sendable {
         defer { registration.map { liveStreams?.unregister($0) } }
         let attachment: any TerminalAttachment
         do {
-            attachment = conditional ? try await provider.attachIfUncontrolled(id, for: client)
-                : try await provider.attach(id, role: role, for: client)
-        } catch let error as PTYProviderError where error.isControlled {
+            attachment = try await provider.attach(id, role: role, ifUncontrolled: conditional, maxObservers: maxObservers, for: client)
+        } catch let error as PTYProviderError where error.isControlled || error == .tooManyObservers(id, max: maxObservers) {
             try await refuse(socket, error)
             return
         } catch {
@@ -822,6 +821,8 @@ public struct BelfryServer: Sendable {
                 if case .error(BelfryCloseReason.detached) = last {
                     try await socket.close(code: WebSocketCloseCode(rawValue: UInt16(BelfryCloseCode.detached)),
                                            reason: BelfryCloseReason.detached)
+                } else if case .error(BelfryCloseReason.displaced) = last {
+                    try await socket.close(code: .policyViolation, reason: closeReason(BelfryCloseReason.displaced))
                 } else if case .error(let message) = last {
                     try await socket.close(code: .tryAgainLater, reason: closeReason(message))
                 } else {

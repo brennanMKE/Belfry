@@ -57,4 +57,8 @@ public enum BelfryCloseReason {
     public static let controlled = "controlled"
     /// With `BelfryCloseCode.detached`.
     public static let detached = "detached"
+    /// With `BelfryCloseCode.policy`: another client took control of a terminal that already had
+    /// its most observers, so this controller was detached instead of demoted (issue 0154). The
+    /// terminal keeps running; don't reconnect on your own.
+    public static let displaced = "control taken; the terminal has no room for another observer"
 }

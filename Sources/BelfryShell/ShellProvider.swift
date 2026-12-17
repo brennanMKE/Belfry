@@ -411,11 +411,16 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     public func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {
-        try attach(id, role: role, ifUncontrolled: false, for: client)
+        try attach(id, role: role, ifUncontrolled: false, maxObservers: nil, for: client)
     }
 
     public func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment {
-        try attach(id, role: .controller, ifUncontrolled: true, for: client)
+        try attach(id, role: .controller, ifUncontrolled: true, maxObservers: nil, for: client)
+    }
+
+    public func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, maxObservers: Int,
+                       for client: ClientIdentity) async throws -> any TerminalAttachment {
+        try attach(id, role: role, ifUncontrolled: ifUncontrolled, maxObservers: Optional(maxObservers), for: client)
     }
 
     public nonisolated var attachesIfUncontrolled: Bool { true }
@@ -481,21 +486,30 @@ public actor ShellProvider: LocalPTYProvider {
         sessions[id]?.outputOffset
     }
 
-    private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, for client: ClientIdentity) throws
-        -> any TerminalAttachment {
+    private func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, maxObservers: Int?,
+                        for client: ClientIdentity) throws -> any TerminalAttachment {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
         try checkHandingOff()
         if ifUncontrolled, session.controller != nil, !client.isController(of: session.info) {
             throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
         }
+        let full = maxObservers.map { session.info.observerCount >= $0 } ?? false
+        if role == .observer, full, let maxObservers { throw PTYProviderError.tooManyObservers(id, max: maxObservers) }
         let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback,
                                          replayEndOffset: session.outputOffset, grid: session.grid,
                                          statusReport: session.info.statusReportIfSet, limits: configuration.outputLimits)
         if role == .controller {
-            if let previous = session.controller, let demoted = session.attachments[previous] {
-                demoted.setRole(.observer)
-                send(.role(.observer), to: [previous], in: &session)
+            if let previous = session.controller, let replaced = session.attachments[previous] {
+                if full {
+                    session.attachments[previous] = nil
+                    replaced.outlet.yield(.error(BelfryCloseReason.displaced))
+                    replaced.outlet.finish()
+                    logger.notice("terminal \(id, privacy: .public): control taken at the observer limit; the old controller was detached")
+                } else {
+                    replaced.setRole(.observer)
+                    send(.role(.observer), to: [previous], in: &session)
+                }
             }
             session.controller = attachment.id
             session.info.controller = client.deviceName

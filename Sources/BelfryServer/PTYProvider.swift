@@ -80,6 +80,11 @@ public enum PTYProviderError: Error, Sendable, Equatable {
     var isControlled: Bool {
         if case .controlled = self { true } else { false }
     }
+
+    /// An observer refused because the terminal already has `max` (`TerminalLimits.maxObservers`).
+    public static func tooManyObservers(_ id: String, max: Int) -> PTYProviderError {
+        .conflict("terminal \(id) already has \(max) observers")
+    }
 }
 
 /// A change to a terminal's annotations, already validated and authorized by the server
@@ -113,7 +118,8 @@ public protocol PTYProvider: Sendable {
     /// Drops an exited terminal's record. Throws `conflict` while it is still running.
     func forget(_ id: String, by client: ClientIdentity) async throws
     /// Opens a stream and enforces one controller per terminal (a second controller demotes
-    /// the first with `.role(.observer)`). The replay snapshot and the live subscription must be
+    /// the first with `.role(.observer)`). Doesn't cap observers; the servers use the
+    /// `maxObservers` variant. The replay snapshot and the live subscription must be
     /// taken atomically, so no output is lost or repeated between them. A controller sets
     /// `TerminalInfo.controller` to `client.deviceName` and `controlledBy` to `client.creator`.
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment
@@ -127,6 +133,16 @@ public protocol PTYProvider: Sendable {
     /// throws `conflict`, since a check made apart from the attach could demote a controller
     /// that arrived in between.
     func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment
+    /// `attach`, or `attachIfUncontrolled` with `ifUncontrolled`, holding the terminal to
+    /// `maxObservers` observers in the same step as the attach (issue 0154), so concurrent
+    /// requests can't share one free slot. An observer past the cap throws
+    /// `PTYProviderError.tooManyObservers`. A controller is never refused: when the controller it
+    /// replaces can't become an observer, that attachment ends with a last
+    /// `.error(BelfryCloseReason.displaced)` frame (the server closes it with 1008) instead of
+    /// `.role(.observer)`. The servers attach through this. The default checks a snapshot of
+    /// `terminals()` before attaching, which a burst of requests can get past.
+    func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, maxObservers: Int,
+                for client: ClientIdentity) async throws -> any TerminalAttachment
     /// True when `attachIfUncontrolled` is implemented, so the server advertises
     /// `ServerCapability.streamIfUncontrolled`. The default is false.
     var attachesIfUncontrolled: Bool { get }
@@ -183,6 +199,12 @@ extension PTYProvider {
 
     public func attachIfUncontrolled(_ id: String, for client: ClientIdentity) async throws -> any TerminalAttachment {
         throw PTYProviderError.conflict("this server can't attach only when uncontrolled")
+    }
+
+    public func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, maxObservers: Int,
+                       for client: ClientIdentity) async throws -> any TerminalAttachment {
+        if role == .observer { try await BelfryServer.checkObservers(id, provider: self, max: maxObservers) }
+        return ifUncontrolled ? try await attachIfUncontrolled(id, for: client) : try await attach(id, role: role, for: client)
     }
 
     public var attachesIfUncontrolled: Bool { false }
