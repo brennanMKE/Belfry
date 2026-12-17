@@ -11,6 +11,9 @@ BELFRY_SPARKLE_ACCOUNT="Belfry"
 BELFRY_SPARKLE_SERVICE="https://sparkle-project.org"
 BELFRY_SITE="https://belfry.sstools.co"
 BELFRY_FEED_URL="${BELFRY_SITE}/appcast.xml"
+# The Homebrew tap (issue 0156): `brew install <tap>/belfry`. The owner's decision; the repo is
+# github.com/<owner>/homebrew-<name> for tap <owner>/<name>. Proposed, not yet created.
+BELFRY_HOMEBREW_TAP="${BELFRY_HOMEBREW_TAP:-brennanMKE/tap}"
 
 RELEASE_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_XCCONFIG="$RELEASE_REPO/App/Config/App.xcconfig"

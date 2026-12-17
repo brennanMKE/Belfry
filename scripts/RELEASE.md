@@ -25,6 +25,8 @@ generates the gitignored `App/Belfry.xcodeproj`, and every script regenerates it
 | `scripts/test-signature-checks.sh` | Proves `check-signatures.sh` catches an unsigned helper, a helper without hardened runtime, an unlisted helper and ad hoc code. | anyone |
 | `scripts/test-cli-zip-checks.sh` | Proves `check-cli-zip.sh` catches an unsigned binary, no hardened runtime, one architecture, an extra file, a wrong version and ad hoc code. | anyone |
 | `scripts/test-cli-manifest-checks.sh` | Proves `check-cli-manifest.sh` catches a cross-variant binary, a wrong hash, url or team, a missing key and malformed JSON. Needs no build. | anyone |
+| `scripts/homebrew-formula.sh` | Writes the Homebrew formula (`Formula/belfry.rb`, `belfry-beta.rb`) from a CLI manifest, into `dist/homebrew/` (`--output`). Writes only the file. | anyone; pushing it to the tap is the owner's |
+| `scripts/test-homebrew-formula.sh` | Proves `homebrew-formula.sh` writes a valid formula for each variant and none from a bad manifest (`--brew-style` also runs `brew style`). Needs no build. | anyone |
 | `App/build.sh package` | Hands over to `release.sh` (`--sign` → Developer ID, `--notarize` → notarized, neither → `--dry-run`). | as `release.sh` |
 
 The website (`website/`, its `appcast.xml` and `downloads/`, and `scripts/deploy-website.sh`) is
@@ -39,11 +41,12 @@ Developer ID identity, never contact Apple's notary service, never push, tag, de
 |---|---|
 | `swift build`, `swift test`, `App/build.sh build prod --release` | agent |
 | `scripts/preflight.sh` (any flags but `--check-sparkle-key`) | agent |
-| `scripts/release.sh --dry-run`, `scripts/appcast-item.sh --dry-run`, `scripts/verify-dmg.sh`, `scripts/check-cli-zip.sh`, `scripts/check-cli-manifest.sh`, `scripts/test-signature-checks.sh`, `scripts/test-cli-zip-checks.sh`, `scripts/test-cli-manifest-checks.sh` | agent |
+| `scripts/release.sh --dry-run`, `scripts/appcast-item.sh --dry-run`, `scripts/verify-dmg.sh`, `scripts/check-cli-zip.sh`, `scripts/check-cli-manifest.sh`, `scripts/test-signature-checks.sh`, `scripts/test-cli-zip-checks.sh`, `scripts/test-cli-manifest-checks.sh`, `scripts/homebrew-formula.sh`, `scripts/test-homebrew-formula.sh` | agent |
 | Confirming the bundle ids, making the Sparkle key, pasting its public key | **owner** |
 | `scripts/release.sh` (signs with Developer ID, notarizes) and `--no-notarize` | **owner** |
 | `scripts/appcast-item.sh` without `--dry-run` (reads the Sparkle private key) | **owner** |
 | Deploying the website | **owner** |
+| Creating the Homebrew tap repo, pushing a formula to it | **owner** |
 | Pushing the tag, `gh release create` | **owner** |
 
 ## Credentials
@@ -165,6 +168,7 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
    scripts/test-signature-checks.sh <the printed build folder>/release-prod/Export/Belfry.app
    scripts/test-cli-zip-checks.sh <the printed dist folder>/belfry-cli-X.Y.Z.zip
    scripts/test-cli-manifest-checks.sh
+   scripts/test-homebrew-formula.sh
    ```
 
    Before the version is bumped past the appcast's newest, a prod dry run stops at the version
@@ -227,10 +231,22 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
    https://belfry.sstools.co/downloads/belfry-cli.json` and the zip's url return 200. Batty's
    Settings offers the new CLI from then on.
 
-9. **Tag** (**owner** pushes): `scripts/tag-release.sh`, which tags `vX.Y.Z` (annotated) and asks
-   before pushing.
+9. **Homebrew tap** (**owner**: the tap is public; an agent only writes the formula): once the
+   zip's url returns 200, write the formula from the manifest and push it to the tap:
 
-10. **GitHub release** (**owner**): from the website copy, so both places serve the same file:
+   ```bash
+   scripts/homebrew-formula.sh dist/belfry-cli.json    # dist/homebrew/Formula/belfry.rb
+   ```
+
+   Copy `Formula/belfry.rb` into a clone of the tap repo, run `brew style Formula/belfry.rb` there,
+   commit `belfry X.Y.Z` and push. Then `brew update && brew upgrade brennanMKE/tap/belfry` (or
+   `brew install` the first time), `brew test belfry` and `brew audit --strict belfry`. Users get
+   it with `brew upgrade belfry`. See "Homebrew" below for the tap.
+
+10. **Tag** (**owner** pushes): `scripts/tag-release.sh`, which tags `vX.Y.Z` (annotated) and asks
+    before pushing.
+
+11. **GitHub release** (**owner**): from the website copy, so both places serve the same file:
 
     ```bash
     gh release create vX.Y.Z website/downloads/Belfry-X.Y.Z.dmg website/downloads/belfry-cli-X.Y.Z.zip \
@@ -278,7 +294,7 @@ only system libraries and finds nothing beside itself it can't do without: away 
   `https://belfry.sstools.co/downloads/belfry-cli-X.Y.Z.zip` and
   `https://belfry.sstools.co/downloads/belfry-cli.json`. That url is the one the manifest and the
   Homebrew formula (issue 0156) name. The GitHub release attaches the same zip as a mirror (step
-  10); nothing points at it. `deploy-website.sh --check` checks every `belfry*-cli.json` there: its
+  11); nothing points at it. `deploy-website.sh --check` checks every `belfry*-cli.json` there: its
   keys, url and team, and, when the zip is beside it, the hash (a missing zip is a warning, as for
   older DMGs, which live on the server alone). A Beta CLI, when the owner publishes one, goes up
   the same way as `belfry-beta-cli-X.Y.Z.zip` and `belfry-beta-cli.json`; the Beta DMG is still
@@ -287,6 +303,25 @@ only system libraries and finds nothing beside itself it can't do without: away 
   already done, so fix and re-run `release.sh` (new build number), or, if only the CLI check
   failed on the Gatekeeper source right after acceptance, re-run `scripts/check-cli-zip.sh
   dist/belfry-cli-X.Y.Z.zip` once the ticket has propagated.
+
+## Homebrew
+
+`brew install brennanMKE/tap/belfry` (and `belfry-beta`), `brew upgrade belfry` to update (issue
+0156). The formula comes from the manifest (`scripts/homebrew-formula.sh`), so it names the same
+url on belfry.sstools.co and the same SHA-256 as Batty's Settings install. It needs macOS 15
+(`depends_on macos: :sequoia`), installs the one binary, its `test do` checks `belfry --version`
+prints `belfry X.Y.Z`, and its `livecheck` reads the manifest's `version`. Homebrew doesn't
+quarantine what it installs, so the online Gatekeeper check of the unstapled binary doesn't apply.
+
+- **The tap's name is the owner's decision.** Proposed: `brennanMKE/tap`, the GitHub repo
+  `brennanMKE/homebrew-tap` (Homebrew adds the `homebrew-` prefix). It is one variable,
+  `BELFRY_HOMEBREW_TAP` in `scripts/release-lib.sh`, used in what `homebrew-formula.sh` prints;
+  change it there and in this section. The repo doesn't exist yet.
+- **Creating and pushing the tap is the owner's** (or with the owner's go-ahead each time): it is
+  public. The tap holds `Formula/belfry.rb` and, if a Beta CLI is published, `Formula/belfry-beta.rb`.
+- Don't push a formula before the zip's url returns 200: `brew install` would fail for everyone.
+- Later, optionally: the Linux aarch64 `belfry` in the same formula (an `on_linux` block), once a
+  Linux zip is published.
 
 ## First release (0.1.0) extras
 
