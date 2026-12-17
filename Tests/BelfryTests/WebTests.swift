@@ -293,6 +293,22 @@ struct WebServerTests {
         #expect(try await request(server, "GET", "/favicon.ico", login: nil).0 == 403)
     }
 
+    /// Issue 0149: the Terminals table stays inside its card. It sits in a scroll container and
+    /// uses a fixed layout, so long names and folders truncate instead of widening the table.
+    @Test func theTerminalsTableFitsItsCard() async throws {
+        let server = try await start()
+        defer { server.stop.finish() }
+        let page = String(decoding: try await request(server, "GET", "/", login: owner).1, as: UTF8.self)
+        #expect(page.contains("<div class=\"table-wrap\">"))
+        #expect(page.contains("<table class=\"terminals\">"))
+        let (status, body, _) = try await request(server, "GET", "/assets/app.css", login: owner)
+        #expect(status == 200)
+        let css = String(decoding: body, as: UTF8.self)
+        #expect(css.contains(".table-wrap { overflow-x: auto;"))
+        #expect(css.contains("table.terminals { table-layout: fixed;"))
+        #expect(css.contains("text-overflow: ellipsis; white-space: nowrap;"))
+    }
+
     @Test func onlyTheSignedInOwnerGetsIn() async throws {
         let server = try await start()
         defer { server.stop.finish() }

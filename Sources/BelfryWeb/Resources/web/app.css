@@ -20,7 +20,7 @@ body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
 .muted { color: var(--muted); }
 .error { color: var(--danger); min-height: 1.5em; }
 .panel { width: min(520px, calc(100% - 32px)); margin: 48px auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px 28px; }
-.panel.wide { width: min(1000px, calc(100% - 32px)); }
+.panel.wide { width: min(1200px, calc(100% - 32px)); }
 h1 { font-size: 20px; margin: 0 0 12px; }
 .row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 button { font: inherit; border-radius: 6px; padding: 6px 14px; border: 1px solid var(--line); background: transparent; color: var(--ink); cursor: pointer; }
@@ -40,7 +40,7 @@ th { text-align: left; font-weight: 600; color: var(--muted); font-size: 13px; b
 td { border-bottom: 1px solid var(--line); padding: 8px; vertical-align: middle; }
 td.actions { text-align: right; white-space: nowrap; }
 td.actions button { padding: 3px 10px; margin-left: 4px; }
-td.path { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.path { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 .state-running { color: #6fdc8c; }
 #terminal-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .termbar { display: flex; align-items: center; gap: 12px; padding: 6px 14px; border-bottom: 1px solid var(--line); }
@@ -50,6 +50,17 @@ td.path { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo,
 label.inline { display: inline; margin: 0; }
 select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
 tr.group td { padding-top: 16px; border-bottom-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
-td.tags { max-width: 220px; }
-.chip { display: inline-block; font-size: 12px; padding: 1px 8px; margin: 1px 4px 1px 0; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
+.chip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; font-size: 12px; padding: 1px 8px; margin: 1px 4px 1px 0; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
 .chip:hover { color: var(--ink); border-color: var(--accent); }
+/* Fixed layout so the table never outgrows its card: Name and Folder share what the fixed columns
+   leave and truncate; below min-width the table scrolls inside the card. */
+.table-wrap { overflow-x: auto; margin-top: 8px; }
+table.terminals { table-layout: fixed; min-width: 920px; margin-top: 0; }
+table.terminals th, table.terminals td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.terminals td.tags { white-space: normal; }
+col.state { width: 96px; }
+col.clients { width: 120px; }
+col.tags { width: 160px; }
+col.started { width: 100px; }
+col.actions { width: 204px; }
+table.terminals td.actions, table.terminals th:last-child { position: sticky; right: 0; background: var(--panel); }

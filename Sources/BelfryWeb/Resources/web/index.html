@@ -53,10 +53,13 @@
     <select id="tag-filter"><option value="">All tags</option></select>
     <span id="tag-actions" hidden><button id="end-tagged" class="danger">End all with this tag</button></span>
   </div>
-  <table>
-    <thead><tr><th>Name</th><th>Folder</th><th>State</th><th>Clients</th><th>Tags</th><th>Started</th><th></th></tr></thead>
-    <tbody id="terminals"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table class="terminals">
+      <colgroup><col class="name"><col class="folder"><col class="state"><col class="clients"><col class="tags"><col class="started"><col class="actions"></colgroup>
+      <thead><tr><th>Name</th><th>Folder</th><th>State</th><th>Clients</th><th>Tags</th><th>Started</th><th></th></tr></thead>
+      <tbody id="terminals"></tbody>
+    </table>
+  </div>
   <p id="empty" class="muted" hidden>No terminals. Start one with New terminal.</p>
   <p id="list-error" class="error" role="alert"></p>
 </main>

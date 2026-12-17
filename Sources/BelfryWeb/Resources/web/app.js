@@ -235,7 +235,9 @@ function terminalRow(terminal) {
     } else {
       cell.textContent = text;
     }
+    if (index !== 4 && text) cell.title = text;
     if (index === 0 && terminal.description) cell.title = terminal.title;
+    if (index === 5) cell.title = new Date(terminal.createdAt).toLocaleString();
     if (index === 1) cell.className = 'path';
     if (index === 2 && running) cell.className = 'state-running';
     row.append(cell);
