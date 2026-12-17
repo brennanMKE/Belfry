@@ -59,14 +59,72 @@ import Testing
         _ = try await auth.beginRegistration(cookieHeader: nil, setupCode: renewed)
     }
 
-    @Test func aRegistrationStartedWithAnOldCodeDoesNotUseUpTheNewOne() async throws {
+    @Test func aRegistrationStartedWithAnOldCodeIsRefusedAndTheNewCodeStillWorks() async throws {
         let auth = try authenticator()
         let old = await auth.currentSetupCode
         let options = try await auth.beginRegistration(cookieHeader: nil, setupCode: old)
         let renewed = await auth.renewSetupCode()
-        _ = try await auth.finishRegistration(FakeAuthenticator(rpID: rp.id, origin: rp.origin).registration(options))
+        await #expect(throws: WebAuthenticator.Failure.self) {
+            _ = try await auth.finishRegistration(FakeAuthenticator(rpID: rp.id, origin: rp.origin).registration(options))
+        }
         let now = await auth.setupCodeStatus()
-        #expect(now.code == renewed.code)
+        #expect(now == LocalWebSetupCode(state: .available, code: renewed.code, passkeys: 0))
+
+        let fresh = try await auth.beginRegistration(cookieHeader: nil, setupCode: renewed.code)
+        _ = try await auth.finishRegistration(FakeAuthenticator(rpID: rp.id, origin: rp.origin).registration(fresh))
+        #expect(await auth.setupCodeStatus() == LocalWebSetupCode(state: .used, code: nil, passkeys: 1))
+    }
+
+    @Test func oneCodeEnrollsOnlyTheFirstOfTwoOutstandingRegistrations() async throws {
+        let auth = try authenticator()
+        let code = await auth.currentSetupCode
+        let first = try await auth.beginRegistration(cookieHeader: nil, setupCode: code)
+        let second = try await auth.beginRegistration(cookieHeader: nil, setupCode: code)
+        _ = try await auth.finishRegistration(FakeAuthenticator(rpID: rp.id, origin: rp.origin).registration(first))
+        let other = FakeAuthenticator(credentialID: Data(repeating: 7, count: 16), rpID: rp.id, origin: rp.origin)
+        await #expect(throws: WebAuthenticator.Failure.self) {
+            _ = try await auth.finishRegistration(other.registration(second))
+        }
+        #expect(await auth.setupCodeStatus().passkeys == 1)
+    }
+
+    @Test func lockingTheCodeRefusesItsOutstandingRegistrations() async throws {
+        let auth = try authenticator()
+        let options = try await auth.beginRegistration(cookieHeader: nil, setupCode: await auth.currentSetupCode)
+        for _ in 0..<WebAuthenticator.maxSetupAttempts {
+            await #expect(throws: WebAuthenticator.Failure.badSetupCode) {
+                _ = try await auth.beginRegistration(cookieHeader: nil, setupCode: "0000-000x")
+            }
+        }
+        #expect(await auth.setupCodeStatus().state == .locked)
+        await #expect(throws: WebAuthenticator.Failure.self) {
+            _ = try await auth.finishRegistration(FakeAuthenticator(rpID: rp.id, origin: rp.origin).registration(options))
+        }
+        #expect(await auth.setupCodeStatus().passkeys == 0)
+    }
+
+    @Test func signingOutRefusesTheSessionsOutstandingRegistrations() async throws {
+        let auth = try authenticator()
+        let setup = try await auth.beginRegistration(cookieHeader: nil, setupCode: await auth.currentSetupCode)
+        let token = try await auth.finishRegistration(FakeAuthenticator(rpID: rp.id, origin: rp.origin).registration(setup))
+        let cookie = "\(auth.sessionCookieName)=\(token)"
+        let added = try await auth.beginRegistration(cookieHeader: cookie, setupCode: nil)
+        await auth.signOut(cookieHeader: cookie)
+        let other = FakeAuthenticator(credentialID: Data(repeating: 7, count: 16), rpID: rp.id, origin: rp.origin)
+        await #expect(throws: WebAuthenticator.Failure.self) {
+            _ = try await auth.finishRegistration(other.registration(added))
+        }
+        #expect(await auth.setupCodeStatus().passkeys == 1)
+    }
+
+    @Test func aSignedInSessionStillAddsAPasskey() async throws {
+        let auth = try authenticator()
+        let setup = try await auth.beginRegistration(cookieHeader: nil, setupCode: await auth.currentSetupCode)
+        let token = try await auth.finishRegistration(FakeAuthenticator(rpID: rp.id, origin: rp.origin).registration(setup))
+        let added = try await auth.beginRegistration(cookieHeader: "\(auth.sessionCookieName)=\(token)", setupCode: nil)
+        let other = FakeAuthenticator(credentialID: Data(repeating: 7, count: 16), rpID: rp.id, origin: rp.origin)
+        _ = try await auth.finishRegistration(other.registration(added))
+        #expect(await auth.setupCodeStatus().passkeys == 2)
     }
 
     @Test func theCodeTravelsToTheNextImage() async throws {

@@ -78,8 +78,14 @@ public actor WebAuthenticator {
         var bytes: Data
         var registration: Bool
         var expires: ContinuousClock.Instant
-        /// The setup code this registration was let in with.
-        var setupCode: String?
+        var grant: Grant?
+    }
+
+    /// What let a registration in, rechecked before its passkey is stored (issue 0152).
+    private enum Grant: Equatable {
+        /// The setup code as it was when the registration started; any change to the code retires it.
+        case setupCode(UUID)
+        case session(String)
     }
 
     public let configuration: Configuration
@@ -90,6 +96,7 @@ public actor WebAuthenticator {
     private var setupCode: String?
     private var setupState = LocalWebSetupCode.State.available
     private var setupFailures = 0
+    private var setupGrant = UUID()
     private let clock = ContinuousClock()
     private var logger: Logger { BelfryLogging.logger("WebAuth") }
 
@@ -133,6 +140,7 @@ public actor WebAuthenticator {
         setupCode = Self.makeSetupCode()
         setupState = .available
         setupFailures = 0
+        retireSetupGrant()
         logger.notice("new setup code made")
         return setupCodeStatus()
     }
@@ -153,6 +161,7 @@ public actor WebAuthenticator {
         setupState = imported.state
         setupCode = imported.state == .available ? imported.code : nil
         setupFailures = min(max(imported.failures, 0), Self.maxSetupAttempts)
+        retireSetupGrant()
     }
 
     public func isOwner(tailscaleLogin: String?) -> Bool {
@@ -222,6 +231,7 @@ public actor WebAuthenticator {
 
     private func endSession(_ token: String) {
         sessions[token] = nil
+        challenges = challenges.filter { $0.value.grant != .session(token) }
         for watcher in (sessionWatchers.removeValue(forKey: token) ?? [:]).values { watcher.resume() }
     }
 
@@ -246,21 +256,24 @@ public actor WebAuthenticator {
 
     /// A signed-in browser may add passkeys; otherwise the setup code is required.
     public func beginRegistration(cookieHeader: String?, setupCode code: String?) throws(Failure) -> RegistrationOptions {
-        var usedSetupCode: String?
-        if !isSignedIn(cookieHeader: cookieHeader) {
+        let grant: Grant
+        if isSignedIn(cookieHeader: cookieHeader), let token = sessionToken(cookieHeader) {
+            grant = .session(token)
+        } else {
             guard let expected = setupCode, let code else { throw .badSetupCode }
             guard Self.normalize(code) == Self.normalize(expected) else {
                 setupFailures += 1
                 if setupFailures >= Self.maxSetupAttempts {
                     setupCode = nil
                     setupState = .locked
+                    retireSetupGrant()
                     logger.notice("setup code disabled after \(Self.maxSetupAttempts) wrong tries; make a new one in Belfry.app's Status window or with `belfry web setup-code --new`")
                 }
                 throw .badSetupCode
             }
-            usedSetupCode = expected
+            grant = .setupCode(setupGrant)
         }
-        let (id, bytes) = newChallenge(registration: true, setupCode: usedSetupCode)
+        let (id, bytes) = newChallenge(registration: true, grant: grant)
         let owner = configuration.ownerLogin ?? NSUserName()
         return RegistrationOptions(challengeId: id, challenge: Base64URL.encode(bytes), rpId: configuration.relyingParty.id,
                                    rpName: "Belfry on \(configuration.serverName)",
@@ -296,13 +309,22 @@ public actor WebAuthenticator {
         guard !credentials.contains(where: { $0.id == Base64URL.encode(credentialID) }) else {
             throw .verification("credential already registered")
         }
+        switch challenge.grant {
+        case .setupCode(let grant):
+            guard grant == setupGrant, setupCode != nil else { throw .badSetupCode }
+        case .session(let token):
+            guard let expiry = sessions[token], expiry > clock.now else { throw .notSignedIn }
+        case nil:
+            throw .unknownChallenge
+        }
         let name = String((registration.name ?? "Passkey").prefix(64))
         credentials.append(PasskeyCredential(id: Base64URL.encode(credentialID), publicKey: key.derRepresentation,
                                              name: name, createdAt: Date(), signCount: 0))
         try save()
-        if let used = challenge.setupCode, used == setupCode {
+        if case .setupCode = challenge.grant {
             setupCode = nil
             setupState = .used
+            retireSetupGrant()
         }
         logger.notice("passkey added: \(name, privacy: .public)")
         return newSession()
@@ -318,7 +340,7 @@ public actor WebAuthenticator {
     }
 
     public func beginSignIn() -> SignInOptions {
-        let (id, bytes) = newChallenge(registration: false, setupCode: nil)
+        let (id, bytes) = newChallenge(registration: false, grant: nil)
         return SignInOptions(challengeId: id, challenge: Base64URL.encode(bytes), rpId: configuration.relyingParty.id,
                              allowCredentials: credentials.map(\.id))
     }
@@ -385,7 +407,7 @@ public actor WebAuthenticator {
         return token
     }
 
-    private func newChallenge(registration: Bool, setupCode: String?) -> (String, Data) {
+    private func newChallenge(registration: Bool, grant: Grant?) -> (String, Data) {
         let now = clock.now
         challenges = challenges.filter { $0.value.expires > now }
         while challenges.count >= Self.maxPendingChallenges,
@@ -395,8 +417,17 @@ public actor WebAuthenticator {
         let id = Base64URL.encode(Self.random(16))
         let bytes = Self.random(32)
         challenges[id] = Challenge(bytes: bytes, registration: registration, expires: now.advanced(by: .seconds(300)),
-                                   setupCode: setupCode)
+                                   grant: grant)
         return (id, bytes)
+    }
+
+    /// Ends the current setup grant and every registration started under it.
+    private func retireSetupGrant() {
+        setupGrant = UUID()
+        challenges = challenges.filter {
+            guard case .setupCode = $0.value.grant else { return true }
+            return false
+        }
     }
 
     private func takeChallenge(_ id: String, registration: Bool) -> Challenge? {

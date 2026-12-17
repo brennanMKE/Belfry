@@ -185,7 +185,7 @@ final class ManualDataClock: DataClock, @unchecked Sendable {
 /// A software passkey: builds what a browser would send for one credential.
 struct FakeAuthenticator {
     let key = P256.Signing.PrivateKey()
-    let credentialID = Data((0..<16).map { UInt8($0) })
+    var credentialID = Data((0..<16).map { UInt8($0) })
     let rpID: String
     let origin: String
 
