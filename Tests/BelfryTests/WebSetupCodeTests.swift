@@ -259,3 +259,64 @@ import Testing
         try await server.stop()
     }
 }
+
+@Suite struct WebPasskeyStoreTests {
+    let rp = WebAuthnRelyingParty(id: "localhost", origin: "http://localhost:7631")
+
+    func folder() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("belfry-passkeys-\(UUID().uuidString)")
+    }
+
+    func register(_ auth: WebAuthenticator, _ fake: FakeAuthenticator) async throws -> String {
+        let options = try await auth.beginRegistration(cookieHeader: nil, setupCode: await auth.currentSetupCode)
+        return try await auth.finishRegistration(fake.registration(options))
+    }
+
+    func signIn(_ auth: WebAuthenticator, _ fake: FakeAuthenticator) async throws -> String {
+        try await auth.finishSignIn(fake.assertion(await auth.beginSignIn()))
+    }
+
+    @Test func aPasskeyThatFailsToSaveIsNeverUsableOrSavedLater() async throws {
+        let blocked = folder()
+        defer { try? FileManager.default.removeItem(at: blocked) }
+        #expect(FileManager.default.createFile(atPath: blocked.path, contents: Data("not a folder".utf8)))
+        let configuration = WebAuthenticator.Configuration(ownerLogin: nil, relyingParty: rp, serverName: "mini",
+                                                           credentialsFile: blocked.appendingPathComponent("passkeys.json"))
+        let auth = try WebAuthenticator(configuration: configuration)
+        let rejected = FakeAuthenticator(rpID: rp.id, origin: rp.origin)
+        await #expect {
+            _ = try await register(auth, rejected)
+        } throws: { error in
+            guard case .storage = error as? WebAuthenticator.Failure else { return false }
+            return true
+        }
+        #expect(await auth.setupCodeStatus() == LocalWebSetupCode(state: .available, code: await auth.currentSetupCode, passkeys: 0))
+        await #expect(throws: WebAuthenticator.Failure.unknownCredential) { _ = try await signIn(auth, rejected) }
+
+        try FileManager.default.removeItem(at: blocked)
+        let accepted = FakeAuthenticator(credentialID: Data(repeating: 7, count: 16), rpID: rp.id, origin: rp.origin)
+        _ = try await register(auth, accepted)
+        #expect(await auth.setupCodeStatus().passkeys == 1)
+        await #expect(throws: WebAuthenticator.Failure.unknownCredential) { _ = try await signIn(auth, rejected) }
+
+        let restarted = try WebAuthenticator(configuration: configuration)
+        #expect(await restarted.setupCodeStatus().passkeys == 1)
+        await #expect(throws: WebAuthenticator.Failure.unknownCredential) { _ = try await signIn(restarted, rejected) }
+        _ = try await signIn(restarted, accepted)
+    }
+
+    @Test func aTemporaryFileThatCannotBeMadeFailsTheSave() async throws {
+        let store = folder()
+        defer { try? FileManager.default.removeItem(at: store) }
+        try FileManager.default.createDirectory(at: store.appendingPathComponent(".passkeys.json.tmp"), withIntermediateDirectories: true)
+        let configuration = WebAuthenticator.Configuration(ownerLogin: nil, relyingParty: rp, serverName: "mini",
+                                                           credentialsFile: store.appendingPathComponent("passkeys.json"))
+        let auth = try WebAuthenticator(configuration: configuration)
+        let fake = FakeAuthenticator(rpID: rp.id, origin: rp.origin)
+        await #expect(throws: WebAuthenticator.Failure.self) { _ = try await register(auth, fake) }
+        #expect(await auth.setupCodeStatus().passkeys == 0)
+        await #expect(throws: WebAuthenticator.Failure.unknownCredential) { _ = try await signIn(auth, fake) }
+        let restarted = try WebAuthenticator(configuration: configuration)
+        #expect(await restarted.setupCodeStatus().passkeys == 0)
+    }
+}

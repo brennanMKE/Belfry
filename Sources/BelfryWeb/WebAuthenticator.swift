@@ -318,9 +318,10 @@ public actor WebAuthenticator {
             throw .unknownChallenge
         }
         let name = String((registration.name ?? "Passkey").prefix(64))
-        credentials.append(PasskeyCredential(id: Base64URL.encode(credentialID), publicKey: key.derRepresentation,
-                                             name: name, createdAt: Date(), signCount: 0))
-        try save()
+        let candidate = credentials + [PasskeyCredential(id: Base64URL.encode(credentialID), publicKey: key.derRepresentation,
+                                                         name: name, createdAt: Date(), signCount: 0)]
+        try save(candidate)
+        credentials = candidate
         if case .setupCode = challenge.grant {
             setupCode = nil
             setupState = .used
@@ -370,7 +371,7 @@ public actor WebAuthenticator {
             throw .verification("\(error)")
         }
         credentials[index].lastUsedAt = Date()
-        try? save()
+        try? save(credentials)
         return newSession()
     }
 
@@ -470,15 +471,19 @@ public actor WebAuthenticator {
         }
     }
 
-    private func save() throws(Failure) {
+    /// Writes `list` in place of the stored passkeys; callers publish it only once this returns.
+    /// With no `credentialsFile` the passkeys live in memory only, and there is nothing to write.
+    private func save(_ list: [PasskeyCredential]) throws(Failure) {
         guard let url = configuration.credentialsFile else { return }
         do {
             let folder = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            let data = try BelfryWebJSON.encoder().encode(credentials)
+            let data = try BelfryWebJSON.encoder().encode(list)
             let temporary = folder.appendingPathComponent(".\(url.lastPathComponent).tmp")
-            _ = FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600])
+            guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporary.path])
+            }
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
         } catch {
             throw .storage("can't write \(url.path): \(error)")
