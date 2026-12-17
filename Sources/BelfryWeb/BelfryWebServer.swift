@@ -101,6 +101,9 @@ public struct BelfryWebServer: Sendable {
             GET("/assets/*path") { _, context in assets.response(for: context.params["path"] ?? "") }
             // Browsers ask for this on their own, before or without reading the page's icon links.
             GET("/favicon.ico") { _, _ in assets.response(for: "icons/favicon-32.png") }
+            // Safari asks for these at the root for Favorites and bookmark tiles.
+            GET("/apple-touch-icon.png") { _, _ in assets.response(for: "icons/apple-touch-icon.png") }
+            GET("/apple-touch-icon-precomposed.png") { _, _ in assets.response(for: "icons/apple-touch-icon.png") }
 
             GET("/api/session") { request, _ in
                 try Web.json(await auth.status(cookieHeader: Web.cookie(request)))

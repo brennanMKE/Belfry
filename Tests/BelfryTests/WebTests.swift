@@ -282,14 +282,17 @@ struct WebServerTests {
         let server = try await start()
         defer { server.stop.finish() }
         let page = String(decoding: try await request(server, "GET", "/", login: owner).1, as: UTF8.self)
-        for path in ["/assets/icons/favicon-32.png", "/assets/icons/icon-256.png", "/assets/icons/apple-touch-icon.png"] {
+        // Versioned, so a browser that cached "no icon" for these URLs (before 0.2.3) asks again.
+        for path in ["/assets/icons/favicon-32.png?v=2", "/assets/icons/icon-256.png?v=2", "/assets/icons/apple-touch-icon.png?v=2"] {
             #expect(page.contains("href=\"\(path)\""))
             let (status, body, _) = try await request(server, "GET", path, login: owner)
             #expect(status == 200)
             #expect(body.starts(with: [0x89, 0x50, 0x4E, 0x47]))
         }
-        let (status, body, _) = try await request(server, "GET", "/favicon.ico", login: owner)
-        #expect(status == 200 && body.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+        for path in ["/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"] {
+            let (status, body, _) = try await request(server, "GET", path, login: owner)
+            #expect(status == 200 && body.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+        }
         #expect(try await request(server, "GET", "/favicon.ico", login: nil).0 == 403)
     }
 
