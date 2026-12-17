@@ -11,6 +11,29 @@
         No items yet: Belfry 0.1.0 is unreleased.
     -->
     <item>
+      <title>0.2.5</title>
+      <pubDate>Thu, 17 Dec 2026 05:21:06 +0000</pubDate>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://belfry.sstools.co/changelog.html#v0-2-5</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <p>Pair once per Mac, install the belfry command from Settings, and a fix for windows crashing on some Macs.</p>
+        <ul>
+          <li>The belfry CLI and Batty share one pairing per Mac, so a server paired from either works for both. Belfry Beta keeps its own.</li>
+          <li>Settings &gt; Command Line &gt; Install puts the belfry command in /usr/local/bin.</li>
+          <li>belfry --version and belfry-host --version print their version.</li>
+          <li>Opening a window from the menu no longer crashes on some Macs, such as a MacBook Air.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://belfry.sstools.co/downloads/Belfry-0.2.5.dmg"
+        sparkle:version="202612160641"
+        sparkle:shortVersionString="0.2.5"
+        sparkle:edSignature="5Rh9DQcSNIK55YeeLb+FcPi37aKCJRRHJsn0jtGUpedtznfTCuFFRWu9DYeEmR3m9XJolnAmtd1CK4+dgdj1Ag=="
+        length="32293517"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>0.2.0</title>
       <pubDate>Tue, 15 Dec 2026 00:19:17 +0000</pubDate>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
