@@ -27,6 +27,23 @@
         <h1>Changelog</h1>
         <p class="lede">What changed in each release. Numbers in parentheses are entries in the project's issue tracker.</p>
 
+        <article class="release" id="v0-2-5">
+            <h2>0.2.5 <span class="badge">2026-12-16</span></h2>
+            <p>Pair once per Mac, install the <code>belfry</code> command from Settings, and a fix for windows crashing on some Macs.</p>
+
+            <h3>New</h3>
+            <ul>
+                <li><strong>Pair once per Mac.</strong> The <code>belfry</code> CLI and Batty share one device key and one list of paired servers, so pairing a server from either one lets both reach it, and the server lists the Mac once. Belfry Beta and Batty Beta keep their own, so a Beta never reads or changes the regular build's pairings. A Mac that ran 0.2.3 or 0.2.4 moves its pairings to Beta's, since only Batty Beta used them. <span class="refs">(#0146, #0148)</span></li>
+                <li><strong>Install the command line tool from Settings.</strong> Settings &gt; Command Line &gt; Install links <code>/usr/local/bin/belfry</code> to the copy inside the app, so it follows updates. <span class="refs">(#0144)</span></li>
+                <li><strong><code>--version</code>.</strong> <code>belfry --version</code> (or <code>-v</code>) and <code>belfry-host --version</code> print their version. <span class="refs">(#0147)</span></li>
+            </ul>
+
+            <h3>Fixed</h3>
+            <ul>
+                <li>Opening a window from Belfry's menu no longer crashes on some Macs, such as a MacBook Air. 0.2.0 fixed the crash at launch but not this one. <span class="refs">(#0142)</span></li>
+            </ul>
+        </article>
+
         <article class="release" id="v0-2-0">
             <h2>0.2.0 <span class="badge">2026-12-14</span></h2>
             <p>Another Mac's terminals from any terminal app, and a launch fix.</p>
