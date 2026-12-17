@@ -168,6 +168,93 @@ something Belfry builds.
 - **Pre-flighting by touching protected folders.** Any access to a guarded folder raises the
   prompt (0067), so Belfry can't ask before the user does.
 
+## What freefall does (reviewed 2026-12-17)
+
+freefall (`~/Developer/AI/freefall`, 0.3.0, a computer-use app for the Mac) lives with TCC every
+day: it needs Screen Recording, Accessibility, Input Monitoring and Microphone. It handles
+*its own* grants; it doesn't run shells, so it never meets the file prompts Belfry's shells raise.
+What carries over:
+
+**1. Check without prompting, and only with public preflight calls.** `PermissionsModel`
+(`app/Sources/FreefallApp/AppState.swift`, "Permission checks; none of these prompt") uses
+`CGPreflightScreenCaptureAccess()`, `AXIsProcessTrusted()`, `CGPreflightPostEventAccess()`,
+`CGPreflightListenEventAccess()` and `AVCaptureDevice.authorizationStatus(for:)`. Each has a public
+no-prompt preflight. Full Disk Access and the folder services have none, which is why Belfry needs
+the EPERM heuristic (option 1). If Belfry ever reports Accessibility, Screen Recording or
+Automation for its shells, these are the calls to use.
+
+**2. Don't trust the preflight alone; prove the grant by using it.** `InputReadiness.Permissions`
+(`app/Sources/FreefallCore/InputReadiness.swift`) notes that `CGPreflightScreenCaptureAccess()`
+"can say no while capture works (right after a grant, or after an update), so it is never the only
+evidence". freefall treats a real captured frame in the last 5 s as proof (`screenFramesSeen`,
+`screenRecordingWorks = screenRecording || screenFramesSeen`). 0.3.0's release notes: "A Screen
+Recording check that wrongly says the permission is missing no longer stops a request." For Belfry:
+`fullDiskAccess` should be `granted` if *either* the heuristic says so *or* a shell recently read
+inside a protected folder without a prompt; and a `denied` from the heuristic should warn, never
+block.
+
+**3. Make the grant easy, at the right moment, for the right app.** Onboarding has a permissions
+step that lists each grant with one line of why ("See your screen, so it knows where to click")
+and a button per grant. `PermissionsModel.open(pane)` first triggers the system request
+(`CGRequestScreenCaptureAccess()`, `AXIsProcessTrustedWithOptions(prompt: true)`,
+`AVCaptureDevice.requestAccess`) because "macOS lists an app under a privacy setting only after the
+app has asked for it", then opens
+`x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture` (or
+`Privacy_Accessibility`, `Privacy_Microphone`, `Privacy_ListenEvent`). For Belfry: Full Disk Access
+doesn't have this problem (the list has a + button and the user can add Belfry.app), but the
+Files & Folders entries do, so the narrow option needs Belfry to touch each folder once while the
+user is at the Mac, from belfry-host so the entry is for the right responsible app.
+
+**4. Re-check when the user comes back, poll only while the screen is open.** Onboarding refreshes
+on `NSApplication.didBecomeActiveNotification` (the user returns from System Settings) and polls
+once a second only while the permissions page is showing (`poll()`/`stopPolling()`). The Status
+window can do the same: no background polling.
+
+**5. Grants belong to the app, not the terminal; say so.** README and SECURITY.md say permissions
+"must go to **Freefall**, not to the agent's terminal or editor", and `freefall doctor` reports
+both the terminal's grants and Freefall.app's own, saying which one counts (0.3.0: "reports
+Freefall.app's own permissions, not only those of the terminal it runs in"). For Belfry: the `belfry`
+CLI run in Terminal would test Terminal's grant, not Belfry's. The answer has to come from
+belfry-host (`/v1/info`), and the docs should say Full Disk Access goes to Belfry.app (and Belfry
+Beta), not to Terminal or Batty.
+
+**6. Grants are tied to the code signature.** README: "Every ad-hoc build has a new signature, and
+macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a
+rebuild those permissions quietly stop working (System Settings still shows them on, for the old
+build)." freefall's `make app-stable` signs with a stable identity. For Belfry: release and Beta
+builds are Developer ID signed, so grants survive updates; but a dev build installed with
+`scripts/install-agent.sh` must keep the same designated requirement, or Full Disk Access silently
+stops working while Settings shows it on. Verify what `install-agent.sh` signs with.
+
+**7. Grants apply to a new launch.** README: "after granting it, quit and reopen Freefall, since
+macOS applies the permission only to a new launch." That's documented for Screen Recording. If it
+also holds for Full Disk Access on a running belfry-host, the setup flow must restart belfry-host
+after the grant, which ends every terminal. Test it (open question 7); file access is checked by
+tccd per request, so it may not need a restart, but Belfry must not assume either way.
+
+**8. System dialogs are recognisable by bundle id.** freefall's brain never types into these
+(`ADOPT_NEVER`, `src/freefall/brain/loop.py`): `com.apple.SecurityAgent` (passwords, keychain),
+`com.apple.CoreServicesUIAgent` / `com.apple.coreservices.uiagent` (Gatekeeper and other system
+dialogs), `com.apple.UserNotificationCenter` (alerts, and the TCC file prompt seen above),
+`com.apple.LocalAuthentication.UIAgent` (Touch ID). It reads them from
+`NSWorkspace.shared.frontmostApplication`. For Belfry this suggests an **event-driven** signal with no
+log and no polling: Belfry.app (which runs in the user's GUI session) observes
+`NSWorkspace.didActivateApplicationNotification` and `didLaunchApplicationNotification`; when one of
+these agents comes forward while a remote terminal is stalled, it tells belfry-host, which tells the
+client "a system dialog (password / privacy / Gatekeeper / Touch ID) is open on <host>'s screen".
+It names the kind of dialog but not the folder; the one-off `log show` query (option 3) can add the
+detail for TCC. Unverified: whether a TCC prompt activates `UserNotificationCenter` when another app
+is in front, and whether these notifications arrive when the screen is locked or nobody is logged
+in to the GUI (then nothing can answer anyway).
+
+**9. Name new permissions as macOS adds them.** 0.3.0: "macOS 27.3: ... the 'System & App
+Protection Override' permission is named and explained." The list of prompts in this doc will go
+stale; each macOS release needs a pass.
+
+What freefall doesn't have: anything for Full Disk Access or folder prompts, a way to see prompts
+raised by child processes, or remote answering. Nothing in it changes the conclusion that the grant
+must be made at the Mac.
+
 ## Constraints from the project rules
 
 - Only `BelfryShell`/`belfry-host` may spawn processes, so the `log show` query (option 3) lives
@@ -186,8 +273,10 @@ something Belfry builds.
    EPERM heuristic verified on a clean account. Docs page: what Full Disk Access covers, the
    trade-off, Files & Folders as the narrow choice, MDM.
 2. `fullDiskAccess` in `/v1/info` and the Status window; `belfry hosts` shows it (option 2).
-3. Stall-triggered prompt detection and the client event (option 3), in belfry-host, with the
-   window check as a fallback for keychain and unknown dialogs.
+3. Stall-triggered prompt detection and the client event (option 3), in belfry-host. For the
+   "a dialog is open" signal prefer Belfry.app's `NSWorkspace` activation notifications for the
+   system agents freefall lists (event-driven, covers keychain, Gatekeeper and Touch ID too), and
+   use the one-off `log show` query only to name the folder or service.
 4. Batty: banner on the Pane and a warning before entering protected paths on a host without
    access (Batty's own issue, through Dumont).
 
@@ -204,6 +293,12 @@ something Belfry builds.
    SIGHUP; a process blocked in TCC may not see it until the prompt is answered. Verify.
 6. The web UI: banner placement and wording; and whether Belfry.app should also post a local
    notification on the host (useful if someone is near it).
+7. Does a Full Disk Access grant take effect for a running belfry-host, or only after a relaunch
+   (as freefall documents for Screen Recording)? A relaunch ends every terminal.
+8. Does `scripts/install-agent.sh` sign dev builds with a stable designated requirement, so grants
+   survive reinstalls (freefall's point 6)?
+9. Does a TCC file prompt make `UserNotificationCenter` the active app, so the `NSWorkspace`
+   notification fires?
 
 ## References
 
@@ -211,3 +306,6 @@ something Belfry builds.
 - `Sources/BelfrySystem/FileReader.swift`, `ProtectedLocations`.
 - `Sources/BelfryServer/ProcessesDataService.swift`, foreground pids.
 - Batty #0877 (client-side protected-path matching).
+- freefall: `app/Sources/FreefallApp/AppState.swift` (`PermissionsModel`),
+  `app/Sources/FreefallCore/InputReadiness.swift`, `src/freefall/brain/loop.py` (`ADOPT_NEVER`),
+  README (permissions, signing), docs/release-notes/v0.3.0.md.
