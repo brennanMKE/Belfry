@@ -2,6 +2,8 @@
 
 17 December 2026 · Revision `5c26364` · Swift package and host
 
+**Status (2026-12-17):** all three findings fixed on main, each reproduced first with a failing test: finding 1 is #0152 (c3c67c9), finding 2 is #0153 (bd8a88b), finding 3 is #0154 (57da3ee; BattyHost still has to adopt the atomic attach, see docs/batty-integration.md "Limits"). The full suite (854 tests) passes on an unrestricted Mac, including the five tests that failed in the review's restricted environment. Not yet released.
+
 **Hold broad release.** Fix the two confirmed enrollment bugs before shipping browser access. Enforce the observer cap before exposing shared hosts to multiple clients. Resolve the platform test failures on an unrestricted release machine.
 
 The browser findings require access to the registration ceremony. Neither demonstrates entry by an unauthenticated Internet client. Their severity reflects what a persistent browser credential grants on a terminal server. The observer issue concerns availability and requires authorized access.
