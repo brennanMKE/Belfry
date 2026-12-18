@@ -29,15 +29,24 @@ client's machine.
   oversized fields refused.
 - **Client policy.** The client decides, per host: open automatically, ask first, or never. It
   places the Pane next to the requesting terminal's Pane.
-- **Versions on both ends.** The feature needs a current Belfry on the host and a current Batty
-  on the client, and each end reports the other's age plainly rather than failing silently:
-  - The server lists a `ServerCapability` for it in `ServerInfo` beside `serverVersion`. A client
-    that finds it missing tells the user the host's Belfry is too old and which version has it.
-  - The client advertises support, with its name and version, when it attaches as controller. A
-    controller that hasn't gets nothing sent; the server answers `unsupported` with that client's
-    name and version, and the CLI tells the agent to update that client.
-  - An old server answers the request as unknown; the CLI says the host's Belfry needs updating.
-  - The minimum versions of both are stated in the release notes and docs/batty-integration.md.
+- **Compatibility, not currency.** Neither end has to be the newest release; they have to share
+  the feature. Negotiation works on feature tokens, as HTTP does with `Accept`, ALPN and
+  `Upgrade`, never by comparing app versions:
+  - **A versioned token, `show/1`.** The server lists it in `ServerInfo.capabilities` (as it
+    lists `git/1`); the client lists the `show/N` it accepts when it attaches as controller, like
+    `Accept`. The server uses the highest version both list, and sends nothing to a controller
+    that lists none.
+  - **Must-ignore.** Within a major version, fields may be added; each side ignores fields it
+    doesn't know, as HTTP ignores unknown headers. Only a change an old peer would misread makes
+    `show/2`, and a server keeps answering `show/1` peers for as long as it lists it.
+  - **Errors say which side lacks what.** A controller that doesn't accept `show/1` gives
+    `unsupported`, carrying the token needed and the client's self-reported name and version for
+    the message (like 406 Not Acceptable). An older server rejects the unknown request (like 501
+    Not Implemented); the CLI says the host's Belfry lacks `show/1`. No client in control gives
+    `noClient` (like 503).
+  - **Versions are only for people.** App versions appear in messages and in a table in
+    docs/batty-integration.md mapping each token to the first Belfry and Batty releases that speak
+    it, so "update to at least X" can be said; the decision never compares them.
 
 ## Why not an OSC escape sequence
 
