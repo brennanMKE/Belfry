@@ -38,7 +38,8 @@ client's machine.
     that lists none.
   - **Must-ignore.** Within a major version, fields may be added; each side ignores fields it
     doesn't know, as HTTP ignores unknown headers. Only a change an old peer would misread makes
-    `show/2`, and a server keeps answering `show/1` peers for as long as it lists it.
+    `show/2`, and the server keeps serving `show/1` beside it (the general rule is "Compatibility"
+    in docs/batty-integration.md).
   - **Errors say which side lacks what.** A controller that doesn't accept `show/1` gives
     `unsupported`, carrying the token needed and the client's self-reported name and version for
     the message (like 406 Not Acceptable). An older server rejects the unknown request (like 501

@@ -3,6 +3,24 @@
 What Batty relies on from Belfry. Kept current with every protocol or API change; Batty's
 `docs/design/remote-terminals-prototype.md` mirrors it. Belfry never depends on Batty.
 
+## Compatibility
+
+Client and host need to be compatible, not on the same or newest release. Compatibility is
+decided by what each side speaks, never by comparing app versions:
+
+- **Versioned names.** REST paths carry a major version (`/v1/...`), data services and features a
+  versioned token (`git/1`, `show/1`), and the stream a protocol range (`protocolMin`...
+  `protocolMax` in `ServerInfo`). Each side advertises what it speaks; the highest common
+  version is used.
+- **Additive changes keep the version.** New fields, optional parameters, new enum cases a peer
+  can treat as unknown, new endpoints. Both sides ignore fields they don't know.
+- **A breaking change bumps the version for that path** (`/v2/...`, `show/2`, a new protocol
+  number) and the old one keeps being served beside it, so older clients and hosts keep working.
+  An old version is removed only with the owner's decision, recorded in the changelog below with
+  the releases it affects.
+- **Errors say which side lacks what** (the token or version needed), and app versions appear
+  only in messages to people.
+
 ## Shape on the Batty side
 
 - **BattyGateway**, a per-user LaunchAgent embedded in Batty.app, holds the Mac's key and does all
@@ -1825,6 +1843,11 @@ revision of https://github.com/brennanMKE/Belfry.
   every deploy; `belfry --version` pinned to one line. No API or wire change. The manifest is live
   once the owner deploys the first release that has it. **Batty changes (#0981):** the Settings
   install described there.
+
+- 2026-12-17: "Compatibility" section: client and host must be compatible, not current; additive
+  changes keep the version, a breaking change bumps the version for that path and keeps serving
+  the old one. No API or wire change. **Batty changes:** follow the same rule (ignore unknown
+  fields; negotiate on versioned names, never app versions).
 
 ## Later: multiplexed connection
 

@@ -39,6 +39,9 @@ marks as theirs.
   identities or certificates, never touch Xcode accounts or provisioning profiles.
 - **No sleeps in tests.** Await completion signals (`waitUntilRunning`, stream frames,
   continuations, injected clocks); every await has an upper bound only as a hang guard.
+- **Compatibility.** Client and host must stay compatible across releases: additive changes keep
+  the version; a breaking change bumps the version for that path (`/v2/...`, `show/2`, the protocol
+  number) and keeps serving the old one. See "Compatibility" in `docs/batty-integration.md`.
 - **PhotonHTTP** is pinned by version from GitHub. If Belfry needs a PhotonHTTP change, make it in
   `../PhotonHTTP` through that project's own workflow, release it, then bump the pin here.
 - **No comments unless the why is non-obvious.** Minimal file headers (`// FileName.swift`). No
