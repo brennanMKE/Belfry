@@ -126,6 +126,8 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
             }
             guard let raw else { throw LocalTierError.failed("unexpected response from the server") }
             return .raw(raw)
+        case .unknown:
+            throw LocalTierError.failed("unexpected response from the server")
         }
     }
 

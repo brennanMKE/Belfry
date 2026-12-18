@@ -21,6 +21,29 @@ decided by what each side speaks, never by comparing app versions:
 - **Errors say which side lacks what** (the token or version needed), and app versions appear
   only in messages to people.
 
+How BelfryProtocol and BelfryClient follow it (issue 0163):
+
+- **Unknown enum values.** `TerminalKind`, `ControllerPolicy`, `AttentionLevel`, `TerminalRole`,
+  `LimitScope`, `SecretScope`, `LocalWebSetupCode.State` and `TerminalOutputFormat` adopt
+  `BelfryOpenEnum`: a value this build doesn't know decodes as `.unknown(String)` and encodes back
+  unchanged; `allCases` and `init?(rawValue:)` cover the known values only. `TerminalCreator` has
+  `.unknown(type:)` (encodes back as `{"type": ...}`), and `TerminalState` `.unknown(String)` (the
+  JSON key; known states keep their form, `{"running":{}}`, `{"exited":{"code":N}}`).
+  `TerminalPurpose` already decodes an unknown value as `agent`. `BelfryVariant` has no unknown
+  case: it is never in a JSON response, and the Bonjour TXT parse already reads an unknown variant
+  as nil.
+- **Unknown means the cautious choice.** An unknown `ControllerPolicy` restricts control to the
+  creator (`restrictsControlToCreator`); an unknown `SecretScope` satisfies nothing; an unknown
+  `TerminalRole` is never `controller`, and a `role` frame with one is skipped; an unknown creator
+  is nobody's (`isCreator`/`isController` false) and needs `observeOthers` to be seen; an unknown
+  state is neither running nor exited; an unknown attention level is shown as needing attention.
+- **Requests stay strict.** A server still refuses (400) a `CreateTerminalRequest` or
+  `LocalCreateRequest` with a kind, policy or secret scope it doesn't know, and an attention
+  level it doesn't know (`decodeKnownIfPresent`, `TerminalAttention.problem`).
+- **Lists decode per record.** `BelfryClient.terminals()` leaves out a record it still can't
+  decode, and `terminalStatuses(_:)` answers `unknown` for it, keeping the order; either logs the
+  field and type, never content.
+
 ## Shape on the Batty side
 
 - **BattyGateway**, a per-user LaunchAgent embedded in Batty.app, holds the Mac's key and does all
@@ -1868,6 +1891,20 @@ revision of https://github.com/brennanMKE/Belfry.
   server's payload or role no longer ends the stream; it logs only the frame type. No wire change.
   **Batty changes:** none in code (the bump brings it); a client that reads frames itself should
   skip `.malformed` too.
+
+
+- 2026-12-17 (#0163): one unknown enum value no longer fails a whole response, see
+  "Compatibility": `BelfryOpenEnum` (`unknown(String)`, round-trips the raw value) on
+  `TerminalKind`, `ControllerPolicy`, `AttentionLevel`, `TerminalRole`, `LimitScope`,
+  `SecretScope`, `LocalWebSetupCode.State`, `TerminalOutputFormat`; `TerminalCreator.unknown(type:)`;
+  `TerminalState.unknown(String)` with a hand-written coder (same JSON for known states);
+  `ControllerPolicy.restrictsControlToCreator`; `KeyedDecodingContainer.decodeKnownIfPresent` /
+  `decodeKnown`; `BelfryClient.terminals()` and `terminalStatuses(_:)` decode per record.
+  These enums lose their synthesized `RawRepresentable` conformance (`rawValue` and
+  `init?(rawValue:)` remain as members), and switches over them need an `.unknown` case. No wire
+  change; requests a server acts on still refuse unknown values. **Batty changes:** add
+  `.unknown` cases where Batty switches over these types (treat them cautiously, as above);
+  nothing else, and a Batty on 0.2.5 is unaffected.
 
 ## Later: multiplexed connection
 

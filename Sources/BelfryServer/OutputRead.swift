@@ -43,7 +43,7 @@ public enum TerminalOutputReader {
         }
         let truncated = cut || window.count < buffer.count
         switch request.format {
-        case .text:
+        case .text, .unknown:
             return .text(TerminalOutput(id: id, state: tail.state, lastOutputAt: tail.lastOutputAt, truncated: truncated,
                                         text: TerminalText.plain(window)))
         case .raw:

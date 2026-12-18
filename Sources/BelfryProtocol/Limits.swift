@@ -18,7 +18,7 @@ public enum TerminalPurpose: String, Codable, Sendable, CaseIterable {
 }
 
 /// Which limit refused a create.
-public enum LimitScope: String, Codable, Sendable, CaseIterable {
+public enum LimitScope: BelfryOpenEnum {
     /// The creator's running terminals: per paired device, or per local client name on the local
     /// tier and in the browser UI.
     case device
@@ -26,6 +26,19 @@ public enum LimitScope: String, Codable, Sendable, CaseIterable {
     case agent
     /// Every running terminal on the server.
     case server
+    /// A limit this build doesn't know, from a newer server.
+    case unknown(String)
+
+    public static let allCases: [LimitScope] = [.device, .agent, .server]
+
+    public var rawValue: String {
+        switch self {
+        case .device: "device"
+        case .agent: "agent"
+        case .server: "server"
+        case .unknown(let value): value
+        }
+    }
 }
 
 /// Running terminals on the whole server.
@@ -94,7 +107,7 @@ public enum BelfryLimitRefusal: Error, Sendable, Equatable, Codable, CustomStrin
 
     public var description: String {
         switch self {
-        case .terminalLimit(let limit, let active, let scope, _): "\(message) (\(scope.rawValue): \(active) of \(limit))"
+        case .terminalLimit(let limit, let active, let scope, _): "\(message) (\(DisplayText.oneLine(scope.rawValue)): \(active) of \(limit))"
         case .rateLimited(let seconds, _): "\(message); retry in \(seconds) s"
         case .atCapacity: message
         }

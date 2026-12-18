@@ -48,9 +48,12 @@ public struct Caller: Sendable, Hashable {
         canSee(creator: terminal.creator)
     }
 
-    /// `canSee` for a terminal created by `creator`, which may no longer be listed (a record).
+    /// `canSee` for a terminal created by `creator`, which may no longer be listed (a record). A
+    /// creator type this build doesn't know (a record a newer build wrote) is not known to be
+    /// local, so it needs `observeOthers`.
     public func canSee(creator: TerminalCreator?) -> Bool {
         if creator?.keyHash == device.pin.hex { return true }
+        if case .unknown = creator { return permissions.contains(.observeOthers) }
         return permissions.contains(creator?.keyHash == nil ? .observeLocal : .observeOthers)
     }
 

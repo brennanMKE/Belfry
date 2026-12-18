@@ -95,6 +95,7 @@ public enum TerminalSelector {
             let state: String = switch terminal.state {
             case .running: terminal.controller == nil ? "detached" : "controlled"
             case .exited(let code): "exited \(code)"
+            case .unknown: Format.state(terminal.state)
             }
             return [terminal.number.map(String.init) ?? "-", terminal.id, state,
                     terminal.controller.map(Format.oneLine) ?? "-", String(terminal.observerCount),

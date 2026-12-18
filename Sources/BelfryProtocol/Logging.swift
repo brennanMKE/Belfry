@@ -153,6 +153,7 @@ package enum LogText {
         switch creator {
         case .device(let device, let keyHash): "device \(name(device)) (\(pin(keyHash)))"
         case .local(let client): "local client \(name(client))"
+        case .unknown(let type): "a creator of unknown type \(name(type))"
         case nil: "the server's user"
         }
     }

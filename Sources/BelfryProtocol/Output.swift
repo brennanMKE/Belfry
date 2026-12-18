@@ -3,12 +3,24 @@
 import Foundation
 
 /// How `GET /v1/terminals/{id}/output` answers: plain text in JSON, or the replay buffer's bytes.
-public enum TerminalOutputFormat: String, Codable, Sendable, CaseIterable {
+public enum TerminalOutputFormat: BelfryOpenEnum {
     /// `TerminalOutput` JSON: escape sequences and control characters removed (`TerminalText`).
     case text
     /// `application/octet-stream`: a contiguous suffix of the replay buffer, byte for byte, with
     /// the metadata in `BelfryOutputHeaders`.
     case raw
+    /// A format this build doesn't know. A server refuses it (400); a client can't read it.
+    case unknown(String)
+
+    public static let allCases: [TerminalOutputFormat] = [.text, .raw]
+
+    public var rawValue: String {
+        switch self {
+        case .text: "text"
+        case .raw: "raw"
+        case .unknown(let value): value
+        }
+    }
 }
 
 /// A bounded read of a terminal's recent output. Reading never attaches: it doesn't count as an
@@ -134,7 +146,7 @@ public enum TerminalOutputResult: Sendable, Equatable {
 
 /// The headers of a `raw` output answer.
 public enum BelfryOutputHeaders {
-    /// `running`, or `exited:<code>`.
+    /// `running`, or `exited:<code>`; a newer server may send another state.
     public static let state = "Belfry-Terminal-State"
     public static let columns = "Belfry-Columns"
     public static let rows = "Belfry-Rows"
@@ -147,12 +159,15 @@ public enum BelfryOutputHeaders {
         switch state {
         case .running: "running"
         case .exited(let code): "exited:\(code)"
+        case .unknown(let name): name
         }
     }
 
+    /// Nil for an `exited:` value without a code; a state this build doesn't know is `unknown`.
     public static func state(from value: String) -> TerminalState? {
         if value == "running" { return .running }
-        guard value.hasPrefix("exited:"), let code = Int32(value.dropFirst("exited:".count)) else { return nil }
+        guard value.hasPrefix("exited:") else { return value.isEmpty ? nil : .unknown(value) }
+        guard let code = Int32(value.dropFirst("exited:".count)) else { return nil }
         return .exited(code: code)
     }
 }

@@ -133,6 +133,7 @@ struct Command {
         switch scope {
         case .control: return env[BelfryEnvironment.controlSecret]
         case .status: return env[BelfryEnvironment.statusSecret] ?? env[BelfryEnvironment.controlSecret]
+        case .unknown: return nil
         }
     }
 

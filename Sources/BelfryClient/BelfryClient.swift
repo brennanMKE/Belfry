@@ -95,12 +95,19 @@ public final class BelfryClient: Sendable {
         try await terminals(TerminalFilter(labels: labels, tags: tags, client: client))
     }
 
+    /// A terminal whose record this build can't decode (a newer server's) is left out and logged
+    /// without its content, so it doesn't hide the others (issue 0163).
     public func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo] {
-        guard !filter.isEmpty else { return try await get(BelfryPaths.terminals) }
-        var components = URLComponents(url: url(BelfryPaths.terminals), resolvingAgainstBaseURL: false)!
-        components.percentEncodedQuery = filter.queryItems.map { "\($0.name)=" + Self.queryEncoded($0.value) }
-            .joined(separator: "&")
-        return try await send(URLRequest(url: components.url!), need: .signedIn)
+        let list: RecordList<TerminalInfo>
+        if filter.isEmpty {
+            list = try await get(BelfryPaths.terminals)
+        } else {
+            var components = URLComponents(url: url(BelfryPaths.terminals), resolvingAgainstBaseURL: false)!
+            components.percentEncodedQuery = filter.queryItems.map { "\($0.name)=" + Self.queryEncoded($0.value) }
+                .joined(separator: "&")
+            list = try await send(URLRequest(url: components.url!), need: .signedIn)
+        }
+        return list.records.compactMap(\.self)
     }
 
     /// Removes `remove`, then adds `add` to a terminal this device created (`controlOwn`), and
@@ -133,14 +140,22 @@ public final class BelfryClient: Sendable {
         try await get(BelfryPaths.terminal(id))
     }
 
-    /// Up to `TerminalStatusRequest.maxIDs` terminals' statuses at once, in the order asked.
+    /// Up to `TerminalStatusRequest.maxIDs` terminals' statuses at once, in the order asked. One
+    /// whose record this build can't decode (a newer server's) reads as `unknown`, logged
+    /// without its content, so it doesn't fail the others (issue 0163).
     public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] {
         var urlRequest = URLRequest(url: url(BelfryPaths.terminalStatus))
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try BelfryJSON.encoder().encode(TerminalStatusRequest(ids: ids))
-        let response: TerminalStatusResponse = try await send(urlRequest, need: .signedIn)
-        return response.terminals
+        let response: StatusList = try await send(urlRequest, need: .signedIn)
+        let records = response.terminals.records
+        guard records.count == ids.count else { return records.compactMap(\.self) }
+        return zip(ids, records).map { id, record in record ?? .unknown(id) }
+    }
+
+    private struct StatusList: Decodable {
+        var terminals: RecordList<TerminalRecordStatus>
     }
 
     /// This device as the server knows it, with the permissions the server's user gave it.
@@ -191,6 +206,8 @@ public final class BelfryClient: Sendable {
                 throw BelfryClientError.invalidResponse
             }
             return .raw(raw)
+        case .unknown:
+            throw BelfryClientError.invalidResponse
         }
     }
 
@@ -341,6 +358,53 @@ public final class BelfryClient: Sendable {
             }
             let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? ""
             throw BelfryClientError.http(status: http.statusCode, message: message)
+        }
+    }
+}
+
+/// A JSON array decoded one record at a time: a record that fails to decode is nil, and the
+/// failure is logged with the record's field and the type only, never content (issue 0163).
+struct RecordList<Record: Decodable>: Decodable {
+    var records: [Record?]
+
+    private struct Skip: Decodable {
+        init(from decoder: any Decoder) throws {}
+    }
+
+    private static var logger: Logger { BelfryLogging.logger("Client") }
+
+    init(from decoder: any Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var records: [Record?] = []
+        while !container.isAtEnd {
+            do {
+                records.append(try container.decode(Record.self))
+            } catch {
+                _ = try container.decode(Skip.self)
+                records.append(nil)
+                let summary = Self.summary(of: error, below: decoder.codingPath.count + 1)
+                Self.logger.notice("skipped a \(String(describing: Record.self), privacy: .public) record: \(summary, privacy: .public)")
+            }
+        }
+        self.records = records
+    }
+
+    /// Which of the record's own fields failed and how, without any value from it. Only the
+    /// field (the key `depth` deep in the coding path) is named: keys below it can be content
+    /// (a label's key, say).
+    static func summary(of error: any Error, below depth: Int) -> String {
+        guard let error = error as? DecodingError else { return "not decodable" }
+        func field(_ context: DecodingError.Context, missing: (any CodingKey)? = nil) -> String {
+            let keys = context.codingPath + (missing.map { [$0] } ?? [])
+            guard keys.count > depth else { return "the record" }
+            return keys[depth].intValue == nil ? keys[depth].stringValue : "the record"
+        }
+        switch error {
+        case .typeMismatch(let type, let context): return "\(field(context)) isn't a \(type)"
+        case .valueNotFound(let type, let context): return "\(field(context)) has no \(type)"
+        case .keyNotFound(let key, let context): return "\(field(context, missing: key)) is missing"
+        case .dataCorrupted(let context): return "\(field(context)) has an invalid value"
+        @unknown default: return "not decodable"
         }
     }
 }

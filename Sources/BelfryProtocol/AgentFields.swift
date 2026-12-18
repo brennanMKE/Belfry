@@ -9,18 +9,46 @@ import Foundation
 
 /// What a hosted process is attached to: a PTY, or stdin, stdout and stderr pipes for a
 /// headless program. Servers that can't host pipes refuse them at create.
-public enum TerminalKind: String, Codable, Sendable, CaseIterable {
+public enum TerminalKind: BelfryOpenEnum {
     case terminal
     case pipe
+    /// A kind this build doesn't know, from a newer peer.
+    case unknown(String)
+
+    public static let allCases: [TerminalKind] = [.terminal, .pipe]
+
+    public var rawValue: String {
+        switch self {
+        case .terminal: "terminal"
+        case .pipe: "pipe"
+        case .unknown(let value): value
+        }
+    }
 }
 
 /// Who may attach as controller.
-public enum ControllerPolicy: String, Codable, Sendable, CaseIterable {
+public enum ControllerPolicy: BelfryOpenEnum {
     /// Any client allowed to control the terminal; a new controller demotes the current one.
     case any
     /// Only the creator. A device creator is recognised by its key; a local creator by its client
     /// name and the process's control secret.
     case creatorOnly
+    /// A policy this build doesn't know, from a newer peer; treated as the strictest
+    /// (`creatorOnly`) wherever it is enforced or shown.
+    case unknown(String)
+
+    public static let allCases: [ControllerPolicy] = [.any, .creatorOnly]
+
+    public var rawValue: String {
+        switch self {
+        case .any: "any"
+        case .creatorOnly: "creatorOnly"
+        case .unknown(let value): value
+        }
+    }
+
+    /// Only the creator may control it: `creatorOnly`, and any policy this build doesn't know.
+    public var restrictsControlToCreator: Bool { self != .any }
 }
 
 /// Who created a process. Replaces `TerminalOwner`; nil on `TerminalInfo` means unknown (the
@@ -31,6 +59,9 @@ public enum TerminalCreator: Sendable, Hashable, Codable {
     case local(client: String)
     /// A paired device, identified by the key it connected with.
     case device(name: String, keyHash: String)
+    /// A creator type this build doesn't know, from a newer peer; encodes back as just its
+    /// `type`. It matches no client: never the caller, never the controller.
+    case unknown(type: String)
 
     private enum CodingKeys: String, CodingKey { case type, client, deviceName, keyHash }
 
@@ -43,7 +74,7 @@ public enum TerminalCreator: Sendable, Hashable, Codable {
             self = .device(name: try container.decode(String.self, forKey: .deviceName),
                            keyHash: try container.decode(String.self, forKey: .keyHash))
         case let other:
-            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown creator type \(other)")
+            self = .unknown(type: other)
         }
     }
 
@@ -57,6 +88,8 @@ public enum TerminalCreator: Sendable, Hashable, Codable {
             try container.encode("device", forKey: .type)
             try container.encode(name, forKey: .deviceName)
             try container.encode(keyHash, forKey: .keyHash)
+        case .unknown(let type):
+            try container.encode(type, forKey: .type)
         }
     }
 
@@ -175,8 +208,22 @@ public enum TerminalDescription {
     }
 }
 
-public enum AttentionLevel: String, Codable, Sendable, CaseIterable {
+public enum AttentionLevel: BelfryOpenEnum {
     case none, question, approval, review
+    /// A level this build doesn't know, from a newer peer. A client shows it as needing attention.
+    case unknown(String)
+
+    public static let allCases: [AttentionLevel] = [.none, .question, .approval, .review]
+
+    public var rawValue: String {
+        switch self {
+        case .none: "none"
+        case .question: "question"
+        case .approval: "approval"
+        case .review: "review"
+        case .unknown(let value): value
+        }
+    }
 }
 
 /// Whether a process needs a person, and why in one line. Posted only on the local tier.
@@ -195,6 +242,7 @@ public struct TerminalAttention: Codable, Sendable, Hashable {
 
     /// Why this is invalid, or nil.
     public var problem: String? {
+        if !level.isKnown { return "attention level must be none, question, approval or review" }
         guard let reason else { return nil }
         if reason.utf8.count > Self.maxReasonBytes { return "attention reason is longer than \(Self.maxReasonBytes) bytes" }
         if reason.contains(where: \.isNewline) { return "attention reason must be one line" }
@@ -238,14 +286,30 @@ public struct TerminalStatusReport: Codable, Sendable, Hashable {
 
 /// Which per-process secret something needs. The control secret also does what the status
 /// secret does.
-public enum SecretScope: String, Codable, Sendable, CaseIterable {
+public enum SecretScope: BelfryOpenEnum {
     /// Input, signals, labels and controller attach on a `creatorOnly` process.
     case control
     /// Attention and status for that one process.
     case status
+    /// A scope this build doesn't know, from a newer peer; it satisfies nothing.
+    case unknown(String)
+
+    public static let allCases: [SecretScope] = [.control, .status]
+
+    public var rawValue: String {
+        switch self {
+        case .control: "control"
+        case .status: "status"
+        case .unknown(let value): value
+        }
+    }
 
     public func satisfies(_ needed: SecretScope) -> Bool {
-        self == .control || self == needed
+        switch self {
+        case .control: needed.isKnown
+        case .status: needed == .status
+        case .unknown: false
+        }
     }
 }
 

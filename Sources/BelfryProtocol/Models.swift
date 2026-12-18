@@ -192,16 +192,73 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
     }
 }
 
-public enum TerminalRole: String, Codable, Sendable, CaseIterable {
+public enum TerminalRole: BelfryOpenEnum {
     /// Sends input and sets the PTY size. One per terminal.
     case controller
     /// Read-only; receives output and the controller's grid size.
     case observer
+    /// A role this build doesn't know, from a newer peer; treated as `observer` (read-only). A
+    /// `role` frame with one is skipped (`StreamFrame.DecodeError.malformed`).
+    case unknown(String)
+
+    public static let allCases: [TerminalRole] = [.controller, .observer]
+
+    public var rawValue: String {
+        switch self {
+        case .controller: "controller"
+        case .observer: "observer"
+        case .unknown(let value): value
+        }
+    }
 }
 
+/// JSON `{"running":{}}` or `{"exited":{"code":N}}`. A state this build doesn't know decodes as
+/// `unknown` with its key, and encodes back as `{"<key>":{}}`.
 public enum TerminalState: Codable, Sendable, Equatable {
     case running
     case exited(code: Int32)
+    /// A state this build doesn't know, from a newer peer: neither running nor known to have
+    /// exited.
+    case unknown(String)
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    private enum ExitedKeys: String, CodingKey { case code }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        guard let key = container.allKeys.first, container.allKeys.count == 1 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "a terminal state has exactly one key"))
+        }
+        switch key.stringValue {
+        case "running":
+            self = .running
+        case "exited":
+            let exited = try container.nestedContainer(keyedBy: ExitedKeys.self, forKey: key)
+            self = .exited(code: try exited.decode(Int32.self, forKey: .code))
+        case let other:
+            self = .unknown(other)
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .running:
+            _ = container.nestedContainer(keyedBy: ExitedKeys.self, forKey: Key(stringValue: "running"))
+        case .exited(let code):
+            var exited = container.nestedContainer(keyedBy: ExitedKeys.self, forKey: Key(stringValue: "exited"))
+            try exited.encode(code, forKey: .code)
+        case .unknown(let name):
+            _ = container.nestedContainer(keyedBy: ExitedKeys.self, forKey: Key(stringValue: name))
+        }
+    }
 }
 
 /// The device that created a terminal through Belfry. Superseded by `TerminalCreator`; kept so
@@ -479,9 +536,9 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
                   pixelWidth: try c.decodeIfPresent(Int.self, forKey: .pixelWidth) ?? 0,
                   pixelHeight: try c.decodeIfPresent(Int.self, forKey: .pixelHeight) ?? 0,
                   labels: try c.decodeIfPresent([String: String].self, forKey: .labels) ?? [:],
-                  kind: try c.decodeIfPresent(TerminalKind.self, forKey: .kind) ?? .terminal,
-                  controllerPolicy: try c.decodeIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any,
-                  exportSecrets: try c.decodeIfPresent([SecretScope].self, forKey: .exportSecrets) ?? [.status],
+                  kind: try c.decodeKnownIfPresent(TerminalKind.self, forKey: .kind) ?? .terminal,
+                  controllerPolicy: try c.decodeKnownIfPresent(ControllerPolicy.self, forKey: .controllerPolicy) ?? .any,
+                  exportSecrets: try c.decodeKnownIfPresent([SecretScope].self, forKey: .exportSecrets) ?? [.status],
                   purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
                   client: try c.decodeIfPresent(String.self, forKey: .client),
                   tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],

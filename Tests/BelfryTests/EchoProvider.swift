@@ -29,6 +29,16 @@ actor EchoProvider: LocalPTYProvider {
 
     func setRecord(_ record: TerminalRecord) { records[record.id] = record }
 
+    /// Changes a terminal's listed fields as a newer provider might (values this build doesn't know).
+    func update(_ id: String, _ change: (inout TerminalInfo) -> Void) {
+        change(&terminals[id]!.info)
+    }
+
+    /// Sends `frame` to every client attached to `id`, as the process's provider would.
+    func send(_ frame: StreamFrame, to id: String) {
+        for attachment in terminals[id]?.attachments.values.map(\.self) ?? [] { attachment.continuation.yield(frame) }
+    }
+
     func terminalRecords(_ ids: [String]) async -> [String: TerminalRecord] {
         records.filter { ids.contains($0.key) }
     }

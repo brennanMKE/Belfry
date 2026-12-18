@@ -89,7 +89,7 @@ public struct ProcessAccess: Sendable {
 
     public static func checkControl(_ terminal: TerminalInfo, by client: ClientIdentity, secret: String?,
                                     secrets: ProcessSecrets?) throws(PTYProviderError) {
-        guard terminal.controllerPolicy == .creatorOnly else { return }
+        guard terminal.controllerPolicy.restrictsControlToCreator else { return }
         guard client.isCreator(of: terminal) else {
             throw .notPermitted("only the creator of this process may control it")
         }

@@ -157,12 +157,25 @@ public struct LocalHandoffResponse: Codable, Sendable, Equatable {
 
 /// The web UI's setup code (issue 0035). `code` is nil unless `state` is `available`.
 public struct LocalWebSetupCode: Codable, Sendable, Equatable {
-    public enum State: String, Codable, Sendable {
+    public enum State: BelfryOpenEnum {
         case available
         /// A passkey was added with it.
         case used
         /// Too many wrong tries.
         case locked
+        /// A state this build doesn't know, from a newer host.
+        case unknown(String)
+
+        public static let allCases: [State] = [.available, .used, .locked]
+
+        public var rawValue: String {
+            switch self {
+            case .available: "available"
+            case .used: "used"
+            case .locked: "locked"
+            case .unknown(let value): value
+            }
+        }
     }
 
     public var state: State

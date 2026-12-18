@@ -122,9 +122,9 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
                   columns: try c.decode(Int.self, forKey: .columns), rows: try c.decode(Int.self, forKey: .rows),
                   pixelWidth: try c.decode(Int.self, forKey: .pixelWidth), pixelHeight: try c.decode(Int.self, forKey: .pixelHeight),
                   labels: try c.decode([String: String].self, forKey: .labels),
-                  kind: try c.decode(TerminalKind.self, forKey: .kind),
-                  controllerPolicy: try c.decode(ControllerPolicy.self, forKey: .controllerPolicy),
-                  exportSecrets: try c.decode([SecretScope].self, forKey: .exportSecrets),
+                  kind: try c.decodeKnown(TerminalKind.self, forKey: .kind),
+                  controllerPolicy: try c.decodeKnown(ControllerPolicy.self, forKey: .controllerPolicy),
+                  exportSecrets: try c.decodeKnown([SecretScope].self, forKey: .exportSecrets),
                   purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
                   tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
                   terminalDescription: try c.decodeIfPresent(String.self, forKey: .terminalDescription))

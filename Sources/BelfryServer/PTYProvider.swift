@@ -55,7 +55,7 @@ public struct ClientIdentity: Sendable, Hashable {
         switch other {
         case .device(_, let hash): hash == keyHash
         case .local(let client): keyHash == nil && client == localClient
-        case nil: false
+        case .unknown, nil: false
         }
     }
 }
@@ -259,6 +259,8 @@ public enum TerminalStatusLookup {
                 case .exited(let code):
                     record.state = .exited
                     if record.exitCode == nil { record.exitCode = code }
+                case .unknown:
+                    record.state = .unknown
                 }
                 answers[id] = TerminalRecordStatus(id: id, state: record.state, record: record, terminal: info)
             } else if let record = records[id], canSee(record.creator) {

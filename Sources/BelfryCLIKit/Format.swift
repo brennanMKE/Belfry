@@ -8,6 +8,7 @@ enum Format {
         switch creator {
         case .local(let client): oneLine(client)
         case .device(let name, _): oneLine(name)
+        case .unknown(let type): oneLine(type)
         case nil: nil
         }
     }
@@ -16,6 +17,7 @@ enum Format {
         switch creator {
         case .local(let client): "local:\(oneLine(client))"
         case .device(let name, _): "device:\(oneLine(name))"
+        case .unknown(let type): "\(oneLine(type)):?"
         case nil: "-"
         }
     }
@@ -24,11 +26,13 @@ enum Format {
         switch state {
         case .running: "running"
         case .exited(let code): "exited \(code)"
+        case .unknown(let name): oneLine(name)
         }
     }
 
     static func attention(_ attention: TerminalAttention) -> String {
-        attention.reason.map { "\(attention.level.rawValue): \($0)" } ?? attention.level.rawValue
+        let level = oneLine(attention.level.rawValue)
+        return attention.reason.map { "\(level): \($0)" } ?? level
     }
 
     static func labels(_ labels: [String: String]) -> String {
@@ -46,8 +50,8 @@ enum Format {
     }
 
     static func row(_ terminal: TerminalInfo, now: Date) -> [String] {
-        [terminal.id, state(terminal.state), terminal.kind.rawValue, creator(terminal.creator), terminal.client.map(oneLine) ?? "-",
-         terminal.attention.level.rawValue, idle(terminal, now: now), oneLine(terminal.title),
+        [terminal.id, state(terminal.state), oneLine(terminal.kind.rawValue), creator(terminal.creator), terminal.client.map(oneLine) ?? "-",
+         oneLine(terminal.attention.level.rawValue), idle(terminal, now: now), oneLine(terminal.title),
          terminal.description.map(oneLine) ?? "-", labels(terminal.labels),
          tags(terminal.tags)]
     }
@@ -72,10 +76,10 @@ enum Format {
             "title: \(oneLine(terminal.title))",
             "description: \(terminal.description.map(oneLine) ?? "-")",
             "state: \(state(terminal.state))",
-            "kind: \(terminal.kind.rawValue)",
+            "kind: \(oneLine(terminal.kind.rawValue))",
             "creator: \(creator(terminal.creator))",
             "client: \(terminal.client.map(oneLine) ?? "-")",
-            "controller: \(terminal.controller.map(oneLine) ?? "-") (policy \(terminal.controllerPolicy.rawValue), \(terminal.observerCount) observers)",
+            "controller: \(terminal.controller.map(oneLine) ?? "-") (policy \(oneLine(terminal.controllerPolicy.rawValue)), \(terminal.observerCount) observers)",
             "attention: \(oneLine(attention(terminal.attention)))",
             "status: \(terminal.status.map { "\(oneLine($0.schema)) (\($0.body.utf8.count) bytes)" } ?? "-")",
             "labels: \(labels(terminal.labels))",

@@ -16,6 +16,8 @@ public enum WebSetupText {
             return "the setup code was used (\(passkeys(setup.passkeys))); `\(cli) web setup-code --new` makes another"
         case .locked:
             return "the setup code is locked after too many wrong tries; `\(cli) web setup-code --new` makes another"
+        case .unknown:
+            return "the setup code isn't available; `\(cli) web setup-code --new` makes another"
         }
     }
 
@@ -30,6 +32,7 @@ public enum WebSetupText {
         case .available: return "Set up web sign-in: code \(setup.code ?? "?") (one use)"
         case .used: return "Set up web sign-in: the code was used"
         case .locked: return "Set up web sign-in: the code is locked after too many wrong tries"
+        case .unknown: return "Set up web sign-in: the code isn't available"
         }
     }
 
