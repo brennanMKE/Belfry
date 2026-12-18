@@ -1383,11 +1383,16 @@ log show --last 1h --info --predicate 'subsystem == "co.sstools.Belfry.beta"'   
 ### Restarts that keep every terminal (issue 0025)
 
 belfry-host restarts in place by **exec hand-off**: `POST /v1/local/admin/handoff`
-(`LocalHandoffRequest`, an optional absolute `executable`; default the host's own path, which
-after an update holds the new build) → 202 `LocalHandoffResponse` (pid, executable, running
+(`LocalHandoffRequest`, an optional absolute `executable`; default the path the host was started
+from, which after an update holds the new build: on macOS the exec path dyld reports, on Linux
+argv[0] made absolute, which under systemd is the unit's `ExecStart` path, never `/proc/self/exe`,
+which names the replaced, deleted file) → 202 `LocalHandoffResponse` (pid, executable, running
 count, `startedAt`, `handoffs` so far). `belfry handoff [--executable path]` calls it and waits
 until the same pid answers `GET /v1/local/status` with `handoffs` one higher; SIGUSR1 does the
-same with the default binary. It is an admin route (same rules as pairing: `belfry-admin`, no
+same with the default binary, on macOS and Linux (issue 0167). On Linux the systemd unit has
+`ExecReload=/bin/kill -USR1 $MAINPID`, so `systemctl --user reload belfry-host@<tag>` is the
+in-place update; with no new binary it restarts the same build in place, and a binary that fails
+the check below is refused and the host serves on. It is an admin route (same rules as pairing: `belfry-admin`, no
 secret, not from an agent's process tree), but the CLI doesn't need a terminal for it.
 
 1. The host runs `<binary> --handoff-check 1` and goes on only if it answers
@@ -1399,14 +1404,20 @@ secret, not from an agent's process tree), but the CLI doesn't need a terminal f
    "server restarting". The servers stop listening.
 3. The state (per terminal: `TerminalInfo` with ids, pids, creators, labels, purpose, kind, policy,
    attention, status, title, cwd, grid and dates; secrets; client metadata; scrollback; ended
-   records too; plus browser sign-in sessions) goes to a 0600 file in the data folder that is
-   unlinked as soon as it is created, so its secrets never sit in a named file. Its header lists
+   records too; plus browser sign-in sessions) goes to a 0600 file in the data folder that never
+   has a name (O_TMPFILE on Linux) or is unlinked as soon as it is created (macOS, or a Linux
+   filesystem without O_TMPFILE), so its secrets never sit in a named file. Its header lists
    each running terminal's pid and master fd, so a later build that can't read the rest still
    serves those shells (as new `pid<N>` terminals).
-4. Every other fd is marked close-on-exec and the host `execv`s the binary with its own arguments
-   plus `--adopt-fd N`. Same pid: the shells stay its children, launchd sees no exit.
+4. Every other fd is marked close-on-exec (the fd list comes from `proc_pidinfo` on macOS and
+   `/proc/self/fd` on Linux) and the host `execv`s the binary with its own arguments plus
+   `--adopt-fd N`. Same pid: the shells stay its children, launchd or systemd sees no exit. The
+   exit watches (a kqueue on macOS, a pidfd on Linux) are close-on-exec and are not carried: the
+   pids stay this process's unreaped children, so the new image can watch them again without a
+   race.
 5. The new image reads the state, adopts each PTY (a fresh exit watch, then `waitpid(WNOHANG)`, so
-   a shell that exited meanwhile is reported with its real code), then listens. A terminal that
+   a shell that exited meanwhile is reported with its real code; a pidfd opens on such a zombie
+   too, and is closed once it is reaped), then listens. A terminal that
    can't be adopted is logged and kept as an ended record (code 129). If exec fails, the host
    undoes it all and serves on.
 
@@ -1941,6 +1952,16 @@ revision of https://github.com/brennanMKE/Belfry.
   need a third (`, _`), and an `.http(status:message:)` built to compare with a thrown error
   needs the code. **Batty changes:** add the third binding where it matches `.http`, and match
   on `code` (`BelfryErrorCode`) instead of English message text.
+
+- 2026-12-17 (#0167): exec hand-off works on Linux too: `belfry handoff`, SIGUSR1 and, through the
+  unit's new `ExecReload=/bin/kill -USR1 $MAINPID`, `systemctl --user reload belfry-host@<tag>`
+  (`BelfryServiceDefinition.systemdTemplate` and `scripts/linux/belfry-host@.service`). On Linux
+  the default binary is argv[0] made absolute (the `ExecStart` path), the state file is O_TMPFILE
+  where the filesystem has it, and adopted shells get fresh pidfd exit watches. The 409 "hand-off
+  isn't supported on Linux yet" is gone. No API or wire change. A host already running an older
+  Linux build still refuses, so the first update to this build is a restart. **Batty changes:**
+  none; a Linux server now closes streams with "server restarting" (1013) at an update, as a Mac
+  does, and Batty reconnects with replay.
 
 ## Later: multiplexed connection
 

@@ -214,6 +214,20 @@ int belfry_pty_set_size(int master, unsigned short cols, unsigned short rows,
     return ioctl(master, TIOCSWINSZ, &size) == 0 ? 0 : errno;
 }
 
+int belfry_open_unnamed_file(const char *folder) {
+#if defined(O_TMPFILE)
+    int fd;
+    do {
+        fd = open(folder, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+    } while (fd < 0 && errno == EINTR);
+    return fd;
+#else
+    (void)folder;
+    errno = EOPNOTSUPP;
+    return -1;
+#endif
+}
+
 int belfry_pty_watch_exit(pid_t pid, int *out_exit_queue) {
     if (out_exit_queue == NULL) return EINVAL;
     return open_exit_watch(pid, out_exit_queue);

@@ -1,7 +1,7 @@
 // LinuxPortTests.swift
 
 @testable import BelfryCLIKit
-import BelfryHost
+@testable import BelfryHost
 import BelfryIdentity
 import BelfryProtocol
 import BelfryServer
@@ -49,6 +49,8 @@ import Testing
         let unit = BelfryServiceDefinition.systemdTemplate(hostExecutable: "/home/pi/.local/bin/belfry-host")
         #expect(unit.contains("ExecStart=/home/pi/.local/bin/belfry-host --instance %i"))
         #expect(unit.contains("Restart=on-failure"))
+        // `systemctl --user reload` is the in-place update (issue 0167).
+        #expect(unit.contains("ExecReload=/bin/kill -USR1 $MAINPID"))
         #expect(unit.contains("MemoryMax=512M") && unit.contains("MemoryHigh=384M"))
         #expect(unit.contains("WantedBy=default.target"))
     }
@@ -133,14 +135,35 @@ import Testing
         #expect(BelfryServer.connectionPublicKey(ConnectionInfo()) == nil)
     }
 
-    #if !os(macOS)
-    @Test func handOffIsRefusedOnLinux() async throws {
+    /// Issue 0167: a hand-off's default binary is the path the host was started from (systemd's
+    /// ExecStart, argv[0]), which after an update holds the new build.
+    @Test func theHandOffBinaryIsThePathTheHostWasStartedFrom() {
+        let executables: Set<String> = ["/usr/local/bin/belfry-host", "/home/pi/.local/bin/belfry-host"]
+        func resolve(_ argv0: String, cwd: String = "/home/pi", path: String? = "/usr/bin:/home/pi/.local/bin:/usr/local/bin") -> String? {
+            BelfryHost.launchPath(argv0: argv0, currentDirectory: cwd, searchPath: path, isExecutable: { executables.contains($0) })
+        }
+        #expect(resolve("/home/pi/.local/bin/belfry-host") == "/home/pi/.local/bin/belfry-host")
+        #expect(resolve("/home/pi/.local/bin/../bin/./belfry-host") == "/home/pi/.local/bin/belfry-host")
+        #expect(resolve(".local/bin/belfry-host") == "/home/pi/.local/bin/belfry-host")
+        #expect(resolve("./belfry-host", cwd: "/usr/local/bin") == "/usr/local/bin/belfry-host")
+        // A bare name is looked up in PATH, first match wins, as the shell that ran it did.
+        #expect(resolve("belfry-host") == "/home/pi/.local/bin/belfry-host")
+        #expect(resolve("belfry-host", path: "/usr/local/bin:/home/pi/.local/bin") == "/usr/local/bin/belfry-host")
+        #expect(resolve("belfry-host", cwd: "/home/pi/.local/bin", path: "/usr/bin::") == "/home/pi/.local/bin/belfry-host")
+        #expect(resolve("belfry-host", path: "/usr/bin") == nil)
+        #expect(resolve("belfry-host", path: nil) == nil)
+        #expect(resolve("") == nil)
+        // /proc/self/exe after an install replaced the file: the path, not the deleted file.
+        #expect(BelfryHost.withoutDeletedSuffix("/home/pi/.local/bin/belfry-host (deleted)") == "/home/pi/.local/bin/belfry-host")
+        #expect(BelfryHost.withoutDeletedSuffix("/home/pi/.local/bin/belfry-host") == "/home/pi/.local/bin/belfry-host")
+    }
+
+    @Test func aHostHandsOffToItsOwnAbsolutePathByDefault() throws {
         let folder = try RunningHost.makeFolder()
         defer { try? FileManager.default.removeItem(atPath: folder) }
         let host = try BelfryHost(configuration: RunningHost.configuration(folder: folder))
-        await #expect(throws: PTYProviderError.self) { try await host.requestHandoff(LocalHandoffRequest()) }
+        #expect(host.executablePath.hasPrefix("/") && !host.executablePath.hasSuffix(" (deleted)"))
+        #expect(FileManager.default.isExecutableFile(atPath: host.executablePath))
         #expect(host.pendingHandoff == nil)
-        #expect(host.executablePath.hasPrefix("/"))
     }
-    #endif
 }

@@ -507,6 +507,9 @@ public enum BelfryServiceDefinition {
 
         [Service]
         ExecStart=\(systemdQuoted(hostExecutable)) --instance %i
+        # `systemctl --user reload` is an exec hand-off: same pid, every shell kept, and the file
+        # at the ExecStart path runs (the new build after an update; one that fails the check is refused).
+        ExecReload=/bin/kill -USR1 $MAINPID
         Restart=on-failure
         RestartSec=10
         UMask=0077

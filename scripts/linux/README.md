@@ -44,8 +44,37 @@ Tailscale is read from `/usr/bin/tailscale` when it's there; nothing needs `tail
 there's no web UI to put behind it.
 
 The unit caps memory at 512 MB (`MemoryMax`) for the host and every shell it serves together, and
-restarts the host only after a crash (`belfry server stop` ends it for good). Raise the cap with
+restarts the host only after a crash (`belfry server stop` ends it for good); `systemctl --user
+reload` hands off in place (see "Update in place"). Raise the cap with
 `systemctl --user edit belfry-host@<tag>` on a Pi with room to spare.
+
+## Update in place (issue 0167)
+
+An update keeps every shell: the running host checks the new binary, then execs it with the same
+pid (an exec hand-off), so systemd sees no exit, the shells stay its children and devices
+reconnect and get the replay. Copy the new binaries over with `install` (it replaces the file; a
+`cp` onto the running binary fails with "Text file busy"), then hand off:
+
+```bash
+install -m 755 belfry-host belfry ~/.local/bin/
+belfry handoff --instance beta              # waits until the same pid answers as the new build
+systemctl --user reload belfry-host@beta    # the same, through systemd (ExecReload sends SIGUSR1)
+```
+
+`belfry handoff` reports the outcome; `systemctl --user reload` returns at once, so read
+`journalctl --user -u belfry-host@beta` for "handed off: N running and M ended terminals adopted".
+The host runs the file at the unit's `ExecStart` path, so with no new binary there a reload
+restarts the same build in place. A binary that can't adopt the running host's state (another
+variant, a build without hand-off, not belfry-host) is refused, and the host serves on as it was.
+`belfry handoff --executable /path/to/belfry-host` hands off to a binary somewhere else.
+
+When the unit file changes (this one gained `ExecReload`), copy it first and run
+`systemctl --user daemon-reload`; that doesn't touch the running host. A host started from a build
+older than this one refuses the hand-off, so the first update to it is a restart, which ends
+every shell: `systemctl --user restart belfry-host@beta`.
+
+Only a restart or `belfry server stop` ends the shells. Prefer the hand-off whenever the host is
+running.
 
 ## Pair a device
 
@@ -90,9 +119,9 @@ belfry urls --instance beta          # how devices reach beta
 belfry diagnostics --instance beta   # status, paired devices, limits
 belfry server stop --instance beta   # ends every shell; systemd leaves it stopped
 belfry server start --instance beta  # systemctl --user start belfry-host@beta
+belfry handoff --instance beta       # restart in place, every shell kept (also `server restart`)
 journalctl --user -u belfry-host@beta -f
 ```
 
 Not on Linux yet: the web UI, Bonjour, the host and process data services (only `files/1` is
-served), exec hand-off (`belfry handoff` is refused; restart the unit instead, which ends every
-shell), and account binding (untested).
+served), and account binding (untested).

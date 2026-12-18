@@ -1,6 +1,7 @@
 // Handoff.swift
 
 import BelfryProtocol
+import BelfryPTYShim
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -49,20 +50,12 @@ public enum Handoff {
     // MARK: - The state file
 
     /// Writes the envelope (magic, format, the orphans' pids and masters, then `payload`) to a
-    /// file created 0600 in `folder` and unlinked at once, so its secrets never sit in a named
-    /// file. Returns its fd at offset 0, close-on-exec; the caller clears that just before exec.
+    /// 0600 file in `folder` that has no name (O_TMPFILE on Linux) or is unlinked at once, so its
+    /// secrets never sit in a named file. Returns its fd at offset 0, close-on-exec; the caller
+    /// clears that just before exec.
     public static func writeState(_ payload: Data, orphans: [HandoffOrphan], in folder: URL,
                                   version: UInt32 = formatVersion) throws(Failure) -> Int32 {
-        var template = Array(folder.appendingPathComponent(".handoff.XXXXXX").path.utf8CString)
-        #if canImport(Darwin)
-        let fd = template.withUnsafeMutableBufferPointer { mkostemp($0.baseAddress!, O_CLOEXEC) }
-        #else
-        let fd = template.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
-        if fd >= 0 { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
-        #endif
-        guard fd >= 0 else { throw .system("mkstemp", errno) }
-        let path = String(decoding: template.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        unlink(path)
+        let fd = try unnamedFile(in: folder)
         var bytes = magic
         append(version, to: &bytes)
         append(UInt32(orphans.count), to: &bytes)
@@ -81,6 +74,24 @@ public enum Handoff {
             offset += written
         }
         guard lseek(fd, 0, SEEK_SET) == 0 else { return try fail(fd, "lseek") }
+        return fd
+    }
+
+    /// A close-on-exec fd on a file in `folder` with no name left: O_TMPFILE where the system and
+    /// filesystem have it, else a file made with a random name and unlinked at once.
+    static func unnamedFile(in folder: URL) throws(Failure) -> Int32 {
+        let unnamed = belfry_open_unnamed_file(folder.path)
+        if unnamed >= 0 { return unnamed }
+        var template = Array(folder.appendingPathComponent(".handoff.XXXXXX").path.utf8CString)
+        #if canImport(Darwin)
+        let fd = template.withUnsafeMutableBufferPointer { mkostemp($0.baseAddress!, O_CLOEXEC) }
+        #else
+        let fd = template.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
+        if fd >= 0 { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        #endif
+        guard fd >= 0 else { throw .system("mkstemp", errno) }
+        let path = String(decoding: template.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        unlink(path)
         return fd
     }
 

@@ -355,10 +355,6 @@ public final class BelfryHost: Sendable {
     /// then calls `execHandoff(arguments:)`. Throws 409s: one already under way, or a binary that
     /// can't adopt this host's state (this host keeps running as it was).
     public func requestHandoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse {
-        #if !os(macOS)
-        // Exec hand-off is untested on Linux (issue 0103): refused until it is.
-        throw PTYProviderError.conflict(Self.handoffUnsupported)
-        #else
         let executable = request.executable ?? executablePath
         let claimed = handoff.withLock { phase -> Bool in
             guard case .idle = phase else { return false }
@@ -381,10 +377,7 @@ public final class BelfryHost: Sendable {
         handoffRequested.withLock { $0 }.fire()
         return LocalHandoffResponse(pid: getpid(), executable: executable, running: running, startedAt: startedAt,
                                     handoffs: handoffs.count.withLock { $0 })
-        #endif
     }
-
-    static let handoffUnsupported = "hand-off isn't supported on Linux yet: restart the service instead (that ends every shell)"
 
     /// The binary an accepted hand-off will exec, once `run` has returned for it.
     public var pendingHandoff: String? {
@@ -478,9 +471,21 @@ public final class BelfryHost: Sendable {
         }
     }
 
+    /// The path this process was started from, as given to exec: after an update replaces that
+    /// file, it holds the new build. macOS asks dyld; Linux resolves argv[0] (systemd's
+    /// `ExecStart` path) the same way, since `/proc/self/exe` names the replaced, deleted file.
     static func ownExecutablePath() -> String {
         #if !canImport(Darwin)
-        if let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe") { return path }
+        let environment = ProcessInfo.processInfo.environment
+        if let path = launchPath(argv0: CommandLine.arguments.first ?? "",
+                                 currentDirectory: FileManager.default.currentDirectoryPath,
+                                 searchPath: environment["PATH"],
+                                 isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }) {
+            return path
+        }
+        if let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe") {
+            return withoutDeletedSuffix(path)
+        }
         return CommandLine.arguments[0]
         #else
         var size: UInt32 = 0
@@ -491,6 +496,27 @@ public final class BelfryHost: Sendable {
         guard !path.hasPrefix("/") else { return (path as NSString).standardizingPath }
         return (FileManager.default.currentDirectoryPath + "/" + path as NSString).standardizingPath
         #endif
+    }
+
+    /// `argv0` as an absolute, standardized path (symlinks kept, as exec saw it): as is when
+    /// absolute, against `currentDirectory` when it has a slash, else the first executable match
+    /// in `searchPath`, as a shell finds it. Nil when it names nothing.
+    static func launchPath(argv0: String, currentDirectory: String, searchPath: String?,
+                           isExecutable: (String) -> Bool) -> String? {
+        guard !argv0.isEmpty else { return nil }
+        if argv0.hasPrefix("/") { return (argv0 as NSString).standardizingPath }
+        if argv0.contains("/") { return (currentDirectory + "/" + argv0 as NSString).standardizingPath }
+        for folder in (searchPath ?? "").split(separator: ":", omittingEmptySubsequences: false) {
+            let base = folder.isEmpty ? currentDirectory : String(folder)
+            let candidate = ((base.hasPrefix("/") ? base : currentDirectory + "/" + base) + "/" + argv0 as NSString).standardizingPath
+            if isExecutable(candidate) { return candidate }
+        }
+        return nil
+    }
+
+    /// `/proc/self/exe` of a replaced binary reads "<path> (deleted)"; the path is where the new one is.
+    static func withoutDeletedSuffix(_ path: String) -> String {
+        path.hasSuffix(" (deleted)") ? String(path.dropLast(" (deleted)".count)) : path
     }
 
     /// `running.json` for `belfry instances` (issue 0096); a failure is logged, never fatal.

@@ -7,6 +7,10 @@ After=network-online.target
 
 [Service]
 ExecStart=%h/.local/bin/belfry-host --instance %i
+# `systemctl --user reload belfry-host@<tag>` is an exec hand-off (issue 0167): same pid, every
+# shell kept, and the file at the ExecStart path runs, so after an update it is the new build. A
+# binary that can't adopt the running host's state is refused and the host serves on as it was.
+ExecReload=/bin/kill -USR1 $MAINPID
 Restart=on-failure
 RestartSec=10
 UMask=0077

@@ -1,12 +1,11 @@
 // HandoffTests.swift
 
-// Exec hand-off is off on Linux for now (issue 0103).
-#if os(macOS)
 import BelfryCLIKit
 @testable import BelfryHost
 import BelfryProtocol
 import BelfryServer
 @testable import BelfryShell
+import BelfryPTYShim
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -17,6 +16,10 @@ import Musl
 import Foundation
 import Synchronization
 import Testing
+
+func makePipe(_ fds: inout [Int32]) -> Int32 {
+    fds.withUnsafeMutableBufferPointer { pipe($0.baseAddress!) }
+}
 
 @Suite struct HandoffFileTests {
     func temporaryFolder() throws -> URL {
@@ -50,8 +53,8 @@ import Testing
 
     @Test func refusesAnythingElse() throws {
         var pipe: [Int32] = [0, 0]
-        #expect(Darwin.pipe(&pipe) == 0)
-        _ = Darwin.write(pipe[1], "hello", 5)
+        #expect(makePipe(&pipe) == 0)
+        _ = SystemCall.write(pipe[1], "hello", 5)
         close(pipe[1])
         guard case .unreadable = Handoff.readState(fd: pipe[0]) else {
             Issue.record("a pipe of junk was read as a hand-off")
@@ -74,13 +77,88 @@ import Testing
 
     @Test func adoptionRefusesWhatIsNotAChildOnAPTY() throws {
         var pipe: [Int32] = [0, 0]
-        #expect(Darwin.pipe(&pipe) == 0)
+        #expect(makePipe(&pipe) == 0)
         defer { close(pipe[0]); close(pipe[1]) }
         #expect(throws: PTYProcess.AdoptError.badMaster) { try PTYProcess(adopting: pipe[0], pid: 1) }
-        let master = posix_openpt(O_RDWR | O_NOCTTY)
+        let master = open("/dev/ptmx", O_RDWR | O_NOCTTY)
         #expect(master >= 0)
         defer { close(master) }
         #expect(throws: PTYProcess.AdoptError.notAChild) { try PTYProcess(adopting: master, pid: 1) }
+    }
+}
+
+/// What a new image does with the shells it inherits (issue 0167): the old image's exit watches
+/// (kqueue, pidfd) were close-on-exec, so it watches each pid afresh; one that exited during the
+/// swap is reaped with its real status.
+@Suite(.timeLimit(.minutes(1)))
+struct AdoptedExitTests {
+    /// A shell on a PTY, as the previous image left it across exec: its exit watch closed.
+    func spawnWithoutWatch(_ script: String) throws -> (master: Int32, pid: pid_t) {
+        var master: Int32 = -1
+        var pid: pid_t = 0
+        var watch: Int32 = -1
+        let argv: [UnsafeMutablePointer<CChar>?] = ["/bin/sh", "-c", script].map { strdup($0) } + [nil]
+        let envp: [UnsafeMutablePointer<CChar>?] = (["PATH=/usr/bin:/bin"] as [String]).map { strdup($0) } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+        let result = argv.withUnsafeBufferPointer { argvBuffer in
+            envp.withUnsafeBufferPointer { envpBuffer in
+                belfry_pty_spawn("/bin/sh", argvBuffer.baseAddress, envpBuffer.baseAddress, "/", 80, 24, 0, 0,
+                                 &master, &pid, &watch)
+            }
+        }
+        try #require(result == 0)
+        #expect(fcntl(watch, F_GETFD) & FD_CLOEXEC != 0)
+        close(watch)
+        return (master, pid)
+    }
+
+    func exit(of process: PTYProcess) async throws -> (code: Int32, signal: Int32?)? {
+        try await withHangGuard(.seconds(30), "the adopted shell's exit") {
+            for await event in process.events {
+                if case .exited(let code, let signal) = event { return (code, signal) }
+            }
+            return nil
+        }
+    }
+
+    @Test func aShellThatExitedDuringTheSwapIsReapedWithItsCode() async throws {
+        let (master, pid) = try spawnWithoutWatch("exit 7")
+        // Until it is a zombie, without reaping it: it ended while no image was watching.
+        var info = siginfo_t()
+        var waited: Int32
+        repeat {
+            waited = waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT)
+        } while waited < 0 && errno == EINTR
+        #expect(waited == 0)
+        let process = try PTYProcess(adopting: master, pid: pid)
+        let ended = try await exit(of: process)
+        #expect(ended?.code == 7 && ended?.signal == nil)
+        var status: Int32 = 0
+        #expect(waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD)
+    }
+
+    @Test func anAdoptedShellIsWatchedAfresh() async throws {
+        let (master, pid) = try spawnWithoutWatch("read x; exit 4")
+        var watch: Int32 = -1
+        #expect(belfry_pty_watch_exit(pid, &watch) == 0)
+        #expect(fcntl(watch, F_GETFD) & FD_CLOEXEC != 0)
+        #expect(belfry_exit_watch_fired(watch) == 0)
+        close(watch)
+        let process = try PTYProcess(adopting: master, pid: pid)
+        process.write(Data("\n".utf8))
+        let ended = try await exit(of: process)
+        #expect(ended?.code == 4 && ended?.signal == nil)
+    }
+
+    @Test func anAdoptedShellKilledBySignalReportsTheSignal() async throws {
+        let (master, pid) = try spawnWithoutWatch("read x")
+        let process = try PTYProcess(adopting: master, pid: pid)
+        #expect(kill(pid, SIGKILL) == 0)
+        let ended = try await exit(of: process)
+        #expect(ended?.code == 128 + SIGKILL && ended?.signal == SIGKILL)
     }
 }
 
@@ -289,17 +367,37 @@ final class HostUnderTest: @unchecked Sendable {
         }
     }
 
-    /// The host's open fds by kind, sockets left out (clients come and go).
+    /// The host's open fds by kind ("vnode", "kqueue", "ptmx", "pidfd", ...), sockets left out
+    /// (clients come and go).
     func descriptors() -> [String: Int] {
+        var counts: [String: Int] = [:]
+        #if canImport(Darwin)
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard size > 0 else { return [:] }
         var infos = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + 16)
         let used = infos.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
-        var counts: [String: Int] = [:]
+        let names = [UInt32(PROX_FDTYPE_VNODE): "vnode", UInt32(PROX_FDTYPE_KQUEUE): "kqueue", UInt32(PROX_FDTYPE_PIPE): "pipe"]
         for info in infos.prefix(Int(used) / MemoryLayout<proc_fdinfo>.stride) where info.proc_fdtype != UInt32(PROX_FDTYPE_SOCKET) {
-            counts["\(info.proc_fdtype)", default: 0] += 1
+            counts[names[info.proc_fdtype] ?? "\(info.proc_fdtype)", default: 0] += 1
         }
+        #else
+        let folder = "/proc/\(pid)/fd"
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] {
+            guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: folder + "/" + name) else { continue }
+            if let kind = Self.linuxKind(target) { counts[kind, default: 0] += 1 }
+        }
+        #endif
         return counts
+    }
+
+    /// What a `/proc/<pid>/fd` link names, by kind; nil for a socket.
+    static func linuxKind(_ target: String) -> String? {
+        if target.hasPrefix("socket:") { return nil }
+        if target.hasPrefix("pidfd:") || target.contains("[pidfd]") { return "pidfd" }
+        if target == "/dev/ptmx" || target.hasSuffix("/ptmx") { return "ptmx" }
+        if target.hasPrefix("pipe:") { return "pipe" }
+        if target.hasPrefix("anon_inode:") { return target }
+        return "file"
     }
 }
 
@@ -524,7 +622,12 @@ struct HostHandoffTests {
 
         // A second hand-off, by signal, keeps the same set of fds: nothing leaks from image to image.
         let descriptors = host.descriptors()
-        #expect(descriptors["\(PROX_FDTYPE_VNODE)", default: 0] >= 2 && descriptors["\(PROX_FDTYPE_KQUEUE)", default: 0] >= 1)
+        #if canImport(Darwin)
+        #expect(descriptors["vnode", default: 0] >= 2 && descriptors["kqueue", default: 0] >= 1)
+        #else
+        // The cat's PTY master and its pidfd exit watch, made again by the new image.
+        #expect(descriptors["ptmx", default: 0] >= 1 && descriptors["pidfd", default: 0] >= 1)
+        #endif
         #expect(kill(pid, SIGUSR1) == 0)
         try await host.ready(3)
         #expect(try await client.serverStatus().handoffs == 2)
@@ -659,4 +762,3 @@ struct HostHandoffTests {
         try await host.lines.wait("stopping line") { $0.contains { $0.contains("stopping, ending 1 shell") } }
     }
 }
-#endif

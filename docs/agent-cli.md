@@ -127,7 +127,7 @@ annotate.
   terminals), asks on a terminal when shells run, and needs `--yes` without one. `server start`
   kickstarts the login item Belfry.app registered (it fails if there is none; on Linux it runs
   `systemctl --user start belfry-host@<tag>` for an enabled unit); `server restart` is `handoff`
-  (refused on Linux for now: hand-off is off there). `app open` opens Belfry.app through its URL scheme; `--pairing` needs a terminal.
+  (on Linux too, issue 0167; `systemctl --user reload belfry-host@<tag>` does the same). `app open` opens Belfry.app through its URL scheme; `--pairing` needs a terminal.
 - `web setup-code [--new]` (issue 0035) prints the web UI's one-time setup code for the first
   passkey (`--new` replaces it after it was used or locked by five wrong tries). It is an admin
   route like pairing: a person in a terminal, refused from agent processes, since the code grants

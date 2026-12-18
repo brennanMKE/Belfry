@@ -38,4 +38,10 @@ int belfry_command_spawn(const char *path, char *const argv[], char *const envp[
 /// has exited (reap it), 0 otherwise. Never blocks.
 int belfry_exit_watch_fired(int exit_watch);
 
+/// A new, nameless, close-on-exec file in `folder`, open read-write with mode 0600: Linux's
+/// O_TMPFILE, so it never has a name to find. Returns the fd, or -1 with errno set (always on
+/// Apple platforms, and where the filesystem lacks O_TMPFILE); the caller then makes and unlinks
+/// a named one.
+int belfry_open_unnamed_file(const char *folder);
+
 #endif
