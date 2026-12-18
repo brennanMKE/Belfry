@@ -137,10 +137,10 @@ extension Caller.Action {
             // Another standard device sees and observes it, but may not control, end or forget it.
             #expect(try await airClient.terminals().map(\.id) == [created.id])
             let notTheirs = "not permitted: only the device that created this terminal may do that"
-            await #expect(throws: BelfryClientError.http(status: 409, message: notTheirs)) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: notTheirs, code: BelfryErrorCode.notPermitted)) {
                 try await airClient.terminate(created.id)
             }
-            await #expect(throws: BelfryClientError.http(status: 409, message: notTheirs)) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: notTheirs, code: BelfryErrorCode.notPermitted)) {
                 try await airClient.forget(created.id)
             }
             try await expectRefused(airClient.stream(created.id, role: .controller), notTheirs)
@@ -150,7 +150,7 @@ extension Caller.Action {
             _ = try await observer.next()
 
             // The local terminal is hidden until the server's user opts this device in.
-            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal \(local.id)")) {
+            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal \(local.id)", code: BelfryErrorCode.notFound)) {
                 try await airClient.terminate(local.id)
             }
             try await expectRefused(airClient.stream(local.id, role: .observer), "no terminal \(local.id)")
@@ -164,7 +164,7 @@ extension Caller.Action {
 
             // An observe-only device can't create.
             try server.server.setPermissions([.observeOthers], for: air.pin)
-            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: this device may not create terminals")) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: this device may not create terminals", code: BelfryErrorCode.notPermitted)) {
                 _ = try await airClient.create(CreateTerminalRequest())
             }
 
@@ -192,7 +192,7 @@ extension Caller.Action {
 
             // A device unpaired while its connection stays open is refused on that connection.
             server.devices.remove(book.pin)
-            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: this device is not paired")) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: this device is not paired", code: BelfryErrorCode.notPermitted)) {
                 try await client.terminate(created.id)
             }
         }

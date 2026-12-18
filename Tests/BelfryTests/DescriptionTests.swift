@@ -105,10 +105,10 @@ import Testing
             let created = try await client.create(CreateTerminalRequest(description: "Run the nightly build"))
             #expect(created.description == "Run the nightly build")
             #expect(try await client.terminals().first?.description == "Run the nightly build")
-            await #expect(throws: BelfryClientError.http(status: 400, message: "a description is one line without control characters")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "a description is one line without control characters", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await client.create(CreateTerminalRequest(description: "two\nlines"))
             }
-            await #expect(throws: BelfryClientError.http(status: 400, message: "a description is 1 to 256 bytes of UTF-8")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "a description is 1 to 256 bytes of UTF-8", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await client.create(CreateTerminalRequest(description: ""))
             }
 
@@ -122,18 +122,18 @@ import Testing
             #expect(try await client.updateDescription(created.id, to: nil) == nil)
             #expect(try await observer.next() == .metadata(TerminalMetadata(descriptionCleared: true)))
             #expect(try await client.terminals().first?.description == nil)
-            await #expect(throws: BelfryClientError.http(status: 400, message: "a description is one line without control characters")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "a description is one line without control characters", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await client.updateDescription(created.id, to: "bad\u{1B}[31m")
             }
 
-            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: only the device that created this terminal may do that")) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: only the device that created this terminal may do that", code: BelfryErrorCode.notPermitted)) {
                 _ = try await server.client(other).updateDescription(created.id, to: "mine")
             }
-            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal nope")) {
+            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal nope", code: BelfryErrorCode.notFound)) {
                 _ = try await client.updateDescription("nope", to: "x")
             }
             try await client.terminate(created.id)
-            await #expect(throws: BelfryClientError.http(status: 409, message: "terminal \(created.id) has exited")) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: "terminal \(created.id) has exited", code: BelfryErrorCode.conflict)) {
                 _ = try await client.updateDescription(created.id, to: "too late")
             }
         }

@@ -176,7 +176,7 @@ struct PairingServer {
             // info and pairing.
             let early = BelfryClient(baseURL: running.url, serverPin: serverIdentity.pin, identity: clientIdentity)
             #expect(try await early.info().keyHash == serverIdentity.pin.hex)
-            let notPaired = BelfryClientError.http(status: 409, message: "not permitted: this device is not paired")
+            let notPaired = BelfryClientError.http(status: 409, message: "not permitted: this device is not paired", code: BelfryErrorCode.notPermitted)
             await #expect(throws: notPaired) { _ = try await early.terminals() }
             await #expect(throws: notPaired) { _ = try await early.device() }
             await #expect(throws: notPaired) { _ = try await early.create(CreateTerminalRequest()) }

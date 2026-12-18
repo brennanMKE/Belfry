@@ -379,12 +379,37 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 
 An exited terminal stays listed (state `exited(code)`) until it is forgotten or evicted: providers keep a bounded number of ended records and evict the oldest (see "Limits"). The list lives in the serving process: a restart of the server loses it, so a client that finds an id gone from the list (`404`, including on `forget`) should treat it as forgotten. A server with `ServerCapability.terminalRecords` (belfry-host since issue 0097) also keeps a record of each terminal on disk, which `GET /v1/terminals/{id}` reads after a restart: see "Terminal status and records".
 
-Errors: JSON `ErrorBody { error }` with `400` (invalid body, labels or filter;
+Errors: JSON `ErrorBody { error, code }` with `400` (invalid body, labels or filter;
 `PTYProviderError.invalidRequest`), `404` (no such terminal, or one this device may not see),
 `409` (not permitted, or the terminal's state doesn't allow it), `429` (a terminal limit or the create rate), `503`
 (the server at capacity) or `500`. **Belfry never sends `403`**: over a
 client-certificate connection, Apple's URL loading reports any 403 as
 `NSURLErrorClientCertificateRequired` (-1206) and drops the body.
+
+Every HTTP error body carries a stable `code` beside `error` (issue 0165): `error` is for people
+and may be reworded; match on `code`. The limit refusals (`BelfryLimitRefusal`) and PIN pairing
+refusals (`PINPairingRefusal`, which keeps its finer `reason`) carry it too, as do the local tier
+and the browser UI. Constants are in `BelfryErrorCode` (BelfryProtocol); `BelfryClientError.http`
+carries the body's `code`, and `BelfryClientError.code` gives it for any refusal, falling back to
+the status for a server older than 0165 (`BelfryErrorCode.fallback(status:)`). Codes are only
+added; treat one you don't know by its status.
+
+| `code` | Status | When |
+|---|---|---|
+| `invalid_request` | 400 | invalid body, query, label, tag, description, filter, or a missing id |
+| `unauthorized` | 401 | an account-bound server needs the owner's token (or a recent sign-in); the browser UI's sign-in |
+| `not_found` | 404 | no such terminal, or one this device may not see; no such pairing or paired device |
+| `not_permitted` | 409 (403 in the browser UI) | this device, client or browser may not do this (`not permitted: ...`), unpaired, no owner signed in |
+| `conflict` | 409 | the terminal's state doesn't allow it (forgetting a running one, describing an exited one), a provider refusal, a pairing that is busy, closed or got a wrong PIN |
+| `controlled` | 409 | another client controls the terminal (`PTYProviderError.controlled`) |
+| `refused` | 400 / 409 | an attach refused with a `StreamRefusal` reason |
+| `too_large` | 413 | the request body is too large (local tier) |
+| `limit_reached` | 429 | a terminal limit (`BelfryLimitRefusal.terminalLimit`) |
+| `rate_limited` | 429 | the create rate, or a PIN try already in flight; `Retry-After` |
+| `at_capacity` | 503 | the provider's own ceiling (`BelfryLimitRefusal.atCapacity`) |
+| `unavailable` | 503 | an account-bound server without its keys |
+| `spawn_failed` | 500 | the process couldn't be started |
+| `internal` | 500 | anything else, a pairing store failure included |
 
 `CreateTerminalRequest`: `workingDirectory`, `command`, `columns`, `rows`, `pixelWidth`,
 `pixelHeight`, `labels` (default empty), `kind` (`terminal` default, `pipe`), `controllerPolicy`
@@ -1905,6 +1930,17 @@ revision of https://github.com/brennanMKE/Belfry.
   change; requests a server acts on still refuse unknown values. **Batty changes:** add
   `.unknown` cases where Batty switches over these types (treat them cautiously, as above);
   nothing else, and a Batty on 0.2.5 is unaffected.
+
+
+- 2026-12-17 (#0165): every HTTP error body gains a stable `code` beside `error`, see "REST":
+  `ErrorBody.code`, `BelfryLimitRefusal` (`code` encoded and `.code`), `PINPairingRefusal.code`;
+  constants in `BelfryErrorCode` (BelfryProtocol) with `fallback(status:)` and `code(in:status:)`.
+  `BelfryClientError.http` gains `code: String? = nil` (the body's), and `BelfryClientError.code`
+  gives the code of any refusal, falling back to the status. Wire: additive (old clients ignore
+  `code`). Source: patterns that bind `.http`'s two values (`.http(let status, let message)`)
+  need a third (`, _`), and an `.http(status:message:)` built to compare with a thrown error
+  needs the code. **Batty changes:** add the third binding where it matches `.http`, and match
+  on `code` (`BelfryErrorCode`) instead of English message text.
 
 ## Later: multiplexed connection
 

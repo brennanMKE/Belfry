@@ -97,6 +97,15 @@ public enum BelfryLimitRefusal: Error, Sendable, Equatable, Codable, CustomStrin
         if case .atCapacity = self { 503 } else { 429 }
     }
 
+    /// The body's `BelfryErrorCode`.
+    public var code: String {
+        switch self {
+        case .terminalLimit: BelfryErrorCode.limitReached
+        case .rateLimited: BelfryErrorCode.rateLimited
+        case .atCapacity: BelfryErrorCode.atCapacity
+        }
+    }
+
     public var message: String {
         switch self {
         case .terminalLimit: Self.terminalLimitMessage
@@ -120,7 +129,7 @@ public enum BelfryLimitRefusal: Error, Sendable, Equatable, Codable, CustomStrin
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case error, limit, active, scope, retryAfterSeconds, usage }
+    private enum CodingKeys: String, CodingKey { case error, code, limit, active, scope, retryAfterSeconds, usage }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -140,6 +149,7 @@ public enum BelfryLimitRefusal: Error, Sendable, Equatable, Codable, CustomStrin
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(message, forKey: .error)
+        try c.encode(code, forKey: .code)
         switch self {
         case .terminalLimit(let limit, let active, let scope, let usage):
             try c.encode(limit, forKey: .limit)

@@ -144,7 +144,8 @@ final class FrameReader {
             // Each controls only its own; with observeOthers each sees both.
             #expect(Set(try await bookClient.terminals().map(\.id)) == [mine.id, theirs.id])
             let notTheirs = BelfryClientError.http(status: 409,
-                                                   message: "not permitted: only the device that created this terminal may do that")
+                                                   message: "not permitted: only the device that created this terminal may do that",
+                                                   code: BelfryErrorCode.notPermitted)
             await #expect(throws: notTheirs) { try await bookClient.terminate(theirs.id) }
             await #expect(throws: notTheirs) { try await airClient.terminate(mine.id) }
             try await airClient.terminate(theirs.id)
@@ -252,7 +253,7 @@ final class FrameReader {
         _ = try await againFrames.next()
 
         // DELETE ends it: attached clients get exited.
-        await #expect(throws: BelfryClientError.http(status: 409, message: "terminal \(created.id) is running")) {
+        await #expect(throws: BelfryClientError.http(status: 409, message: "terminal \(created.id) is running", code: BelfryErrorCode.conflict)) {
             try await client.forget(created.id)
         }
         try await client.terminate(created.id)
@@ -265,7 +266,7 @@ final class FrameReader {
         try await client.forget(created.id)
         #expect(try await client.terminals().isEmpty)
 
-        await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal missing")) {
+        await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal missing", code: BelfryErrorCode.notFound)) {
             try await client.terminate("missing")
         }
         }

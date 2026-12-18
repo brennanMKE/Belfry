@@ -326,14 +326,14 @@ let sampleOutput = Data(("\u{1B}]0;build\u{07}\u{1B}[1;32mok\u{1B}[0m caf\u{E9}\
             #expect(lines.bytes == Data("\u{1B}]8;;https://example.com\u{1B}\\link\u{1B}]8;;\u{1B}\\ done\n".utf8))
             #expect(await server.provider.info(created.id)?.observerCount == 0)
 
-            await #expect(throws: BelfryClientError.http(status: 400, message: "lines and bytes can't both be given")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "lines and bytes can't both be given", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await bookClient.output(created.id, lines: 1, bytes: 1)
             }
 
             // A terminal opened on the server is hidden from a device without observeLocal.
             let local = try await server.provider.create(CreateTerminalRequest(), for: ClientIdentity(deviceName: "server user"))
             await server.provider.print(Data("secret\n".utf8), to: local.id)
-            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal \(local.id)")) {
+            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal \(local.id)", code: BelfryErrorCode.notFound)) {
                 _ = try await airClient.output(local.id)
             }
             try server.server.setPermissions([.observeLocal], for: air.pin)
@@ -345,7 +345,7 @@ let sampleOutput = Data(("\u{1B}]0;build\u{07}\u{1B}[1;32mok\u{1B}[0m caf\u{E9}\
             guard case .text(let ended) = try await bookClient.output(created.id, lines: 1) else { throw LoopbackError.streamEnded }
             #expect(ended.state == .exited(code: 0) && ended.text == "link done\n" && ended.truncated)
             try await bookClient.forget(created.id)
-            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal \(created.id)")) {
+            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal \(created.id)", code: BelfryErrorCode.notFound)) {
                 _ = try await bookClient.output(created.id)
             }
         }

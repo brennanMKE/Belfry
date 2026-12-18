@@ -232,9 +232,9 @@ struct Remote {
             return try await body()
         } catch let error as BelfryClientError {
             switch error {
-            case .http(403, _), .http(401, _):
+            case .http(403, _, _), .http(401, _, _):
                 throw CLIFailure(code: .failed, message: "\(host.name) refused this device; is it still paired there?")
-            case .http(404, let message):
+            case .http(404, let message, _):
                 throw CLIFailure(code: .notFound, message: "\(host.name): \(message)")
             case .limit(let refusal):
                 throw CLIFailure(code: .failed, message: "\(host.name): \(refusal)")

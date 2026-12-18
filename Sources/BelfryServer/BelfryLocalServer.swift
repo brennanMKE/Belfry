@@ -248,7 +248,7 @@ public struct BelfryLocalServer: Sendable {
             GET(BelfryPaths.info) { _, _ in try BelfryServer.json(info) }
             GET(BelfryLocalPaths.serverStatus) { _, _ in
                 guard let status else {
-                    return try BelfryServer.json(ErrorBody(error: "this server keeps no status"), status: .notFound)
+                    return try BelfryServer.json(ErrorBody(error: "this server keeps no status", code: BelfryErrorCode.notFound), status: .notFound)
                 }
                 return try BelfryServer.json(await status())
             }
@@ -257,7 +257,7 @@ public struct BelfryLocalServer: Sendable {
                 do throws(TerminalFilter.FilterError) {
                     filter = try BelfryServer.terminalFilter(request.string(of: request.query))
                 } catch {
-                    return try BelfryServer.json(ErrorBody(error: error.message), status: .badRequest)
+                    return try BelfryServer.json(ErrorBody(error: error.message, code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 return try BelfryServer.json(await tier.terminals(filter))
             }
@@ -437,7 +437,7 @@ public struct BelfryLocalServer: Sendable {
         do {
             return try await body()
         } catch HTTPRequestBodyError.tooLarge {
-            return try BelfryServer.json(ErrorBody(error: "request body too large"), status: HTTPStatus(code: 413))
+            return try BelfryServer.json(ErrorBody(error: "request body too large", code: BelfryErrorCode.tooLarge), status: HTTPStatus(code: 413))
         } catch {
             return try BelfryServer.failure(error)
         }
@@ -498,7 +498,8 @@ struct LocalPeerGate: HTTPMiddleware {
 
     func handle<Next: HTTPHandler>(_ request: HTTPRequest, context: RequestContext, next: Next) async throws -> HTTPResponse {
         guard BelfryLocalServer.admits(context.connection.peerCredentials, allowedUID: allowedUID) else {
-            return try BelfryServer.json(ErrorBody(error: "not permitted: only this Mac's user may use the local tier"),
+            return try BelfryServer.json(ErrorBody(error: "not permitted: only this Mac's user may use the local tier",
+                                                   code: BelfryErrorCode.notPermitted),
                                          status: HTTPStatus(code: 409))
         }
         return try await next.handle(request, context: context)

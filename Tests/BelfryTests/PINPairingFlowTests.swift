@@ -238,9 +238,10 @@ struct PINTry {
 
     @Test func refusalsCarryReasons() {
         #expect(PINPairingFailure.wrongPIN(triesLeft: 2, pinsLeft: 1).refusal
-            == PINPairingRefusal(error: "wrong PIN; 2 tries left", reason: "wrongPIN", triesLeft: 2, pinsLeft: 1))
+            == PINPairingRefusal(error: "wrong PIN; 2 tries left", reason: "wrongPIN", code: "conflict", triesLeft: 2, pinsLeft: 1))
         #expect(PINPairingFailure.newPIN(triesLeft: 3, pinsLeft: 0).refusal.reason == "newPIN")
-        #expect(PINPairingFailure.windowClosed.refusal == PINPairingRefusal(error: "the pairing window closed", reason: "windowClosed"))
+        #expect(PINPairingFailure.windowClosed.refusal == PINPairingRefusal(error: "the pairing window closed", reason: "windowClosed",
+                                                                          code: "conflict"))
         #expect([PINPairingReason.notOpen, PINPairingReason.busy, PINPairingReason.rateLimited, PINPairingReason.notOffered,
                  PINPairingReason.unknownPairing, PINPairingReason.invalidRequest, PINPairingReason.storeFailed]
             == ["notOpen", "busy", "rateLimited", "notOffered", "unknownPairing", "invalidRequest", "storeFailed"])

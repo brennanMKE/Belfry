@@ -685,9 +685,78 @@ public struct TerminalFilter: Sendable, Equatable {
     }
 }
 
+/// An HTTP error body: `error` for people, `code` (a `BelfryErrorCode`) for programs. `code` is
+/// nil from servers older than issue 0165; use `BelfryErrorCode.code(in:status:)` to fall back to
+/// the status.
 public struct ErrorBody: Codable, Sendable, Equatable {
     public var error: String
-    public init(error: String) { self.error = error }
+    public var code: String?
+
+    public init(error: String, code: String? = nil) {
+        self.error = error
+        self.code = code
+    }
+}
+
+/// The stable `code` in every HTTP error body (issue 0165), beside `error`, which is for people
+/// and may be reworded. Match on these, never on `error`. Lowercase tokens; new ones may be added,
+/// so treat one you don't know by its HTTP status.
+public enum BelfryErrorCode {
+    /// 400: the body, a query parameter, a label, tag or description is invalid.
+    public static let invalidRequest = "invalid_request"
+    /// 401: sign in (or sign in again) first.
+    public static let unauthorized = "unauthorized"
+    /// 404: no such terminal, or one this device may not see; no such route or record.
+    public static let notFound = "not_found"
+    /// 409 (403 in the browser UI): this device or client may not do this.
+    public static let notPermitted = "not_permitted"
+    /// 409: the terminal's state doesn't allow it (forgetting a running terminal, a busy pairing).
+    public static let conflict = "conflict"
+    /// 409: another client controls the terminal (`ifUncontrolled`).
+    public static let controlled = "controlled"
+    /// 400 or 409: a stream attach refused with a `StreamRefusal` reason.
+    public static let refused = "refused"
+    /// 413: the request body is too large.
+    public static let tooLarge = "too_large"
+    /// 429: a terminal limit (`BelfryLimitRefusal.terminalLimit`).
+    public static let limitReached = "limit_reached"
+    /// 429: a rate limit (creates, pairing attempts); `Retry-After` says when to try again.
+    public static let rateLimited = "rate_limited"
+    /// 503: the provider is at its own ceiling (`BelfryLimitRefusal.atCapacity`).
+    public static let atCapacity = "at_capacity"
+    /// 503: the server can't answer yet (an account-bound server without its keys).
+    public static let unavailable = "unavailable"
+    /// 500: the process couldn't be started.
+    public static let spawnFailed = "spawn_failed"
+    /// 500: anything else that went wrong on the server.
+    public static let `internal` = "internal"
+
+    public static let all = [invalidRequest, unauthorized, notFound, notPermitted, conflict, controlled, refused, tooLarge,
+                             limitReached, rateLimited, atCapacity, unavailable, spawnFailed, `internal`]
+
+    /// The code a server older than issue 0165 would have sent for `status`, from the status alone.
+    public static func fallback(status: Int) -> String {
+        switch status {
+        case 400: invalidRequest
+        case 401: unauthorized
+        case 403: notPermitted
+        case 404: notFound
+        case 409: conflict
+        case 413: tooLarge
+        case 429: rateLimited
+        case 503: unavailable
+        default: `internal`
+        }
+    }
+
+    /// The body's `code`, or the fallback for `status` when the body has none.
+    public static func code(in body: Data, status: Int) -> String {
+        (try? BelfryJSON.decoder().decode(CodeOnly.self, from: body))?.code ?? fallback(status: status)
+    }
+
+    private struct CodeOnly: Decodable {
+        var code: String?
+    }
 }
 
 public enum BelfryJSON {

@@ -236,7 +236,7 @@ private func mode(_ path: String) -> mode_t {
             #expect(batch.map(\.state) == [.exited, .unknown, .unknown, .lost, .exited])
             #expect(try await bookClient.terminalStatuses([]).isEmpty)
             let tooMany = (0...TerminalStatusRequest.maxIDs).map { "t\($0)" }
-            await #expect(throws: BelfryClientError.http(status: 400, message: "at most \(TerminalStatusRequest.maxIDs) ids")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "at most \(TerminalStatusRequest.maxIDs) ids", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await bookClient.terminalStatuses(tooMany)
             }
 

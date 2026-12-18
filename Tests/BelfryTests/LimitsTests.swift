@@ -217,16 +217,18 @@ struct ForgetfulProvider: PTYProvider {
 
     @Test func refusalBodiesHaveTheAgreedShape() throws {
         let limit = try object(BelfryLimitRefusal.terminalLimit(limit: 16, active: 16, scope: .agent, usage: usage))
-        #expect(Set(limit.keys) == ["error", "limit", "active", "scope", "usage"])
+        #expect(Set(limit.keys) == ["error", "code", "limit", "active", "scope", "usage"])
+        #expect(limit["code"] as? String == "limit_reached")
         #expect(limit["error"] as? String == "terminal limit reached" && limit["scope"] as? String == "agent")
         let usageObject = try #require(limit["usage"] as? [String: Any])
         #expect(Set(usageObject.keys) == ["active", "activeLimit", "agentActive", "agentLimit", "createsRemaining", "refillSeconds", "server"])
         #expect(usageObject["server"] as? [String: Int] == ["active": 40, "limit": 128])
 
         let rate = try object(BelfryLimitRefusal.rateLimited(retryAfterSeconds: 7, usage: usage))
-        #expect(Set(rate.keys) == ["error", "retryAfterSeconds", "usage"])
+        #expect(Set(rate.keys) == ["error", "code", "retryAfterSeconds", "usage"])
+        #expect(rate["code"] as? String == "rate_limited")
         #expect(rate["error"] as? String == "create rate limit")
-        #expect(try object(BelfryLimitRefusal.atCapacity) as? [String: String] == ["error": "server at capacity"])
+        #expect(try object(BelfryLimitRefusal.atCapacity) as? [String: String] == ["error": "server at capacity", "code": "at_capacity"])
 
         for refusal in [BelfryLimitRefusal.terminalLimit(limit: 32, active: 32, scope: .device, usage: usage),
                         .rateLimited(retryAfterSeconds: 7, usage: usage), .atCapacity] {

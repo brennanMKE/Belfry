@@ -11,7 +11,10 @@ import Security
 import Synchronization
 
 public enum BelfryClientError: Error, Sendable, Equatable {
-    case http(status: Int, message: String)
+    /// A refusal: the status, the body's `error` (for people) and its `code` (a
+    /// `BelfryErrorCode`, nil from servers older than issue 0165). Match on `code`, never on
+    /// `message`.
+    case http(status: Int, message: String, code: String? = nil)
     case invalidResponse
     case protocolMismatch(server: ClosedRange<Int>)
     /// A 401 from a server bound to its owner's account: sign in (`challenge.error` nil or
@@ -20,6 +23,17 @@ public enum BelfryClientError: Error, Sendable, Equatable {
     /// A create refused for resources: a terminal limit or the create rate (429), or the server
     /// at capacity (503). Other 429s and 503s stay `http`.
     case limit(BelfryLimitRefusal)
+
+    /// The refusal's `BelfryErrorCode`: the body's `code`, else the one its status implies
+    /// (`BelfryErrorCode.fallback(status:)`). Nil for errors that aren't a server's refusal.
+    public var code: String? {
+        switch self {
+        case .http(let status, _, let code): code ?? BelfryErrorCode.fallback(status: status)
+        case .unauthorized: BelfryErrorCode.unauthorized
+        case .limit(let refusal): refusal.code
+        case .invalidResponse, .protocolMismatch: nil
+        }
+    }
 }
 
 /// How recent the sign-in behind a token must be.
@@ -356,8 +370,8 @@ public final class BelfryClient: Sendable {
                let refusal = try? BelfryJSON.decoder().decode(BelfryLimitRefusal.self, from: data) {
                 throw BelfryClientError.limit(refusal)
             }
-            let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? ""
-            throw BelfryClientError.http(status: http.statusCode, message: message)
+            let body = try? BelfryJSON.decoder().decode(ErrorBody.self, from: data)
+            throw BelfryClientError.http(status: http.statusCode, message: body?.error ?? "", code: body?.code)
         }
     }
 }

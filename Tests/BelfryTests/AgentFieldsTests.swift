@@ -266,10 +266,10 @@ import Testing
             #expect(try await client.terminals(labels: ["agora.task": "7"]).map(\.id) == [tagged.id])
             #expect(try await client.terminals(labels: ["agora.task": "7", "runtime": "codex"]).isEmpty)
 
-            await #expect(throws: BelfryClientError.http(status: 400, message: "label key \"Bad\" must be 1 to 64 bytes of [a-z0-9._-]")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "label key \"Bad\" must be 1 to 64 bytes of [a-z0-9._-]", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await client.create(CreateTerminalRequest(labels: ["Bad": "x"]))
             }
-            await #expect(throws: BelfryClientError.http(status: 409, message: "no pipes here")) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: "no pipes here", code: BelfryErrorCode.conflict)) {
                 _ = try await client.create(CreateTerminalRequest(kind: .pipe))
             }
 

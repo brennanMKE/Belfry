@@ -128,12 +128,16 @@ public struct PINPairingRefusal: Codable, Sendable, Equatable {
     public var error: String
     /// A `PINPairingReason`.
     public var reason: String
+    /// A `BelfryErrorCode` for the status class (issue 0165); `reason` says more. Nil from older
+    /// servers.
+    public var code: String?
     public var triesLeft: Int?
     public var pinsLeft: Int?
 
-    public init(error: String, reason: String, triesLeft: Int? = nil, pinsLeft: Int? = nil) {
+    public init(error: String, reason: String, code: String? = nil, triesLeft: Int? = nil, pinsLeft: Int? = nil) {
         self.error = error
         self.reason = reason
+        self.code = code
         self.triesLeft = triesLeft
         self.pinsLeft = pinsLeft
     }

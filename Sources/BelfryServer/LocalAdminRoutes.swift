@@ -135,6 +135,7 @@ enum LocalAdmin {
     }
 
     static func noDevice(_ keyHash: String) throws -> HTTPResponse {
-        try BelfryServer.json(ErrorBody(error: "no paired device \(keyHash.prefix(LogText.pinPrefixLength))"), status: .notFound)
+        try BelfryServer.json(ErrorBody(error: "no paired device \(keyHash.prefix(LogText.pinPrefixLength))",
+                                         code: BelfryErrorCode.notFound), status: .notFound)
     }
 }

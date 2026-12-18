@@ -63,12 +63,23 @@ public enum PINPairingFailure: Error, Sendable, Equatable {
         }
     }
 
+    /// The body's `BelfryErrorCode`; `reason` says more.
+    public var code: String {
+        switch self {
+        case .notOffered, .unknownPairing: BelfryErrorCode.notFound
+        case .notOpen, .busy, .wrongPIN, .newPIN, .windowClosed: BelfryErrorCode.conflict
+        case .rateLimited: BelfryErrorCode.rateLimited
+        case .invalidRequest: BelfryErrorCode.invalidRequest
+        case .storeFailed: BelfryErrorCode.internal
+        }
+    }
+
     public var refusal: PINPairingRefusal {
         switch self {
         case .wrongPIN(let tries, let pins), .newPIN(let tries, let pins):
-            PINPairingRefusal(error: message, reason: reason, triesLeft: tries, pinsLeft: pins)
+            PINPairingRefusal(error: message, reason: reason, code: code, triesLeft: tries, pinsLeft: pins)
         default:
-            PINPairingRefusal(error: message, reason: reason)
+            PINPairingRefusal(error: message, reason: reason, code: code)
         }
     }
 }

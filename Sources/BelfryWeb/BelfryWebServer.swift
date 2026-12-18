@@ -224,7 +224,7 @@ struct WebGate: HTTPMiddleware {
 
     func handle<Next: HTTPHandler>(_ request: HTTPRequest, context: RequestContext, next: Next) async throws -> HTTPResponse {
         guard await authenticator.isOwner(tailscaleLogin: Web.tailscaleLogin(request.headers)) else {
-            return Web.secured(try Web.json(ErrorBody(error: "this Belfry only serves its owner's tailnet login"), status: HTTPStatus(code: 403)))
+            return Web.secured(try Web.json(ErrorBody(error: "this Belfry only serves its owner's tailnet login", code: BelfryErrorCode.notPermitted), status: HTTPStatus(code: 403)))
         }
         // Refuse the stream before the upgrade, not after it.
         if request.string(of: request.path) == Web.streamPath,
@@ -232,7 +232,7 @@ struct WebGate: HTTPMiddleware {
             return Web.secured(try Web.unauthorized())
         }
         if request.method != .get, request.method != .head, request.headers.firstValueString(for: .origin) != origin {
-            return Web.secured(try Web.json(ErrorBody(error: "cross-origin request refused"), status: HTTPStatus(code: 403)))
+            return Web.secured(try Web.json(ErrorBody(error: "cross-origin request refused", code: BelfryErrorCode.notPermitted), status: HTTPStatus(code: 403)))
         }
         return Web.secured(try await next.handle(request, context: context))
     }
@@ -273,11 +273,11 @@ enum Web {
     }
 
     static func badRequest() throws -> HTTPResponse {
-        try json(ErrorBody(error: "invalid request body"), status: .badRequest)
+        try json(ErrorBody(error: "invalid request body", code: BelfryErrorCode.invalidRequest), status: .badRequest)
     }
 
     static func unauthorized() throws -> HTTPResponse {
-        try json(ErrorBody(error: "sign in first"), status: HTTPStatus(code: 401))
+        try json(ErrorBody(error: "sign in first", code: BelfryErrorCode.unauthorized), status: HTTPStatus(code: 401))
     }
 
     static func authFailure(_ error: any Error, variant: BelfryVariant, cli: String? = nil) throws -> HTTPResponse {
@@ -291,7 +291,7 @@ enum Web {
         case nil: "\(error)"
         }
         BelfryLogging.logger("WebAuth").notice("auth refused: \(String(describing: error), privacy: .public)")
-        return try json(ErrorBody(error: message), status: HTTPStatus(code: 401))
+        return try json(ErrorBody(error: message, code: BelfryErrorCode.unauthorized), status: HTTPStatus(code: 401))
     }
 
     /// Headers on every response: pages only from us, never framed, nothing sniffed.

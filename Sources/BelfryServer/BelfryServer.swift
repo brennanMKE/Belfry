@@ -421,7 +421,7 @@ public struct BelfryServer: Sendable {
                 do throws(TerminalFilter.FilterError) {
                     filter = try Self.terminalFilter(request.string(of: request.query))
                 } catch {
-                    return try Self.json(ErrorBody(error: error.message), status: .badRequest)
+                    return try Self.json(ErrorBody(error: error.message, code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -436,7 +436,7 @@ public struct BelfryServer: Sendable {
                 let body = try await request.body.collect(upTo: 64 * 1024)
                 let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
                 guard var create = try? BelfryJSON.decoder().decode(CreateTerminalRequest.self, from: Data(bytes)) else {
-                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "invalid request body", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -455,7 +455,7 @@ public struct BelfryServer: Sendable {
             }
             GET("\(BelfryPaths.terminals)/:id") { _, context in
                 guard let id = context.params["id"] else {
-                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "missing id", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -467,10 +467,10 @@ public struct BelfryServer: Sendable {
             }
             POST(BelfryPaths.terminalStatus) { request, context in
                 guard let query: TerminalStatusRequest = try await Self.decode(request) else {
-                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "invalid request body", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 if let problem = TerminalStatusLookup.problem(with: query) {
-                    return try Self.json(ErrorBody(error: problem), status: .badRequest)
+                    return try Self.json(ErrorBody(error: problem, code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -483,7 +483,7 @@ public struct BelfryServer: Sendable {
             }
             GET("\(BelfryPaths.terminals)/:id/output") { request, context in
                 guard let id = context.params["id"] else {
-                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "missing id", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -496,10 +496,10 @@ public struct BelfryServer: Sendable {
             }
             PATCH("\(BelfryPaths.terminals)/:id/tags") { request, context in
                 guard let id = context.params["id"] else {
-                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "missing id", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 guard let change: TerminalTagsRequest = try await Self.decode(request) else {
-                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "invalid request body", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -513,10 +513,10 @@ public struct BelfryServer: Sendable {
             }
             PATCH("\(BelfryPaths.terminals)/:id/description") { request, context in
                 guard let id = context.params["id"] else {
-                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "missing id", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 guard let change: TerminalDescriptionRequest = try await Self.decode(request) else {
-                    return try Self.json(ErrorBody(error: "invalid request body"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "invalid request body", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -530,7 +530,7 @@ public struct BelfryServer: Sendable {
             }
             POST("\(BelfryPaths.terminals)/:id/forget") { _, context in
                 guard let id = context.params["id"] else {
-                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "missing id", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -585,7 +585,7 @@ public struct BelfryServer: Sendable {
             }
             DELETE("\(BelfryPaths.terminals)/:id") { _, context in
                 guard let id = context.params["id"] else {
-                    return try Self.json(ErrorBody(error: "missing id"), status: .badRequest)
+                    return try Self.json(ErrorBody(error: "missing id", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
                     let caller = try caller(context)
@@ -899,7 +899,7 @@ public struct BelfryServer: Sendable {
         if let refusal = error as? BelfryLimitRefusal { return try limitFailure(refusal) }
         guard let error = error as? PTYProviderError else {
             logger.error("\(LogText.refused(500, "\(error)"), privacy: .public)")
-            return try json(ErrorBody(error: "\(error)"), status: HTTPStatus(code: 500))
+            return try json(ErrorBody(error: "\(error)", code: BelfryErrorCode.internal), status: HTTPStatus(code: 500))
         }
         let status = switch error {
         case .notFound: 404
@@ -911,7 +911,7 @@ public struct BelfryServer: Sendable {
         case .refused(let refusal): refusal.reason == StreamRefusalReason.offsetsUnsupported ? 409 : 400
         }
         logger.notice("\(LogText.refused(status, message(for: error)), privacy: .public)")
-        return try json(ErrorBody(error: message(for: error)), status: HTTPStatus(code: status))
+        return try json(ErrorBody(error: message(for: error), code: code(for: error)), status: HTTPStatus(code: status))
     }
 
     /// `429` (with `Retry-After` for the rate) or `503`, with the refusal as the JSON body.
@@ -921,6 +921,18 @@ public struct BelfryServer: Sendable {
             response.headers.append(name: "Retry-After", value: "\(seconds)")
         }
         return response
+    }
+
+    static func code(for error: PTYProviderError) -> String {
+        switch error {
+        case .notFound: BelfryErrorCode.notFound
+        case .notPermitted: BelfryErrorCode.notPermitted
+        case .conflict: BelfryErrorCode.conflict
+        case .controlled: BelfryErrorCode.controlled
+        case .spawnFailed: BelfryErrorCode.spawnFailed
+        case .invalidRequest: BelfryErrorCode.invalidRequest
+        case .refused: BelfryErrorCode.refused
+        }
     }
 
     static func message(for error: PTYProviderError) -> String {

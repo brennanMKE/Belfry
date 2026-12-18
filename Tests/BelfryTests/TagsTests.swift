@@ -119,10 +119,10 @@ import Testing
             #expect(try await client.terminals(tags: ["review"], client: "batty").isEmpty)
             #expect(try await client.terminals().count == 3)
 
-            await #expect(throws: BelfryClientError.http(status: 400, message: "client \"Agora App\" must be 1 to 64 bytes of [a-z0-9._-]")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "client \"Agora App\" must be 1 to 64 bytes of [a-z0-9._-]", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await client.create(CreateTerminalRequest(client: "Agora App"))
             }
-            await #expect(throws: BelfryClientError.http(status: 400, message: "tag \"X\" must be 1 to 64 bytes of [a-z0-9._-]")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "tag \"X\" must be 1 to 64 bytes of [a-z0-9._-]", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await client.create(CreateTerminalRequest(tags: ["X"]))
             }
 
@@ -134,18 +134,18 @@ import Testing
             #expect(try await client.updateTags(agent.id, add: ["done"], remove: ["review"]) == ["agent", "done"])
             #expect(try await observer.next() == .metadata(TerminalMetadata(tags: ["agent", "done"])))
             #expect(try await client.terminals(tags: ["done"]).map(\.id) == [agent.id])
-            await #expect(throws: BelfryClientError.http(status: 400, message: "tag \"Nope\" must be 1 to 64 bytes of [a-z0-9._-]")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "tag \"Nope\" must be 1 to 64 bytes of [a-z0-9._-]", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await client.updateTags(agent.id, add: ["Nope"])
             }
-            await #expect(throws: BelfryClientError.http(status: 400, message: "at most 32 tags")) {
+            await #expect(throws: BelfryClientError.http(status: 400, message: "at most 32 tags", code: BelfryErrorCode.invalidRequest)) {
                 _ = try await client.updateTags(agent.id, add: (0..<31).map { "t\($0)" })
             }
 
             // Another device sees the terminal (observeOthers) but may not change it.
-            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: only the device that created this terminal may do that")) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: only the device that created this terminal may do that", code: BelfryErrorCode.notPermitted)) {
                 _ = try await server.client(other).updateTags(agent.id, add: ["mine"])
             }
-            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal nope")) {
+            await #expect(throws: BelfryClientError.http(status: 404, message: "no terminal nope", code: BelfryErrorCode.notFound)) {
                 _ = try await client.updateTags("nope", add: ["a"])
             }
             #expect(try await client.terminals(tags: ["done"]).first?.tags == ["agent", "done"])
@@ -157,7 +157,7 @@ import Testing
         try await LoopbackServer.with(pairedClients: [book], permissions: [.observeLocal]) { server in
             let local = try await server.provider.create(CreateTerminalRequest(tags: ["a"]), for: .local("batty"))
             #expect(local.client == "batty")
-            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: terminals opened on this Mac can only be observed")) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: terminals opened on this Mac can only be observed", code: BelfryErrorCode.notPermitted)) {
                 _ = try await server.client(book).updateTags(local.id, add: ["b"])
             }
             #expect(try await server.client(book).terminals(client: "batty").map(\.tags) == [["a"]])

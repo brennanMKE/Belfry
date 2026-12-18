@@ -493,7 +493,7 @@ final class TokenSource: Sendable {
             }
 
             try server.server.unbindOwner()
-            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: the server's owner hasn't signed in on it")) {
+            await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: the server's owner hasn't signed in on it", code: BelfryErrorCode.notPermitted)) {
                 _ = try await client.terminals()
             }
             #expect(try await server.server.bindOwner(token: issuer.token()) == AccountOwner(issuer: FakeIssuer.issuer,

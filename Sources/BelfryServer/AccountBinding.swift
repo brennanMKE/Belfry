@@ -204,6 +204,16 @@ extension AccountError {
         }
     }
 
+    /// The body's `BelfryErrorCode`.
+    var code: String {
+        switch response.status {
+        case 401: BelfryErrorCode.unauthorized
+        case 409: BelfryErrorCode.notPermitted
+        case 503: BelfryErrorCode.unavailable
+        default: BelfryErrorCode.internal
+        }
+    }
+
     /// The status and, for a 401, the challenge. Never 403 (see `BelfryServer.failure`).
     var response: (status: Int, challenge: BelfryAuthChallenge?) {
         switch self {
@@ -271,7 +281,8 @@ struct AccountGate: HTTPMiddleware {
     static func refusal(_ error: AccountError) throws -> HTTPResponse {
         let (status, challenge) = error.response
         BelfryServer.logger.notice("\(LogText.refused(status, "account: " + error.message), privacy: .public)")
-        var response = try BelfryServer.json(ErrorBody(error: error.message), status: HTTPStatus(code: status))
+        var response = try BelfryServer.json(ErrorBody(error: error.message, code: error.code),
+                                                 status: HTTPStatus(code: status))
         if let challenge { response.headers.append(.wwwAuthenticate, string: challenge.headerValue) }
         return response
     }
