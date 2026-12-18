@@ -9,6 +9,7 @@ Agents running in a shell that belfry-host started have `belfry` on their PATH a
 - [Overview](https://belfry.sstools.co/): what Belfry is and does
 - [Security](https://belfry.sstools.co/security.html): key pinning, mutual TLS, pairing, permissions, web UI sign-in
 - [Pairing](https://belfry.sstools.co/pair.html): pairing Batty or the `belfry` command with a Mac or Linux server by a 4-digit PIN, and what secures pairing, later connections and new terminals
+- [Data services](https://belfry.sstools.co/data.html): host, process, git, file and log data a server offers paired devices; units, permissions, versioning; `belfry data` streams them as JSON lines, with Python and Go monitor examples
 - [Agent CLI](https://github.com/brennanMKE/Belfry/blob/main/docs/agent-cli.md): the `belfry` CLI's verbs, output and exit codes
 - [Linux install notes](https://github.com/brennanMKE/Belfry/blob/main/scripts/linux/README.md): building, installing as systemd user units and pairing on Linux
 - [Batty integration contract](https://github.com/brennanMKE/Belfry/blob/main/docs/batty-integration.md): the wire protocol clients use

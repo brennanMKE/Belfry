@@ -12,6 +12,7 @@ No build step, no external scripts, fonts or trackers. Plain HTML, one styleshee
 | `index.html` | Overview |
 | `security.html` | Key pinning, mutual TLS, pairing, permissions, web UI sign-in |
 | `pair.html` | Pairing a client with a Mac or Linux server by PIN, and what secures pairing, connections and terminals |
+| `data.html` | The data services, their units, permissions and versioning, `belfry data`, and the monitor examples |
 | `download.html` | The download (marked coming soon until the DMG is released) and setup |
 | `changelog.html` | One `<article id="vX-Y-Z">` per release, newest first |
 | `privacy.html` | What Belfry stores and the network requests it makes |
@@ -23,7 +24,7 @@ No build step, no external scripts, fonts or trackers. Plain HTML, one styleshee
 
 ## Editing
 
-- Every page repeats the same header and footer; change all seven when the navigation changes.
+- Every page repeats the same header and footer; change all eight when the navigation changes.
 - Claims must match what is built. Don't present Belfry as Mac-only: belfry-host and the CLI run
   on macOS and on aarch64 Linux (glibc). Linux is built from source (`scripts/linux/README.md`)
   with no binary download; don't link one until it exists. Linux has no web UI, Bonjour, hand-off,

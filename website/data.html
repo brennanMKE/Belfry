@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Data services: Belfry</title>
+    <meta name="description" content="The live data a Belfry server offers paired devices: CPU, memory and load, processes, git status, files and the system log, with their units, permissions and versioning, and the belfry data command that streams them as JSON lines for scripts.">
+    <link rel="canonical" href="https://belfry.sstools.co/data.html">
+    <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png?v=2">
+    <link rel="icon" type="image/png" sizes="256x256" href="assets/belfry-icon-256.png?v=2">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=2">
+    <link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="bar">
+        <a class="mark" href="index.html"><img src="assets/favicon-32.png?v=2" alt="" width="32" height="32">Belfry</a>
+        <nav aria-label="Site">
+            <a href="index.html">Overview</a>
+            <a href="security.html">Security</a>
+            <a href="pair.html">Pairing</a>
+            <a href="data.html" aria-current="page">Data</a>
+            <a href="download.html">Download</a>
+            <a href="changelog.html">Changelog</a>
+        </nav>
+    </header>
+
+    <main id="content" class="prose">
+        <h1>Data services</h1>
+        <p class="lede">Besides terminals, a Belfry server tells its paired devices how the machine is doing: CPU, memory, processes, repositories and logs, live.</p>
+
+        <p>Belfry offers data, never views: each service sends plain JSON, and the client decides how to show it. Batty draws its status panes from it, and with the <a href="#cli"><code>belfry data</code></a> command a script in any language can read it too.</p>
+
+        <div class="status">
+            <p><strong>macOS servers have all of them; Linux servers have Files only, so far.</strong> Host, process, git and log data are read with macOS interfaces; their Linux readers aren't written yet.</p>
+        </div>
+
+        <h2 id="how">How data travels</h2>
+        <p>A device opens one data connection to the server, a WebSocket on <code>/v1/connect</code>, over the same mutual TLS with pinned keys as its terminals (see <a href="security.html">Security</a>). On it the client subscribes to services on numbered channels. The server first says which services this device may use, then sends each subscription&#8217;s state as a <strong>snapshot</strong>, or a stream of records as <strong>events</strong>. A client can pause a channel it isn&#8217;t showing and resume it later, which brings one fresh snapshot.</p>
+        <ul>
+            <li><strong>Newest wins.</strong> A client that falls behind gets the latest snapshot, not a backlog. Event streams count what they had to drop.</li>
+            <li><strong>Bounded.</strong> Two data connections per device, 32 subscriptions per connection, 60 opens or requests a minute (bursts of 20), and at least a second between snapshots.</li>
+            <li><strong>Shared.</strong> Every subscriber of one source shares one sampler on the server, so ten windows watching the CPU cost what one does.</li>
+            <li><strong>Permission-checked.</strong> Unpairing a device closes its data connections. Taking a permission away closes them too; the client reconnects and is offered only what the device may still use.</li>
+        </ul>
+
+        <h2 id="services">The services</h2>
+
+        <h3 id="host">host/1: CPU, memory, load</h3>
+        <p>Topic <code>metrics</code>: a snapshot every second by default (<code>interval</code>, 1 to 60 seconds). Logical core count, total CPU and each core in percent, memory total and used (on macOS, used is active + wired + compressed; free, active, wired and compressed too), swap, memory pressure, load averages over 1, 5 and 15 minutes, thermal state, the CPU temperature and fans where the Mac has sensors, and uptime. CPU percentages need two samples, so the first snapshot after the server starts has none.</p>
+        <p><strong>Who:</strong> any device that may control its own terminals or observe others&#8217; or local ones. Nothing in it names a process. <strong>Where:</strong> macOS.</p>
+
+        <h3 id="processes">processes/1: the process table</h3>
+        <p>Topic <code>list</code>: every process of the server&#8217;s user, by pid, up to 4,000, each with its name, executable, CPU, memory (the macOS footprint) and start time, every second by default. Clients sort. Topic <code>process</code> follows one process: a pid (optionally pinned to its start time, so a reused pid reads as exited), the oldest process with a name, or a terminal&#8217;s foreground process. Its snapshots add the command line, resident memory, threads, open files and working folder, and it answers requests for open files and children.</p>
+        <p><strong>Who:</strong> devices that may control their own terminals; observers get only the host totals. Another user&#8217;s processes are never read. <strong>Where:</strong> macOS.</p>
+
+        <h3 id="git">git/1: a repository&#8217;s status</h3>
+        <p>Topic <code>status</code> with a folder: branch, commits ahead of and behind its upstream, stashes, an operation in progress (a merge or rebase), staged, unstaged, untracked and conflicted files, and worktrees, sent when they change. The server watches the working tree and rescans after changes settle (400 ms), never more often than once a second, and never takes git&#8217;s index lock. Requests on it ask for one file&#8217;s diff or a rescan.</p>
+        <p><strong>Who:</strong> devices that may control their own terminals. <strong>Where:</strong> macOS.</p>
+
+        <h3 id="files">files/1: folders</h3>
+        <p>Topic <code>paths</code> sends no updates; it carries requests to check a path or list a folder&#8217;s entries, so a client can offer a folder picker. Nothing is read beyond names, and nothing is written. Folders macOS guards with a privacy prompt are left alone unless the request asks.</p>
+        <p><strong>Who:</strong> devices that may control their own terminals. <strong>Where:</strong> macOS and Linux.</p>
+
+        <h3 id="logs">logs/1: the system log</h3>
+        <p>Topic <code>stream</code> with a query sends live log records as events, at most 200 a second, counting any it drops; topic <code>history</code> answers requests for recent records. The server names the query language it speaks (<code>logs/1+macos</code>: a predicate for <code>log</code>) and never parses it itself. Records carry their time to the microsecond.</p>
+        <p><strong>Who:</strong> devices with both control of their own terminals and the Logs permission, on a server whose user may read the log (an administrator). <strong>Where:</strong> macOS.</p>
+
+        <h2 id="units">Units</h2>
+        <table class="facts">
+            <tr><th scope="row">Sizes and memory</th><td>Bytes.</td></tr>
+            <tr><th scope="row">A process&#8217;s CPU</th><td>Percent of one core over the last interval, so it can pass 100.</td></tr>
+            <tr><th scope="row">Host and per-core CPU</th><td>0 to 100.</td></tr>
+            <tr><th scope="row">Times</th><td>ISO 8601 in UTC, to the second; log records to the microsecond.</td></tr>
+            <tr><th scope="row">Lists</th><td>In a stable order (processes by pid, git entries in git&#8217;s order); clients sort.</td></tr>
+            <tr><th scope="row">Missing values</th><td>A field the platform can&#8217;t measure is absent, never 0.</td></tr>
+        </table>
+
+        <h2 id="compatibility">Compatibility</h2>
+        <p>A client and a server need to understand each other, not run the same release. Each service is named with its major version, <code>host/1</code>, and the server lists the ones it serves; a client asks for a version it knows.</p>
+        <ul>
+            <li><strong>Additions keep the version.</strong> New fields are optional, and both sides ignore fields and values they don&#8217;t know, so an older client keeps working with a newer server and the other way round.</li>
+            <li><strong>A breaking change is a new version.</strong> It would be served as <code>host/2</code> beside <code>host/1</code>, which keeps working for the clients that ask for it. An old version is retired only by a decision recorded in the changelog.</li>
+            <li><strong>Refusals say what is missing:</strong> a service or version the server doesn&#8217;t offer, or a permission the device lacks.</li>
+        </ul>
+
+        <h2 id="cli">Reading it from a script: <code>belfry data</code></h2>
+        <p><code>belfry data</code> subscribes for you and prints one JSON object per line as updates arrive, so any language that reads lines can use the services. It needs the <code>belfry</code> command on a Mac (see <a href="download.html#cli">Download</a>).</p>
+<pre><code>belfry data host --once                         # this machine's server, one snapshot
+belfry data processes --host yoyo --interval 2  # a paired host's process table
+belfry data processes process --pid 4242        # one process, followed
+belfry data git --path ~/src/app --host yoyo    # a repository's status
+belfry data host | jq -c &#39;.data.cpu.aggregatePercent&#39;</code></pre>
+        <p>Each line wraps the service&#8217;s payload, exactly as the server sent it, in <code>data</code>, beside what was opened and from where:</p>
+<pre><code>{"data":{"cpu":{"aggregatePercent":18.5,"coreCount":12,"perCorePercent":[18.6,10.5,4.8,1.9,15.2,11.5,7.6,4.8,36.5,38.5,35.6,36.5]},"load":{"fifteen":4.96435546875,"five":4.5546875,"one":3.17333984375},"memory":{"activeBytes":28069822464,"compressedBytes":2216230912,"freeBytes":4334977024,"totalBytes":68719476736,"usedBytes":35679027200,"wiredBytes":5392973824},"sampledAt":"2026-12-18T01:04:03Z","thermal":{"cpuTemperatureCelsius":52.9,"fanCount":1,"fanRPM":1000,"state":"nominal"},"uptimeSeconds":8098195},"epoch":"bcbbccf1-e8d5-438c-b55f-9318b2520a26","host":"mini","kind":"snapshot","seq":2,"service":"host","topic":"metrics","version":1}
+{"data":{"processes":[{"cpuPercent":0.1,"memoryBytes":99681792,"name":"loginwindow","pid":612,"startedAt":"2026-09-15T07:35:13Z"},{"cpuPercent":0,"memoryBytes":309330712,"name":"fileproviderd","pid":1006,"startedAt":"2026-09-15T07:35:34Z"}],"sampledAt":"2026-12-18T01:04:03Z","totalCount":811},"epoch":"bcbbccf1-e8d5-438c-b55f-9318b2520a26","host":"mini","kind":"snapshot","seq":2,"service":"processes","topic":"list","version":1}</code></pre>
+        <table class="facts">
+            <tr><th scope="row"><code>kind</code></th><td><code>snapshot</code>, <code>events</code> (a batch of records with a <code>dropped</code> count), or <code>ended</code> when the server ends the subscription, with its <code>reason</code>.</td></tr>
+            <tr><th scope="row"><code>service</code>, <code>version</code>, <code>topic</code></th><td>What was opened. Check <code>version</code> before reading <code>data</code>, and skip lines you don&#8217;t read.</td></tr>
+            <tr><th scope="row"><code>host</code></th><td>The paired host&#8217;s name, or this machine&#8217;s server&#8217;s.</td></tr>
+            <tr><th scope="row"><code>seq</code>, <code>epoch</code></th><td>The update&#8217;s number on the subscription, and the server process&#8217;s id, which changes when it restarts.</td></tr>
+        </table>
+        <p>With <code>--host</code> it reads that paired host with this Mac&#8217;s own key, as Batty does. Without it, it reads this machine&#8217;s server the same way: the server&#8217;s local socket, which only your user can reach, gives the port and the key to pin, and this Mac connects as a paired device. That keeps every check in place, at the cost of pairing this Mac with its own server once (<code>belfry pair</code> in one terminal, <code>belfry hosts pair 127.0.0.1</code> in another). On a Mac without a server it reads the default paired host.</p>
+        <p><code>--once</code> prints one update and exits; <code>--count N</code> prints N. Errors are one line on stderr: exit 2 for a usage mistake, 1 when the open is refused (naming the permission it needs) or the connection ends, 3 when a followed target doesn&#8217;t exist. <code>belfry help data</code> has every flag, and <a href="https://github.com/brennanMKE/Belfry/blob/main/docs/agent-cli.md#data-services-issue-0162">the CLI guide</a> the details.</p>
+
+        <h2 id="examples">Examples: a btop-style monitor</h2>
+        <p>Two small programs draw a live view of a host from <code>belfry data host</code> and <code>belfry data processes</code>: each core as a bar, total CPU with its recent history, memory and swap, load, uptime, and the busiest processes. One is Python with <code>curses</code>, the other Go with plain ANSI escapes; neither needs anything beyond its standard library. Both redraw when the terminal is resized, quit on <kbd>q</kbd> or Ctrl-C, and restart <code>belfry data</code> when a host restarts.</p>
+<pre><code> belfry top  mini             up 93d 17h 29m  load 3.17 4.55 4.96  17:09:03
+─ cpu ──────────────────────────────────────────────────────────── 12 cores
+ total ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  12.1%
+                                                                ▁▁▁
+ c0  ████████░░░░░░░░░░░░░░░░░  32.7%  c1  █████░░░░░░░░░░░░░░░░░░░░  19.2%
+ c2  ███░░░░░░░░░░░░░░░░░░░░░░  13.5%  c3  ███░░░░░░░░░░░░░░░░░░░░░░  11.4%
+ c4  ░░░░░░░░░░░░░░░░░░░░░░░░░   1.9%  c5  ░░░░░░░░░░░░░░░░░░░░░░░░░   1.0%
+ c6  ░░░░░░░░░░░░░░░░░░░░░░░░░   1.0%  c7  ░░░░░░░░░░░░░░░░░░░░░░░░░   1.0%
+ c8  ██████░░░░░░░░░░░░░░░░░░░  22.1%  c9  ████░░░░░░░░░░░░░░░░░░░░░  16.3%
+ c10 ████░░░░░░░░░░░░░░░░░░░░░  14.2%  c11 ███░░░░░░░░░░░░░░░░░░░░░░  11.5%
+─ memory ─────────────────────────────────────────────────────────────────
+ mem  ██████████████████████░░░░░░░░░░░░░░░░░░░░ 33.0 GiB / 64.0 GiB  51.5%
+─ processes ─────────────────────────────────────────────────── 811 running
+    PID  NAME                                            CPU%         MEM
+  16072  com.apple.Virtualization.Virtua                 71.1    12.1 GiB
+  26736  Activity Monitor                                15.8    73.4 MiB
+  17375  com.apple.gpusw.Paravirtualized                  6.1   289.3 MiB
+  68557  Finder                                           5.3     2.7 GiB
+   1034  ControlCenter                                    0.6   129.3 MiB
+    612  loginwindow                                      0.3    95.0 MiB
+   1982  zsh                                              0.3     1.9 MiB
+  36208  Safari                                           0.2   307.3 MiB
+    977  sharingd                                         0.2    27.9 MiB
+ q quit</code></pre>
+        <p>Run them against your own Mac, a paired host, or the recorded sample in the repository:</p>
+<pre><code>python3 belfry_top.py --host yoyo           # Python 3.9 or later
+go run . -host yoyo                         # in examples/data-monitor/go
+python3 belfry_top.py --demo ../sample.ndjson</code></pre>
+        <p>Reading the lines takes a few lines of code. In Python, keep the newest snapshot of each service and skip anything else:</p>
+<pre><code>message = json.loads(line)
+if message.get("kind") != "snapshot" or message.get("version") != 1:
+    return  # another kind or version is someone else&#39;s to read
+if message["service"] == "host" and message["topic"] == "metrics":
+    host = message["data"]
+    total = host["cpu"].get("aggregatePercent")  # absent in the first snapshot</code></pre>
+        <p>The source, with a README for each: <a href="https://github.com/brennanMKE/Belfry/tree/main/examples/data-monitor">examples/data-monitor</a>, <a href="https://github.com/brennanMKE/Belfry/blob/main/examples/data-monitor/python/belfry_top.py">python/belfry_top.py</a> and <a href="https://github.com/brennanMKE/Belfry/blob/main/examples/data-monitor/go/main.go">go/main.go</a>.</p>
+    </main>
+
+    <footer>
+        <div class="inner">
+            <nav aria-label="Footer">
+                <a href="index.html">Overview</a>
+                <a href="security.html">Security</a>
+                <a href="pair.html">Pairing</a>
+                <a href="download.html">Download</a>
+                <a href="changelog.html">Changelog</a>
+                <a href="privacy.html">Privacy</a>
+                <a href="https://github.com/brennanMKE/Belfry">Source</a>
+                <a href="https://batty.sstools.co/">Batty</a>
+            </nav>
+            <p>&copy; Belfry contributors.</p>
+        </div>
+    </footer>
+</body>
+</html>
