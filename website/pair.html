@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Pairing: Belfry</title>
+    <meta name="description" content="How to pair Batty or the belfry command with a Belfry server on a Mac or on Linux by a 4-digit PIN, why the PIN is safe to type, and what protects every later connection and every new terminal.">
+    <link rel="canonical" href="https://belfry.sstools.co/pair.html">
+    <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png?v=2">
+    <link rel="icon" type="image/png" sizes="256x256" href="assets/belfry-icon-256.png?v=2">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=2">
+    <link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="bar">
+        <a class="mark" href="index.html"><img src="assets/favicon-32.png?v=2" alt="" width="32" height="32">Belfry</a>
+        <nav aria-label="Site">
+            <a href="index.html">Overview</a>
+            <a href="security.html">Security</a>
+            <a href="pair.html" aria-current="page">Pairing</a>
+            <a href="download.html">Download</a>
+            <a href="changelog.html">Changelog</a>
+        </nav>
+    </header>
+
+    <main id="content" class="prose">
+        <h1>Pairing</h1>
+        <p class="lede">Pair once, with a 4-digit PIN the server shows, and the two machines know each other's keys from then on.</p>
+
+        <p>A client reaches a server's terminals only after the two have paired. The server is the machine whose terminals you want: a Mac running Belfry.app, or a Linux machine running belfry-host. The client is a Mac running <a href="https://batty.sstools.co/">Batty</a> or the <code>belfry</code> command. Pairing works the same way for every combination: you open pairing on the server, the client connects, the server shows a PIN, and you type it on the client. The <a href="security.html">security page</a> is the reference for the whole model; this page walks through pairing and what follows it.</p>
+
+        <table class="facts">
+            <tr><th scope="row">Prod server</th><td>Port 7622. The default when you give no port.</td></tr>
+            <tr><th scope="row">Beta server</th><td>Port 7632, for Belfry Beta on a Mac or the <code>beta</code> instance on Linux.</td></tr>
+            <tr><th scope="row">Network</th><td>The same local network, or the same tailnet. The server recommends its tailnet name, which works from anywhere on the tailnet.</td></tr>
+        </table>
+
+        <h2 id="mac">On a Mac server</h2>
+        <p>Install Belfry.app and turn on <strong>Run belfry-host at login</strong> in its Settings, as on the <a href="download.html">download page</a>. Then open pairing in either of two ways:</p>
+        <ul>
+            <li><strong>Belfry.app.</strong> Choose <strong>Pair a Device</strong> in Belfry's menu. The window shows the PIN in large digits when a device asks, with the device's name and the tries left. Belfry also posts a notification, "&lt;device&gt; wants to pair"; while the screen is locked the notification leaves the PIN out, so it never shows on the lock screen.</li>
+            <li><strong>The command.</strong> With the <code>belfry</code> command installed (Settings, Command Line, Install), run it in a terminal on the Mac:
+<pre><code>belfry pair</code></pre>
+            Belfry Beta's command is <code>belfry-beta pair</code>.</li>
+        </ul>
+        <p>Batty finds a Mac server on the same local network through Bonjour, so you can pick it from the list; over a tailnet, add it by the address <code>belfry pair</code> prints.</p>
+
+        <h2 id="linux">On a Linux server</h2>
+        <p>On Linux, belfry-host runs as a systemd user service, one unit per instance: <code>belfry-host@prod</code> on port 7622 and <code>belfry-host@beta</code> on port 7632. The <a href="download.html#linux">download page</a> has the build and install steps; the service is enabled with:</p>
+<pre><code>systemctl --user enable --now belfry-host@prod
+sudo loginctl enable-linger "$USER"</code></pre>
+        <p>Then, on the Linux machine (over SSH is fine), open pairing:</p>
+<pre><code>belfry pair                    # the prod server, port 7622
+belfry pair --instance beta    # the beta server, port 7632</code></pre>
+        <p><code>belfry pair</code> doesn't start or stop the server. If the server isn't running it says so, prints the <code>systemctl --user start</code> command for its unit, and exits. Otherwise it opens a two-minute pairing window and lists the addresses to add on the client, the tailnet name first, then the tailnet and local IP addresses. When a device connects it shows the device's name and the PIN in large block digits. It ends by itself when the device has paired or the window closes; Ctrl-C closes only the pairing window, and the server keeps running.</p>
+        <p>Linux has no Bonjour and no web UI, so the client always adds a Linux server by its address. <code>belfry urls --instance beta</code> prints the same addresses at any time.</p>
+
+        <h2 id="client">On the client</h2>
+        <h3>Batty</h3>
+        <ol>
+            <li>In Batty, open <strong>Settings</strong>, <strong>Remote Terminals</strong>, <strong>Add Server</strong>, and enter the address the server recommends, for example <code>pi.example.ts.net:7632</code> for a beta server. A Mac server found by Bonjour can be picked from the list instead.</li>
+            <li>The server shows a PIN. Type it into Batty.</li>
+            <li>Batty shows the server's terminals, and the server lists Batty as a paired device.</li>
+        </ol>
+
+        <h3>The <code>belfry</code> command on a Mac that is only a client</h3>
+        <p>A Mac that only reaches other machines needs just the <code>belfry</code> command, not Belfry.app (<a href="download.html#cli">Just the command</a>). Pair by the server's address and type the PIN the server shows:</p>
+<pre><code>belfry hosts pair mini.example.ts.net --name mini
+belfry hosts pair pi.example.ts.net:7632 --name pi-beta
+belfry hosts default mini
+belfry hosts</code></pre>
+        <p>Without a port, <code>belfry</code> uses 7622. The name defaults to the server's own. <code>belfry</code> and Batty on the same Mac share one pairing, so a host Batty already paired is in <code>belfry hosts</code> too. Then <code>belfry list</code>, <code>belfry attach --new</code>, <code>belfry control</code> and <code>belfry observe</code> reach its terminals.</p>
+
+        <h2 id="pairing-security">Why the PIN is safe to type</h2>
+        <p>Four digits are only 10,000 values, so the PIN is never sent and never checked directly. Everything below holds for Mac and Linux servers alike.</p>
+        <ul>
+            <li><strong>The PIN appears only on the server.</strong> It is shown while pairing is open: in <code>belfry pair</code>, in Belfry.app's Pair a Device window, and in the notification while the Mac is unlocked. Opening pairing and reading the PIN need a person: the command insists on a terminal, and the server refuses these requests from processes running inside its own terminals, so an agent can't pair a device for itself. Belfry never logs the PIN.</li>
+            <li><strong>A short window for one device.</strong> The window lasts two minutes unless you ask for another length with <code>belfry pair --for</code> (10 to 600 seconds). The first device to ask holds it; another device is told the server is busy. A completed pairing closes the window, and with no window open an unknown device fails the TLS handshake.</li>
+            <li><strong>Proof without sending the PIN.</strong> Client and server run SPAKE2+ (RFC 9383, over P-256). Each side proves it knows the PIN without revealing it, and each feeds in both devices' public keys exactly as it sees them on its own TLS connection, with the server's name and the pairing's id. A machine in the middle presents its own key to each side, so the two sides compute different values and both confirmations fail. A recorded exchange gives no way to test PINs offline: each guess needs a live run against the server.</li>
+            <li><strong>Few guesses.</strong> A try counts as soon as the server answers it. Three wrong tries on one PIN and the server makes and shows a new PIN; after three PINs the window closes and only you can open it again. That is at most 9 guesses per window, a 0.09% chance for someone guessing blindly, and every further attempt needs you. A try left unfinished for 30 seconds counts as wrong, and only one try runs at a time.</li>
+            <li><strong>The client checks first.</strong> The server proves it knows the PIN before the client sends its own proof, so a fake server learns nothing it could use to test PINs.</li>
+            <li><strong>Each side keeps the other's key pin.</strong> When the proofs match, the server stores the client's key pin, the SHA-256 hash of its public key, with the default permissions, and the client stores the server's. Pairing with a server never lets that server into the client: they are separate lists.</li>
+        </ul>
+        <p>If someone did guess a PIN, their key would appear in the server's paired devices under the name it gave, and your own client would fail at the same moment. Check the list with <code>belfry devices</code> or Belfry.app's Devices window, and unpair anything you don't recognize with <code>belfry devices unpair &lt;pin&gt;</code>.</p>
+
+        <h2 id="connections">Every later connection</h2>
+        <ul>
+            <li><strong>Mutual TLS 1.3 with pinned keys.</strong> Both sides present their certificates on every connection, and each trusts the other only if its public key matches the pin it stored. No certificate authority, hostname or expiry date is consulted, so the server works under its <code>.local</code> name, tailnet name or IP address alike, and a certificate for any of those names from anyone else gets nowhere.</li>
+            <li><strong>Checked on every request.</strong> The server identifies the device by the certificate on the connection and looks it up in its paired devices on every request and stream. Unpairing a device ends its open streams at once and refuses whatever it sends next.</li>
+            <li><strong>No bearer tokens.</strong> The paired key is the credential. Nothing depends on a bearer token or a JWT unless you turn on account binding, an opt-in, macOS-only setting that also requires a token from your own OpenID Connect issuer on top of the key.</li>
+            <li><strong>Keys that stay on the device.</strong> On a Mac with a Secure Enclave, Belfry's private keys, the server's and the client's, are made inside it and can't be exported, so they can't be copied to another Mac or synced through iCloud; they are not Keychain items. On a Mac without one, and on Linux, the key is a file only your user can read (<code>device.key</code>, mode 0600), since there is no Secure Enclave.</li>
+        </ul>
+
+        <h2 id="terminals">Every new terminal</h2>
+        <p>A paired device can do only what its permissions allow, and the server checks them on each request to list, create, control, watch or end a terminal. You change them in Belfry.app's Devices window or with <code>belfry devices permissions &lt;pin&gt; +name -name</code>.</p>
+        <table class="facts">
+            <tr><th scope="row"><code>controlOwn</code></th><td>Create terminals, and control and end the ones this device created. On for a new device.</td></tr>
+            <tr><th scope="row"><code>observeOthers</code></th><td>Watch, read only, terminals other devices created. On for a new device.</td></tr>
+            <tr><th scope="row"><code>observeLocal</code></th><td>Watch, read only, terminals opened on the server itself. Off until you turn it on.</td></tr>
+            <tr><th scope="row"><code>logs</code></th><td>Read the server's system log, on macOS servers, together with <code>controlOwn</code>. On for a new device.</td></tr>
+            <tr><th scope="row"><code>mcp</code></th><td>Reserved for a future MCP endpoint; nothing uses it yet. Off for a new device.</td></tr>
+        </table>
+        <p>No device controls or ends a terminal that another device, or you on the server, opened. A terminal a device may not see answers as if it didn't exist. Taking a permission away closes that device's open connections, and they are checked against the new permissions when they reconnect.</p>
+        <p>Limits keep one client, or an agent running on it, from exhausting the server. A refusal says which limit was hit and when to try again.</p>
+        <table class="facts">
+            <tr><th scope="row">Per device</th><td>32 running terminals, 16 of them for agents, and 6 new terminals a minute after a burst of 3.</td></tr>
+            <tr><th scope="row">Per server</th><td>128 running terminals, whoever opened them, and 30 new terminals a minute after a burst of 10.</td></tr>
+            <tr><th scope="row">Per terminal</th><td>8 observers besides the one controller.</td></tr>
+        </table>
+    </main>
+
+    <footer>
+        <div class="inner">
+            <nav aria-label="Footer">
+                <a href="index.html">Overview</a>
+                <a href="security.html">Security</a>
+                <a href="download.html">Download</a>
+                <a href="changelog.html">Changelog</a>
+                <a href="privacy.html">Privacy</a>
+                <a href="https://github.com/brennanMKE/Belfry">Source</a>
+                <a href="https://batty.sstools.co/">Batty</a>
+            </nav>
+            <p>&copy; Belfry contributors.</p>
+        </div>
+    </footer>
+</body>
+</html>

@@ -18,6 +18,7 @@
         <nav aria-label="Site">
             <a href="index.html">Overview</a>
             <a href="security.html" aria-current="page">Security</a>
+            <a href="pair.html">Pairing</a>
             <a href="download.html">Download</a>
             <a href="changelog.html">Changelog</a>
         </nav>
@@ -39,7 +40,7 @@
             <li>On your Mac, Batty asks to pair, and the server shows a fresh 4-digit PIN, as with AirPlay.</li>
             <li>You type the PIN into Batty. Both sides prove they know it without sending it (SPAKE2+, RFC 9383), bound to both devices' keys, so a machine in the middle gets one guess per try and can't test PINs offline. Three wrong tries bring a new PIN; after three PINs the window closes.</li>
         </ol>
-        <p>Opening pairing and reading the PIN need a person: the CLI insists on a terminal, and belfry-host refuses these requests from processes running inside its agent terminals. PIN pairing is the only way to pair; it replaced an earlier flow in which you compared codes on both screens.</p>
+        <p>Opening pairing and reading the PIN need a person: the CLI insists on a terminal, and belfry-host refuses these requests from processes running inside its agent terminals. PIN pairing is the only way to pair; it replaced an earlier flow in which you compared codes on both screens. <a href="pair.html">Pairing</a> walks through it on a Mac and on Linux.</p>
 
         <h2>Permissions per device</h2>
         <p>A paired device can do only what its permissions allow, and the server enforces them on every request. You change them in Belfry.app's Devices window on macOS or with <code>belfry devices</code>.</p>
@@ -82,6 +83,7 @@
         <div class="inner">
             <nav aria-label="Footer">
                 <a href="index.html">Overview</a>
+                <a href="pair.html">Pairing</a>
                 <a href="download.html">Download</a>
                 <a href="changelog.html">Changelog</a>
                 <a href="privacy.html">Privacy</a>
