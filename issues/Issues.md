@@ -311,3 +311,4 @@ Work milestones in order; the issue number is only filing order. Each issue's No
 | M6 Agent CLI | 0014 |
 | M7 Reconnect remote terminals | 0109 (done), 0110, 0111; Batty side in Batty docs/design/remote-reconnect-ui.md |
 | M8 CLI without a server | 0155, 0157, 0159, 0156, 0158 (in that order); bundling `belfry` in Batty is a Batty follow-up |
+| M9 Compatibility | 0166, 0164, 0163, 0165 (in that order); from Batty #0998; then a release so Batty can re-pin |
