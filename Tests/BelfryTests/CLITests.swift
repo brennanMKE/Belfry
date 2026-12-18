@@ -124,7 +124,7 @@ final class CLIFixture: Sendable {
     @Test func capabilitiesListEveryVerbBriefly() async throws {
         let text = await fixture.run(["capabilities"], socket: false)
         #expect(text.exitCode == .ok)
-        #expect(text.stdout.split(separator: "\n").count < 40)
+        #expect(text.stdout.split(separator: "\n").count < 42)
         for verb in ["list", "info", "create", "output", "send", "wait", "attention", "status", "label", "signal", "close", "forget", "context"] {
             #expect(text.stdout.contains("\n\(verb) "))
         }

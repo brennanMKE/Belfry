@@ -22,6 +22,10 @@ public struct RemoteRunner: RemoteVerbRunner {
         default: throw UsageError("unknown verb \(verb)")
         }
     }
+
+    public func data(_ request: DataVerbRequest, target: DataTarget, context: CLIContext) async throws {
+        try await DataStream(request: request, target: target, context: context).run()
+    }
 }
 
 struct Remote {

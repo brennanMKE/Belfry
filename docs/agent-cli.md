@@ -178,6 +178,86 @@ control. Each case prints the command that returns to it. Each terminal gets a s
 lowest one free on that server, which it keeps until it is forgotten. Its shell sees the number
 as `BELFRY_TERMINAL_NUMBER`, and the server's name as `BELFRY_HOST`.
 
+## Data services (issue 0162)
+
+`belfry data` streams a data service (docs/batty-integration.md, "Later: multiplexed connection"
+and the service sections) as NDJSON, so a script in any language can read a host's CPU, memory,
+processes, git status or log without pairing or speaking the binary `/v1/connect` protocol
+itself. Examples that draw a btop-style view from it: `examples/data-monitor/` (Python, Go).
+
+```
+belfry data <service>[/<major>] [topic] [--host name] [--interval s] [--params json]
+            [--pid N | --name name | --terminal id] [--path folder] [--once | --count N]
+```
+
+| Service | Default topic | Params from flags | Needs on the device |
+|---|---|---|---|
+| `host` | `metrics` (`HostSnapshot`) | `--interval` | controlOwn, observeOthers or observeLocal |
+| `processes` | `list` (`ProcessListSnapshot`); `process` (`ProcessSnapshot`) | `--interval`; `process`: one of `--pid`, `--name`, `--terminal` | controlOwn |
+| `git` | `status` (`GitStatusUpdate`) | `--path` (required) | controlOwn |
+| `logs` | `stream` (events of `LogRecord`) | the query in `--params`, e.g. `{"query":{"macos":{"predicate":"process == \"sshd\""}}}` | controlOwn and logs |
+
+`files/1` answers requests and sends no updates, so `data files` is a usage error. A service
+named without `/<major>` means version 1; `host/2` is sent as written (the payload is passed
+through, so this build need not know it). `--params` is the open's params as a JSON object; the
+flags set fields in it. A topic other than the default is named after the service.
+
+**Output.** One JSON object per line on stdout, written and flushed as each update arrives, keys
+sorted:
+
+```json
+{"data":{"cpu":{"aggregatePercent":18.5,"coreCount":12,"perCorePercent":[18.6,10.5,4.8,1.9,15.2,11.5,7.6,4.8,36.5,38.5,35.6,36.5]},"load":{"fifteen":4.96435546875,"five":4.5546875,"one":3.17333984375},"memory":{"activeBytes":28069822464,"compressedBytes":2216230912,"freeBytes":4334977024,"totalBytes":68719476736,"usedBytes":35679027200,"wiredBytes":5392973824},"sampledAt":"2026-12-18T01:04:03Z","thermal":{"cpuTemperatureCelsius":52.9,"fanCount":1,"fanRPM":1000,"state":"nominal"},"uptimeSeconds":8098195},"epoch":"bcbbccf1-e8d5-438c-b55f-9318b2520a26","host":"mini","kind":"snapshot","seq":2,"service":"host","topic":"metrics","version":1}
+```
+
+| Field | |
+|---|---|
+| `data` | the service's payload exactly as the server sent it: a snapshot, or for `kind` `events` a `DataEventBatch` (`{"dropped", "records"}`) |
+| `kind` | `snapshot`, `events`, or `ended` |
+| `service`, `version`, `topic` | what was opened; check `version` before reading `data` |
+| `host` | the paired host's name, or the local server's name |
+| `seq` | from 1 on the subscription, increasing, possibly with gaps (a slow reader gets only the newest snapshot) |
+| `epoch` | the server process's random id; it changes after a restart or hand-off |
+| `reason`, `message` | `ended` only: why the server ended the subscription (`targetEnded`, `permissionRemoved`, `tooSlow`, `failed`) |
+
+Fields are only ever added: a reader ignores fields it doesn't know and lines whose `kind` or
+`version` it doesn't read. Within a major version the payloads follow the same rule (fields added
+and optional, units fixed: bytes, percent, ISO 8601 dates); a breaking change is a new major
+(`host/2`) that the server serves beside the old one.
+
+**Ending.** `--once` prints the first update and exits 0; `--count N` after N. Otherwise it runs
+until interrupted. When the server ends the subscription it writes the `ended` line, then exits 0
+for `targetEnded` (a followed process or terminal is gone) and 1 otherwise. When the connection
+ends (the host restarts or hands off, the device's permissions change) it exits 1 with one line on
+stderr: run it again. Errors are one line on stderr with the usual exit codes: 2 usage, 1 a refused
+open (naming the permission the service needs, e.g. `yoyo refused processes/1 for this device (it
+needs controlOwn; ...)`) or an unreachable host, 3 a `notFound` target.
+
+**Where it reads.**
+
+- `--host <name>`: that paired host, with this machine's client key (the store `hosts` and Batty
+  share), exactly as `list --host` and `observe` reach it: mutual TLS, the host's key pinned.
+- Otherwise, with a server here (as `list` decides, issue 0157; `--socket` and `--instance` pick
+  one): this machine's server, read as this machine's own paired device.
+- Otherwise: the default paired host, as `list` does on a machine without a server.
+
+The local tier never offers `/v1/connect` (`DataHub`: only paired devices over the pinned
+mutual-TLS listener reach it), so the CLI doesn't read data over the Unix socket. It asks the
+socket, which only this user can reach (the server checks the caller's uid), for
+`GET /v1/local/status`: the API port and the server's full key hash (`key.keyHash`). It then
+connects to that port as a paired device would: `https://127.0.0.1:<api port>`, or the address
+of a paired host with the same key, with the client certificate of this machine's client key and
+the server's key pinned to the hash the socket reported. Nothing is skipped: the server still
+verifies the client certificate against its paired devices and applies that device's permissions,
+and the CLI still trusts only the key. The cost is one pairing: this machine's client key must be
+paired with its own server: `belfry pair` in one terminal, `belfry hosts pair 127.0.0.1` in another,
+and the PIN the first shows.
+Until it is, the server turns the key away in the TLS handshake and `data` says how to pair. This
+was chosen over serving data on the socket, which would be a new local-tier route with its own
+caller model on every server, and over reading the machine in-process, which would make the CLI a
+second producer of the services (the CLI never reads the system itself, and `terminals`-aware
+topics need the server). Neither `processes` nor `host` is served on Linux (only `files/1`
+is), and the CLI's data client needs macOS (`BelfryClient`), so `data` is refused on Linux.
+
 ## A machine without a server (issue 0157)
 
 A laptop that reaches its Mac minis and Raspberry Pis may never run belfry-host; `belfry` alone
@@ -192,7 +272,8 @@ With no server here:
 
 | Verbs | Needs | Without a server here |
 |---|---|---|
-| `hosts`, `attach`, `control`, `observe`, `list --host` | paired hosts | work as always |
+| `hosts`, `attach`, `control`, `observe`, `list --host`, `data --host` | paired hosts | work as always |
+| `data` | either | reads the default paired host (see "Data services") |
 | `list` | either | lists the default paired host's terminals (the only one when there is one); with none paired, or several and no default, says to pair one or to pass `--host` / run `hosts default <name>` |
 | `diagnostics`, `pair`, `devices`, `handoff`, `server`, `web`, `status` (no id) | this machine's server | exit 1: "There is no Belfry server on this Mac. `belfry pair` manages a server here; to reach other machines use `belfry hosts`, then ..." |
 | `info`, `create`, `output`, `send`, `wait`, `attention`, `status <id>`, `label`, `tag`, `describe`, `signal`, `disconnect`, `close`, `forget` | this machine's server | exit 1, the same, "works on the processes of a server here" |

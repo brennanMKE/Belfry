@@ -16,6 +16,15 @@ import Musl
 /// where `BelfryClient` runs; elsewhere they are refused.
 public protocol RemoteVerbRunner: Sendable {
     func run(_ verb: String, _ parsed: ParsedArguments, json: Bool, context: CLIContext) async throws -> Data
+    /// `belfry data` (issue 0162): subscribes and writes each update with `context.write` as a
+    /// `DataLine`, until `request.count` updates or the subscription ends.
+    func data(_ request: DataVerbRequest, target: DataTarget, context: CLIContext) async throws
+}
+
+extension RemoteVerbRunner {
+    public func data(_ request: DataVerbRequest, target: DataTarget, context: CLIContext) async throws {
+        throw CLIFailure(code: .failed, message: "this \(context.cliName) can't read data services")
+    }
 }
 
 public enum RemoteVerbs {

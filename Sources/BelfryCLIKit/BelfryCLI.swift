@@ -318,6 +318,24 @@ public enum BelfryCLI {
             break
         }
 
+        var dataRequest: DataVerbRequest?
+        if verb.name == "data" {
+            let request = try DataVerbRequest(parsed, cli: cli)
+            guard let remote = context.remote else {
+                throw CLIFailure(code: .failed, message: "`\(cli) data` needs macOS (it reads through this machine's paired-device client)")
+            }
+            let picksLocal = targetsServer || parsed.value("socket").map { !$0.isEmpty } ?? false || parsed.value("instance") != nil
+            if let host = parsed.value("host") {
+                if picksLocal { throw UsageError("--host reads a paired host; --socket and --instance pick a server here") }
+                try await remote.data(request, target: .paired(host), context: context)
+                return Data()
+            }
+            if !picksLocal, !context.hasLocalServer() {
+                try await remote.data(request, target: .paired(nil), context: context)
+                return Data()
+            }
+            dataRequest = request
+        }
         if RemoteVerbs.isRemote(verb.name, parsed) {
             guard let remote = context.remote else {
                 throw CLIFailure(code: .failed, message: "`\(cli) \(verb.name)` with another machine needs macOS")
@@ -369,6 +387,16 @@ public enum BelfryCLI {
         }
         guard TerminalCreator.isValidLocalClient(clientName) else {
             throw UsageError("BELFRY_CLIENT must be 1 to 64 bytes of [a-z0-9._-]")
+        }
+        if let dataRequest, let remote = context.remote {
+            let report: BelfryStatusReport
+            do {
+                report = try await context.connect(socket, clientName).serverStatus()
+            } catch let error as LocalTierError {
+                throw CLIFailure(code: .failed, message: "can't reach the server here: \(error.message); start it, or pass --host <name>")
+            }
+            try await remote.data(dataRequest, target: .local(try LocalDataServer.from(report, cli: cli)), context: context)
+            return Data()
         }
         let command = Command(parsed: parsed, json: json, context: context,
                               client: context.connect(socket, clientName), instance: instance, clientName: clientName)

@@ -74,3 +74,18 @@ belfry observe 3            # watch terminal 3, read only
 `--host <name>` picks another paired host for any of them. Type `~.` at the start of a line to
 leave an attached window (`~~` sends one `~`); the terminal keeps running. `belfry help <verb>`
 has every flag.
+
+## Read a host's data
+
+`belfry data` streams a host's data services as one JSON object per line, for scripts:
+
+```bash
+belfry data host --once                    # the default host's CPU, memory, load, uptime
+belfry data processes --host pi-beta       # its process table, every second
+belfry data host | jq -c '.data.cpu.aggregatePercent'
+```
+
+With no server on this Mac it reads the default paired host; `--host <name>` picks another.
+`processes` needs the device's `controlOwn` permission on that host; `host` is also offered to
+devices that may only observe. `examples/data-monitor/` has a btop-style view in Python and in Go
+built on it. Line format, services and exit codes: [agent-cli.md](agent-cli.md), "Data services".

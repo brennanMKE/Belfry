@@ -161,6 +161,21 @@ public enum Verbs {
                  flags: [Verbs.host],
                  examples: ["belfry observe 3", "belfry observe 3 --host yoyo"],
                  changes: false, needsServer: false),
+        VerbSpec(name: "data", summary: "stream a data service (host, processes, git, logs) as one JSON object per line",
+                 usage: "belfry data <service>[/<major>] [topic] [--host name] [--interval s] [--params json] [--once | --count N]",
+                 flags: [FlagSpec("host", value: "name", "a paired host (default: this machine's server, else the default host)"),
+                         FlagSpec("interval", value: "seconds", "seconds between snapshots, 1 to 60 (host, processes)"),
+                         FlagSpec("params", value: "json", "the open's params as a JSON object; the flags below set fields in it"),
+                         FlagSpec("pid", value: "N", "processes process: follow this pid"),
+                         FlagSpec("name", value: "name", "processes process: follow the oldest process with this name"),
+                         FlagSpec("terminal", value: "id", "processes process: follow this terminal's foreground process"),
+                         FlagSpec("path", value: "folder", "git status: the repository folder on the host"),
+                         FlagSpec("once", "print the first update and exit"),
+                         FlagSpec("count", value: "N", "print N updates and exit")],
+                 examples: ["belfry data host --once", "belfry data processes --host yoyo --interval 2",
+                            "belfry data processes process --pid 4242", "belfry data git --path ~/src/app --host yoyo",
+                            "belfry data host | jq -c '.data.cpu.aggregatePercent'"],
+                 changes: false, needsServer: false),
         VerbSpec(name: "diagnostics", summary: "what this server serves: version, ports, key, terminals, limits, devices",
                  usage: "belfry diagnostics [--json]", flags: [],
                  examples: ["belfry diagnostics", "belfry diagnostics --json"], changes: false, needsServer: true),
@@ -287,6 +302,18 @@ public enum Verbs {
         if verb.name == "instances" || verb.name == "urls" {
             lines.append("Reads the instance registry and asks each server's socket; stopped servers are listed too. State is")
             lines.append("running, stopped or unreachable (something is there but its socket doesn't answer).")
+        }
+        if verb.name == "data" {
+            lines += [
+                "Each line is {\"data\": <the service's JSON>, \"epoch\", \"host\", \"kind\": \"snapshot\"|\"events\", \"seq\",",
+                "\"service\", \"topic\", \"version\"}, keys sorted, flushed as it arrives. When the host ends the",
+                "subscription it writes {\"kind\": \"ended\", \"reason\", \"message\"} and exits (0 for targetEnded, else 1).",
+                "Topics: host metrics; processes list or process; git status; logs stream (query in --params).",
+                "A service without /<major> means version 1. Without --host it reads this machine's server, whose",
+                "paired-device API must know this machine's CLI key (pair it once: `belfry pair`, then",
+                "`belfry hosts pair 127.0.0.1`); with no server here, the default paired host. A refused open",
+                "exits 1 naming the permission it needs; the connection ending exits 1 (run it again).",
+            ].map { renamed($0, cli: cli) }
         }
         if verb.name == "status" {
             lines.append("With no id, no $BELFRY_TERMINAL_ID and no --set/--clear it reports the server, as diagnostics.")

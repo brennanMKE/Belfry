@@ -14,7 +14,7 @@ enum ClientOnly {
     static let processVerbs: Set<String> = ["info", "create", "output", "send", "wait", "attention", "status", "label",
                                             "tag", "describe", "signal", "disconnect", "close", "forget"]
     /// The verbs that reach paired hosts, listed first on a machine without a server.
-    static let clientVerbs = ["hosts", "list", "attach", "control", "observe"]
+    static let clientVerbs = ["hosts", "list", "attach", "control", "observe", "data"]
 
     /// Whether this run would talk to this machine's server, through the default socket.
     static func needsLocalServer(_ verb: String) -> Bool {
