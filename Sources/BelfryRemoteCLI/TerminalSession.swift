@@ -91,6 +91,8 @@ struct TerminalSession {
             return .controlled
         } catch BelfryStreamEnd.closed(BelfryCloseCode.detached, _) {
             return .detachedThere
+        } catch BelfryStreamEnd.closed(BelfryCloseCode.displaced, _) {
+            return .controlTaken
         } catch let end as BelfryStreamEnd {
             return .failed(lastError ?? "\(end)")
         } catch {

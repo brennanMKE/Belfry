@@ -62,6 +62,9 @@ struct ObserverCapTests {
 
     @Test func theWireValuesArePinned() {
         #expect(BelfryCloseReason.displaced == "control taken; the terminal has no room for another observer")
+        #expect(BelfryCloseCode.displaced == 4004)
+        #expect(BelfryStreamEnd(closeCode: 1005, closeReason: Data([0x0F, 0xA4]) + Data("x".utf8)) == .closed(code: 4004, reason: "x"))
+        #expect(BelfryStreamEnd(closeCode: 1005, closeReason: Data([0x0F, 0xA4]))?.shouldReconnect == false)
         #expect(PTYProviderError.tooManyObservers("t1", max: 8) == .conflict("terminal t1 already has 8 observers"))
     }
 
@@ -175,7 +178,7 @@ struct ObserverCapTests {
         while try await reader.next() != .replayEnd {}
     }
 
-    @Test func aTakeoverOverTheWireClosesTheDisplacedStreamAsPolicy() async throws {
+    @Test func aTakeoverOverTheWireClosesTheDisplacedStreamWith4004() async throws {
         let book = try DeviceIdentity.ephemeral(name: "book")
         let provider = EchoProvider()
         try await LoopbackServer.with(pairedClients: [book], limits: makeLimits(observers: 1), provider: provider) { server in
@@ -200,7 +203,7 @@ struct ObserverCapTests {
             }
             #expect(ended == .error(BelfryCloseReason.displaced))
             if ended == .error(BelfryCloseReason.displaced) {
-                await #expect(throws: BelfryStreamEnd.policy(reason: BelfryCloseReason.displaced)) { _ = try await first.next() }
+                await #expect(throws: BelfryStreamEnd.closed(code: BelfryCloseCode.displaced, reason: BelfryCloseReason.displaced)) { _ = try await first.next() }
             }
             #expect(await provider.info(id)?.observerCount == 1)
 

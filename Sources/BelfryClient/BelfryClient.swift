@@ -361,7 +361,8 @@ public enum BelfryStreamEnd: Error, Sendable, Equatable {
     /// `BelfryCloseCode.controlled`): not attached, and the controller kept control. Open it
     /// as an observer, or as a controller without `ifUncontrolled` to take control.
     case controlled(reason: String)
-    /// Any other close code.
+    /// Any other close code, among them 4003 (`BelfryCloseCode.detached`) and 4004
+    /// (`BelfryCloseCode.displaced`); neither reconnects.
     case closed(code: Int, reason: String)
 
     /// Whether to open the stream again.

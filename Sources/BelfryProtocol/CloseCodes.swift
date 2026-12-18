@@ -26,6 +26,10 @@ public enum BelfryCloseCode {
     /// A local client released the terminal's controller (`BelfryLocalPaths.release`, `belfry
     /// disconnect`, issue 0143): the terminal keeps running. Don't reconnect.
     public static let detached = 4003
+    /// Another client took control of a terminal that already had its most observers, so this
+    /// controller was detached instead of demoted (issue 0154). The terminal keeps running; don't
+    /// reconnect on your own.
+    public static let displaced = 4004
 
     /// The close code and reason of a WebSocket close as URLSession reports it. URLSession has no
     /// case for codes it doesn't know (1013, 4001): it reports 1005 and puts the whole close
@@ -57,8 +61,6 @@ public enum BelfryCloseReason {
     public static let controlled = "controlled"
     /// With `BelfryCloseCode.detached`.
     public static let detached = "detached"
-    /// With `BelfryCloseCode.policy`: another client took control of a terminal that already had
-    /// its most observers, so this controller was detached instead of demoted (issue 0154). The
-    /// terminal keeps running; don't reconnect on your own.
+    /// With `BelfryCloseCode.displaced`.
     public static let displaced = "control taken; the terminal has no room for another observer"
 }

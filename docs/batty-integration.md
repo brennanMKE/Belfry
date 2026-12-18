@@ -672,6 +672,8 @@ logs.
 | 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), or a terminal stream's client fell behind | reconnect |
 | 4001 | `.permissionsChanged` | `setPermissions` took a permission away (streams and data connections), or granted one that changes the data capabilities offered (data connections only); the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions, and its `hello` lists what the device is offered now |
 | 4002 | `.controlled` | `/v1/stream` with `ifUncontrolled=1` while another client (not the caller's device or local client) controls the terminal (`.controlled`, `"controlled"`) | not attached; attach as an observer, or as a controller without the flag to take control |
+| 4003 | `.detached` | a local client released the terminal's controller (`belfry disconnect`, issue 0143) (`.detached`) | the terminal keeps running; don't reconnect |
+| 4004 | `.displaced` | another client took control of a terminal already at its observer cap, so this controller was detached instead of demoted (issue 0154; `.displaced`) | the terminal keeps running; treat like losing control and don't reconnect on your own |
 
 - `BelfryDataConnectionEnd.permissionsChanged(reason:)`, `shouldReconnect == true`. After the
   reconnect, `hello` lists the capabilities the device has now: a service it gained (for example
@@ -684,7 +686,7 @@ logs.
 - `BelfryStreamEnd` (thrown by `BelfryStream.frames`): `.permissionsChanged(reason:)` (4001,
   reopen), `.policy(reason:)` (1008, don't), `.tryAgainLater(reason:)` (1013, reopen),
   `.controlled(reason:)` (4002, don't; attach as an observer), `.closed(code:reason:)` (anything
-  else); `shouldReconnect`. A normal close, or a dropped
+  else, 4003 `detached` and 4004 `displaced` among them; don't); `shouldReconnect`. A normal close, or a dropped
   connection with no close code, throws URLSession's error as before.
 - URLSession has no `CloseCode` for 1013 or 4001: it reports 1005 (`noStatusReceived`) and puts
   the whole close payload, the two big-endian code bytes first (`0x0F 0xA1` for 4001), in
@@ -1174,7 +1176,7 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   observer requests for the last slot get exactly one attachment and the rest the refusal above.
   A controller that takes over a terminal already at the cap doesn't demote the old controller: that
   stream gets a last `error("control taken; the terminal has no room for another observer")` frame
-  (`BelfryCloseReason.displaced`) and closes 1008. With room, the old controller is demoted with
+  (`BelfryCloseReason.displaced`) and closes 4004 (`BelfryCloseCode.displaced`, issue 0166). With room, the old controller is demoted with
   `.role(.observer)` as before. Treat `displaced` like losing control: don't reconnect on your own.
   A provider implements `PTYProvider.attach(_:role:ifUncontrolled:maxObservers:for:)` to do this;
   the default checks a snapshot first, which concurrent requests can get past, and demotes as before.
@@ -1848,6 +1850,14 @@ revision of https://github.com/brennanMKE/Belfry.
   changes keep the version, a breaking change bumps the version for that path and keeps serving
   the old one. No API or wire change. **Batty changes:** follow the same rule (ignore unknown
   fields; negotiate on versioned names, never app versions).
+
+- 2026-12-17 (#0166): `displaced` gets its own close code, 4004 (`BelfryCloseCode.displaced`),
+  instead of sharing 1008 (`policy`); the reason text is unchanged. `BelfryStream.frames` throws
+  `BelfryStreamEnd.closed(code: 4004, ...)` (`shouldReconnect == false`). Not a compatibility
+  shim: `displaced` (issue 0154) is unreleased and came after BelfryProtocol 0.2.5. "Close codes"
+  also lists 4003 (`detached`) now. **Batty changes:** match `displaced` on 4004 (or
+  `.closed(code: BelfryCloseCode.displaced, ...)`), not on the reason text; treat it like losing
+  control.
 
 ## Later: multiplexed connection
 

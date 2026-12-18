@@ -138,7 +138,7 @@ public protocol PTYProvider: Sendable {
     /// requests can't share one free slot. An observer past the cap throws
     /// `PTYProviderError.tooManyObservers`. A controller is never refused: when the controller it
     /// replaces can't become an observer, that attachment ends with a last
-    /// `.error(BelfryCloseReason.displaced)` frame (the server closes it with 1008) instead of
+    /// `.error(BelfryCloseReason.displaced)` frame (the server closes it with 4004, `BelfryCloseCode.displaced`) instead of
     /// `.role(.observer)`. The servers attach through this. The default checks a snapshot of
     /// `terminals()` before attaching, which a burst of requests can get past.
     func attach(_ id: String, role: TerminalRole, ifUncontrolled: Bool, maxObservers: Int,

@@ -727,8 +727,8 @@ public struct BelfryServer: Sendable {
     /// `ticket`, taken before the caller was checked, closes it when a drop came in between. A controller attach
     /// to a `creatorOnly` process is checked with `ProcessAccess.checkControl` and `secret`. An
     /// observer past `maxObservers` is refused, by the provider in the attach step; a controller
-    /// that takes over a terminal at the cap detaches the old controller (1008,
-    /// `BelfryCloseReason.displaced`) instead of demoting it. With `ifUncontrolled=1`, a terminal another
+    /// that takes over a terminal at the cap detaches the old controller (4004,
+    /// `BelfryCloseCode.displaced`) instead of demoting it. With `ifUncontrolled=1`, a terminal another
     /// client controls is refused with 4002 (`BelfryCloseCode.controlled`) and nothing changes.
     /// With `since` (`StreamReplayRequest`), the stream opens with a `.replayPosition`; a bad
     /// value, a `since` past the terminal's output, or a provider without offsets is refused with
@@ -822,7 +822,8 @@ public struct BelfryServer: Sendable {
                     try await socket.close(code: WebSocketCloseCode(rawValue: UInt16(BelfryCloseCode.detached)),
                                            reason: BelfryCloseReason.detached)
                 } else if case .error(BelfryCloseReason.displaced) = last {
-                    try await socket.close(code: .policyViolation, reason: closeReason(BelfryCloseReason.displaced))
+                    try await socket.close(code: WebSocketCloseCode(rawValue: UInt16(BelfryCloseCode.displaced)),
+                                           reason: closeReason(BelfryCloseReason.displaced))
                 } else if case .error(let message) = last {
                     try await socket.close(code: .tryAgainLater, reason: closeReason(message))
                 } else {
