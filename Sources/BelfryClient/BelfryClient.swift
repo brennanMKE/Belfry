@@ -424,14 +424,9 @@ public final class BelfryStream: Sendable {
                     while !Task.isCancelled, let task {
                         switch try await task.receive() {
                         case .data(let data):
-                            do {
-                                let frame = try StreamFrame(decoding: data)
-                                cursor.withLock { $0.track(frame) }
-                                continuation.yield(frame)
-                            } catch StreamFrame.DecodeError.unknownType {
-                                // A kind added after this build; skipping it is the protocol's rule.
-                                continue
-                            }
+                            guard let frame = BelfryStream.frame(decoding: data) else { continue }
+                            cursor.withLock { $0.track(frame) }
+                            continuation.yield(frame)
                         case .string: continue
                         @unknown default: continue
                         }
@@ -447,6 +442,27 @@ public final class BelfryStream: Sendable {
                 }
             }
             continuation.onTermination = { _ in receiver.cancel() }
+        }
+    }
+
+    private static var logger: Logger { BelfryLogging.logger("Stream") }
+
+    /// The frame in `data`, or nil for one to skip: a kind added after this build, or one whose
+    /// payload this build can't read (a newer server's field or role). Skipping is the protocol's
+    /// rule (must-ignore), so the stream goes on. Only the frame type is logged, never content.
+    static func frame(decoding data: Data) -> StreamFrame? {
+        do {
+            return try StreamFrame(decoding: data)
+        } catch {
+            switch error {
+            case .unknownType(let type):
+                logger.info("skipped a stream frame of unknown type \(type, privacy: .public)")
+            case .malformed(let type):
+                logger.notice("skipped a stream frame of type \(type, privacy: .public) that didn't decode")
+            case .empty:
+                logger.notice("skipped an empty stream frame")
+            }
+            return nil
         }
     }
 

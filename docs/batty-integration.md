@@ -498,7 +498,10 @@ Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 
 `error` 7, `replay` 8, `replayEnd` 9, `metadata` 10, `sequencedInput` 11, `inputAck` 12,
 `closeInput` 13, `status` 14, `replayPosition` 15 (sent only to a client that asked), `refusal`
 16 (just before a refusal's `error` frame, issue 0087). Kinds are only ever added, never renumbered; **a client skips a kind
-it doesn't know** (`BelfryStream` does; the web UI does). Integers are big-endian.
+it doesn't know** (`BelfryStream` does; the web UI does), **and a frame whose payload it can't
+decode** (`StreamFrame.DecodeError.malformed`: a JSON payload it can't read, a role it doesn't
+know; `BelfryStream` does since issue 0164, logging only the frame type). Neither ends the
+stream. Integers are big-endian.
 
 The server builds 0 to 4 itself from the attachment's `replay`, `grid` and `statusReport`, and drops
 replay frames a provider puts in its live `frames`, so the ordering holds whatever the provider
@@ -1858,6 +1861,13 @@ revision of https://github.com/brennanMKE/Belfry.
   also lists 4003 (`detached`) now. **Batty changes:** match `displaced` on 4004 (or
   `.closed(code: BelfryCloseCode.displaced, ...)`), not on the reason text; treat it like losing
   control.
+
+
+- 2026-12-17 (#0164): `BelfryStream` skips a frame that fails to decode
+  (`StreamFrame.DecodeError.malformed`, and `.empty`) as it did an unknown kind, so a newer
+  server's payload or role no longer ends the stream; it logs only the frame type. No wire change.
+  **Batty changes:** none in code (the bump brings it); a client that reads frames itself should
+  skip `.malformed` too.
 
 ## Later: multiplexed connection
 
