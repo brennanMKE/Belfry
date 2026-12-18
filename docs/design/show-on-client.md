@@ -29,8 +29,15 @@ client's machine.
   oversized fields refused.
 - **Client policy.** The client decides, per host: open automatically, ask first, or never. It
   places the Pane next to the requesting terminal's Pane.
-- **Support check.** A `ServerCapability` names the feature; clients that don't advertise it get
-  `unsupported` without being sent anything.
+- **Versions on both ends.** The feature needs a current Belfry on the host and a current Batty
+  on the client, and each end reports the other's age plainly rather than failing silently:
+  - The server lists a `ServerCapability` for it in `ServerInfo` beside `serverVersion`. A client
+    that finds it missing tells the user the host's Belfry is too old and which version has it.
+  - The client advertises support, with its name and version, when it attaches as controller. A
+    controller that hasn't gets nothing sent; the server answers `unsupported` with that client's
+    name and version, and the CLI tells the agent to update that client.
+  - An old server answers the request as unknown; the CLI says the host's Belfry needs updating.
+  - The minimum versions of both are stated in the release notes and docs/batty-integration.md.
 
 ## Why not an OSC escape sequence
 
