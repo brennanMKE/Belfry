@@ -234,6 +234,12 @@ package enum LogText {
             + (paired.map { ", \($0) paired" } ?? "")
     }
 
+    /// A client request (issue 0168): its terminal, token, the target as `OpenLink.logSummary`
+    /// gives it (scheme and host, never path or query) and the answer.
+    package static func clientRequest(_ id: String, _ terminal: String, token: String, target: String, answer: String) -> String {
+        "client request \(id.prefix(8)) (\(token)) from \(terminal) for \(target): \(answer)"
+    }
+
     package static func limitHit(_ refusal: BelfryLimitRefusal, client: TerminalCreator?) -> String {
         "limit hit by \(creator(client)): \(refusal.description)"
     }

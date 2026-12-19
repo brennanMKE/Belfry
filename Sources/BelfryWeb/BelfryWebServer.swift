@@ -45,11 +45,14 @@ public struct BelfryWebServer: Sendable {
     public let provider: any PTYProvider
     public let authenticator: WebAuthenticator
     public let limiter: TerminalLimiter
+    /// Registers the browser's streams, so a request (issue 0168) to a terminal the browser
+    /// controls is answered `unsupported` rather than `noClient`.
+    public let clientRequests: ClientRequests?
     private let assets: WebAssets
     private let origin: String
 
     public init(configuration: Configuration, provider: any PTYProvider, authenticator: WebAuthenticator,
-                limiter: TerminalLimiter? = nil) throws(ConfigurationError) {
+                limiter: TerminalLimiter? = nil, clientRequests: ClientRequests? = nil) throws(ConfigurationError) {
         guard ["127.0.0.1", "::1", "localhost"].contains(configuration.host) else {
             throw .notLoopback(configuration.host)
         }
@@ -57,6 +60,7 @@ public struct BelfryWebServer: Sendable {
         self.provider = provider
         self.authenticator = authenticator
         self.limiter = limiter ?? TerminalLimiter(limits: configuration.limits)
+        self.clientRequests = clientRequests
         self.assets = WebAssets.load()
         self.origin = authenticator.configuration.relyingParty.origin
     }
@@ -190,6 +194,7 @@ public struct BelfryWebServer: Sendable {
         let auth = self.authenticator
         let origin = self.origin
         let maxObservers = configuration.limits.maxObservers
+        let clientRequests = self.clientRequests
         let client = ClientIdentity.local("browser")
         return WebSocketUpgrade(path: Web.streamPath, configuration: Web.streamConfiguration,
                                 origin: { $0.origin == origin }) { socket, request in
@@ -203,7 +208,7 @@ public struct BelfryWebServer: Sendable {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
                     try await BelfryServer.serveStream(socket: socket, query: request.query, provider: provider, client: client,
-                                                       maxObservers: maxObservers)
+                                                       maxObservers: maxObservers, clientRequests: clientRequests)
                 }
                 group.addTask {
                     await auth.waitUntilSessionEnds(cookieHeader: cookie)

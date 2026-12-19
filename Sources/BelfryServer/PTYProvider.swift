@@ -339,7 +339,8 @@ public enum StreamGate {
     public static func isLiveServerFrame(_ frame: StreamFrame) -> Bool {
         switch frame {
         case .output, .geometry, .metadata, .exited, .role, .error, .inputAck, .status: true
-        case .replay, .replayEnd, .replayPosition, .refusal, .input, .resize, .sequencedInput, .closeInput: false
+        case .replay, .replayEnd, .replayPosition, .refusal, .input, .resize, .sequencedInput, .closeInput,
+             .clientRequest, .clientReply: false
         }
     }
 

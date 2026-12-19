@@ -405,7 +405,7 @@ added; treat one you don't know by its status.
 | `refused` | 400 / 409 | an attach refused with a `StreamRefusal` reason |
 | `too_large` | 413 | the request body is too large (local tier) |
 | `limit_reached` | 429 | a terminal limit (`BelfryLimitRefusal.terminalLimit`) |
-| `rate_limited` | 429 | the create rate, or a PIN try already in flight; `Retry-After` |
+| `rate_limited` | 429 | the create rate, a PIN try already in flight, or a client request past its terminal's rate or while one is pending (issue 0168); `Retry-After` |
 | `at_capacity` | 503 | the provider's own ceiling (`BelfryLimitRefusal.atCapacity`) |
 | `unavailable` | 503 | an account-bound server without its keys |
 | `spawn_failed` | 500 | the process couldn't be started |
@@ -545,7 +545,9 @@ Server to client, always in this order:
 Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 5, `role` 6,
 `error` 7, `replay` 8, `replayEnd` 9, `metadata` 10, `sequencedInput` 11, `inputAck` 12,
 `closeInput` 13, `status` 14, `replayPosition` 15 (sent only to a client that asked), `refusal`
-16 (just before a refusal's `error` frame, issue 0087). Kinds are only ever added, never renumbered; **a client skips a kind
+16 (just before a refusal's `error` frame, issue 0087), `clientRequest` 17 (server to the
+controller only, for a token it listed) and `clientReply` 18 (its answer), see "Client requests"
+(issue 0168). Kinds are only ever added, never renumbered; **a client skips a kind
 it doesn't know** (`BelfryStream` does; the web UI does), **and a frame whose payload it can't
 decode** (`StreamFrame.DecodeError.malformed`: a JSON payload it can't read, a role it doesn't
 know; `BelfryStream` does since issue 0164, logging only the frame type). Neither ends the
@@ -558,6 +560,11 @@ does. The provider must take the replay snapshot and the live subscription atomi
 A stream the device isn't permitted to open (see "Permissions") gets a single `error` frame and
 a 1008 close instead of 1 to 4. So does a controller attach to a `creatorOnly` process by anyone
 but its creator (see "Agent processes").
+
+A controller may list the client requests it accepts when it attaches, `accept=open/1` (tokens
+comma-separated, `BelfryPaths.accept`) and its name and version `app=Batty/1.7.0`
+(`BelfryPaths.app`), see "Client requests". Observers' lists are ignored; neither item ever
+refuses an attach.
 
 Client to server, from the controller only: `input(Data)`; `sequencedInput(seq: UInt64, Data)`
 (8-byte seq, then the bytes), answered by `inputAck(seq)` once the bytes are written to the PTY
@@ -709,6 +716,88 @@ replay buffer, including bytes the buffer later drops.
 
 Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
 clients receive `exited(code)` and the stream finishes.
+
+## Client requests (issue 0168)
+
+Built. A process in a terminal asks the client in control of that terminal to do something on the
+user's screen; `open/1`, open an http or https link, is the only one so far, and `show/1` (issue
+0160) will use the same path. Design and the owner's decisions: docs/design/show-on-client.md,
+"Open a link". The principle: the host may ask the client to show a terminal or open an http(s)
+link, and nothing else.
+
+- **Negotiation.** The server lists `open/1` in `ServerInfo.capabilities`
+  (`ServerCapability.openLink`, every Belfry server since 0168, on the device API and the local
+  tier). A controller lists the tokens it accepts in its `/v1/stream` attach:
+  `accept=open/1` (`ClientAdvertisement`, `BelfryClient.stream(..., advertisement:)`,
+  `UnixSocketLocalTierClient.attach(..., advertisement:)`), plus `app=<name>/<version>` for
+  messages. Unknown tokens are kept and ignored; malformed ones dropped (1-32 bytes of
+  `[a-z0-9._+-]`, one `/`, a numeric major); at most 16; `app` one line, at most 64 bytes. An old
+  client lists nothing, so it is never sent a request.
+- **Who may ask.** A process holding the terminal's status or control secret, on the local tier:
+  `POST /v1/local/terminals/{id}/open` with `{"url": "..."}` and `Belfry-Secret`, the same check
+  as attention (409 `not permitted` without it, or with another terminal's). 404 for an unknown
+  terminal, 409 `conflict` once it has exited.
+- **The link** (`OpenLink`, checked by the server before anything is sent, and **again by the
+  client** before it opens it): it parses as a URL; its scheme is `http` or `https` in any case;
+  it has a host; it names no user or password (`https://bank.example@evil.example/`); it has no
+  spaces, control or bidi characters; it is at most 2048 UTF-8 bytes. Otherwise 400
+  `invalid_request`, with a message that never quotes the link.
+- **Limits**, per terminal: one request pending at a time and 5 in any 60 s, answered or not
+  (`ClientRequestLimits`); past either, 429 `rate_limited` with `Retry-After`. The controller has
+  10 s to answer.
+- **Delivery.** To the stream that controls the terminal now, whichever server it came through
+  (belfry-host shares one `ClientRequests` between the device API, the local tier and the web UI),
+  as `clientRequest` (17), JSON `ClientRequest {id, token: "open/1", url}`. Never to observers,
+  never in the PTY output or the replay. It can come at any point after the attach. Fields may be
+  added within `open/1`; ignore those you don't know.
+- **The answer.** The controller sends `clientReply` (18), JSON `ClientRequestReply {id, answer}`
+  with `answer` one of `opened`, `declined`, `unsupported`; anything else counts as `declined`. A
+  reply from another stream, or with another id, is ignored. The route answers 200
+  `OpenLinkResponse {answer, token, client?}`:
+
+| `answer` | When | `belfry open` |
+|---|---|---|
+| `opened` | the client opened it | exit 0 |
+| `declined` | the user or the client's per-host setting said no | exit 1, `the client declined to open the link` |
+| `noClient` | nobody controls the terminal | exit 1, `no client controls this terminal; open the link here instead` |
+| `unsupported` | the controller didn't list `open/1` (or answered so); `client` is its `app`, else its device or local client name | exit 1, `<client> can't open links (it lacks open/1); update it, or open the link here` |
+| `noAnswer` | no reply within 10 s, or the controller detached first | exit 1, `the client didn't answer; open the link here instead` |
+
+  A host whose Belfry predates 0168 answers the route with the router's 404 (no `code`); the CLI
+  says `this host's Belfry can't ask the client to open links (it lacks open/1); update it` and
+  exits 1. `--json` prints the `OpenLinkResponse` in every case; a bad link is a usage error (exit 2).
+- **BROWSER.** belfry-host sets `BROWSER` in the shells it spawns to the absolute path of its own
+  CLI (`belfry` or `belfry-beta`, the one beside the executable), single-quoted only when the path
+  has characters a shell would split on (`BelfryHost.addCLI(at:to:)`). Tools run `$BROWSER <url>`,
+  and `belfry <url>` is `belfry open <url>`. It is set for every shell the host spawns: harmless
+  where no client with `open/1` controls the terminal (`belfry open` exits 1 and list-aware tools
+  such as xdg-open and Python's `webbrowser` try the next browser). A local-tier create passes its
+  environment verbatim, so a local Batty's terminals don't get it and a `BROWSER` it passes is kept.
+  macOS's `open` ignores `BROWSER`.
+- **Logging.** The request's id prefix, terminal, token, the link's scheme and host, and the
+  answer; never its path or query.
+- **API.** `ClientRequestToken`, `ClientAdvertisement`, `OpenLink`, `ClientRequest`,
+  `ClientRequestReply`, `ClientRequestAnswer` (open enum), `OpenLinkRequest`, `OpenLinkResponse`,
+  `BelfryLocalPaths.open(_:)`, `BelfryPaths.accept`/`app` (BelfryProtocol); `ClientRequests`,
+  `ClientRequestLimits`, `ClientRequestRefusal`, `LocalTier.open(_:url:secret:)`,
+  `BelfryServer(..., clientRequests:)`, `BelfryLocalServer(..., clientRequests:)`,
+  `serveStream(..., clientRequests:)` (BelfryServer); `BelfryWebServer(..., clientRequests:)`;
+  `LocalTierClient.openLink(_:url:secret:)` (BelfryCLIKit).
+
+**On the Batty side:** attach controller streams with `advertisement:
+ClientAdvertisement(accepts: [ClientRequestToken.open], app: "Batty/<version>")`; on a
+`clientRequest` with token `open/1`, re-check the link with `OpenLink.isAllowed` (only http and
+https; refuse anything else with `declined`), then apply the per-host setting: **open** (the
+default: `open/1` is on unless the user changes it), **ask**, or **never** (answer `declined`).
+Open it with the system's default browser and answer `opened`; answer `unsupported` for a token
+it doesn't handle. Answer within 10 s (an ask that takes longer still opens, but the requester has
+already been told `noAnswer`). Never send the link to anything but the browser, and don't log its
+path or query. Batty's own `BattyGateway` server, when it embeds `BelfryServer`, gets this by
+passing one `ClientRequests` to it and to its local tier.
+
+| Token | First Belfry | First Batty |
+|---|---|---|
+| `open/1` | the release after 0.2.5 (issue 0168) | not yet |
 
 ## Close codes
 
@@ -996,6 +1085,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `POST /v1/local/terminals/{id}/signal` | `LocalSignalRequest` → 204 | control secret on `creatorOnly` |
 | `PUT /v1/local/terminals/{id}/attention` | `TerminalAttention` → 204 | status or control secret |
 | `PUT /v1/local/terminals/{id}/status` | `LocalStatusRequest` → 204 | status or control secret |
+| `POST /v1/local/terminals/{id}/open` | `OpenLinkRequest` `{url}` → `OpenLinkResponse` | status or control secret; running processes only; see "Client requests" |
 | `PATCH /v1/local/terminals/{id}/labels` | `LocalLabelsRequest` → `LocalLabelsResponse` | control secret |
 | `PATCH /v1/local/terminals/{id}/tags` | `TerminalTagsRequest` → `TerminalTagsResponse` | anyone; creator and control secret on `creatorOnly` |
 | `PATCH /v1/local/terminals/{id}/description` | `TerminalDescriptionRequest` → `TerminalDescriptionResponse` | as tags; running processes only (409 once ended) |
@@ -1020,7 +1110,8 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
   server uid before sending a request, so a secret never reaches another user's server.
 - **`belfry-host`** serves the local tier on `<data>/run/belfry.sock` (`--socket` to move it) next
   to the web UI, sets `BELFRY_SOCKET` in every shell it starts, and puts the folder holding
-  `belfry-host` on their `PATH` when `belfry` is there (the install script copies both).
+  `belfry-host` on their `PATH` when `belfry` is there (the install script copies both), with
+  `BROWSER` naming that CLI (issue 0168, see "Client requests").
 
 **What Batty changes** to adopt it: BattyHost (or whatever owns PTYs) runs `BelfryLocalServer`
 with its provider adopting `LocalPTYProvider` (the four methods above), on a socket in a 0700
@@ -1962,6 +2053,24 @@ revision of https://github.com/brennanMKE/Belfry.
   Linux build still refuses, so the first update to this build is a restart. **Batty changes:**
   none; a Linux server now closes streams with "server restarting" (1013) at an update, as a Mac
   does, and Batty reconnects with replay.
+
+- 2026-12-18 (#0168): client requests, see "Client requests": a process in a terminal can ask the
+  client in control of it to open an http or https link. `open/1` in `ServerInfo.capabilities`
+  (`ServerCapability.openLink`, last in the list); the controller's `accept=` and `app=` query items
+  on `/v1/stream`; frames `clientRequest` 17 (server to the controller only) and `clientReply` 18;
+  `POST /v1/local/terminals/{id}/open` (status or control secret) answering
+  `OpenLinkResponse {answer: opened|declined|unsupported|noClient|noAnswer, token, client?}`; 429
+  `rate_limited` past 5 a minute or while one is pending; `belfry open <url>` (and `belfry <url>`),
+  exit 0 only when opened; belfry-host sets `BROWSER` to its CLI in the shells it spawns. Wire:
+  additive (old clients never list the token, so they are never sent the frames). Source:
+  `CLIFailure` gains `stdout`, `LocalTierError` gains `.unsupported`, `LocalTierClient` gains
+  `openLink` (with a default), and `serveStream`, `BelfryServer`, `BelfryLocalServer`,
+  `BelfryWebServer`, `LocalTier`, `BelfryClient.stream` and `UnixSocketLocalTierClient.attach` gain
+  defaulted parameters. **Batty changes:** list `open/1` (and `app=Batty/<version>`) when attaching
+  as controller; handle `clientRequest` frames: re-check the link (http/https only), apply the
+  per-host setting (open by default, ask, never), open it in the default browser and answer with
+  `clientReply` within 10 s; treat unknown tokens as `unsupported`. A BattyGateway that serves its
+  own `BelfryServer` and local tier shares one `ClientRequests` between them.
 
 ## Later: multiplexed connection
 

@@ -33,6 +33,12 @@ public enum BelfryPaths {
     public static let since = "since"
     /// With `since`, `resume=1` replays only the output after `since` when it is all still buffered.
     public static let resume = "resume"
+    /// The `/v1/stream` query item with the client-request tokens a controller accepts,
+    /// comma-separated (`accept=open/1`, `ClientAdvertisement`, issue 0168). Ignored on observers.
+    public static let accept = "accept"
+    /// The `/v1/stream` query item with the client's self-reported name and version
+    /// (`app=Batty/1.7.0`), shown in an `unsupported` answer (issue 0168).
+    public static let app = "app"
     /// GET: the calling device as the server sees it, with its permissions (`DeviceInfo`).
     public static let device = "/v1/device"
 
@@ -114,6 +120,10 @@ public enum ServerCapability {
     /// A local client can end a terminal's controller stream (`BelfryLocalPaths.release`), which
     /// closes it with 4003 (`BelfryCloseCode.detached`): `belfry disconnect` (issue 0143).
     public static let terminalRelease = "terminals.release"
+    /// A process can ask the client in control of its terminal to open an http or https link
+    /// (`BelfryLocalPaths.open`, `ClientRequestToken.open`, issue 0168). A controller lists the
+    /// same token in its attach (`BelfryPaths.accept`) to be sent such requests.
+    public static let openLink = ClientRequestToken.open
 }
 
 extension ServerInfo {

@@ -23,11 +23,16 @@ public protocol LocalPTYProvider: PTYProvider {
 public struct LocalTier: Sendable {
     public let provider: any PTYProvider
     public let limiter: TerminalLimiter
+    /// Where `open` sends its requests: shared with the servers whose streams may hold the
+    /// terminal's controller.
+    public let clientRequests: ClientRequests
     public var access: ProcessAccess { ProcessAccess(provider: provider) }
 
-    public init(provider: any PTYProvider, limiter: TerminalLimiter = TerminalLimiter()) {
+    public init(provider: any PTYProvider, limiter: TerminalLimiter = TerminalLimiter(),
+                clientRequests: ClientRequests = ClientRequests()) {
         self.provider = provider
         self.limiter = limiter
+        self.clientRequests = clientRequests
     }
 
     public func terminals(labels: [String: String] = [:]) async -> [TerminalInfo] {
@@ -99,6 +104,18 @@ public struct LocalTier: Sendable {
 
     public func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {
         try await access.setAttention(id, attention, secret: secret)
+    }
+
+    /// Asks the client in control of `id` to open `url` (issue 0168): the status or control
+    /// secret, a running terminal, and a link `OpenLink` allows. Answers `noClient`,
+    /// `unsupported`, `opened`, `declined` or `noAnswer`; throws `ClientRequestRefusal` past the
+    /// limits. Logs the scheme and host only.
+    public func open(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse {
+        try await access.authorize(id, secret: secret, needs: .status)
+        if let problem = OpenLink.problem(with: url) { throw PTYProviderError.invalidRequest(problem) }
+        let terminal = try await terminal(id)
+        guard terminal.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        return try await clientRequests.open(url, in: id)
     }
 
     public func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {

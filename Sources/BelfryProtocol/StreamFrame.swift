@@ -234,10 +234,18 @@ public enum StreamFrame: Sendable, Equatable {
     /// Server → client: why the attach was refused, just before the refusal's `.error` frame.
     /// JSON.
     case refusal(StreamRefusal)
+    /// Server → client: a process in the terminal asks the client to act (issue 0168). Sent only
+    /// to the controller, only for a token it listed in its attach (`ClientAdvertisement`); never
+    /// to observers and never in the replay. Answered by `.clientReply`. JSON.
+    case clientRequest(ClientRequest)
+    /// Client → server: the answer to a `.clientRequest`. Only the stream it was sent to may
+    /// answer it; any other is ignored. JSON.
+    case clientReply(ClientRequestReply)
 
     enum Kind: UInt8 {
         case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd, metadata
         case sequencedInput, inputAck, closeInput, status, replayPosition, refusal
+        case clientRequest, clientReply
     }
 
     public enum DecodeError: Error, Equatable {
@@ -297,6 +305,12 @@ public enum StreamFrame: Sendable, Equatable {
         case .refusal(let refusal):
             data.append(Kind.refusal.rawValue)
             data.append((try? BelfryJSON.encoder().encode(refusal)) ?? Data("{}".utf8))
+        case .clientRequest(let request):
+            data.append(Kind.clientRequest.rawValue)
+            data.append((try? BelfryJSON.encoder().encode(request)) ?? Data("{}".utf8))
+        case .clientReply(let reply):
+            data.append(Kind.clientReply.rawValue)
+            data.append((try? BelfryJSON.encoder().encode(reply)) ?? Data("{}".utf8))
         }
         return data
     }
@@ -360,6 +374,16 @@ public enum StreamFrame: Sendable, Equatable {
                 throw .malformed(first)
             }
             self = .refusal(refusal)
+        case .clientRequest:
+            guard let request = try? BelfryJSON.decoder().decode(ClientRequest.self, from: payload) else {
+                throw .malformed(first)
+            }
+            self = .clientRequest(request)
+        case .clientReply:
+            guard let reply = try? BelfryJSON.decoder().decode(ClientRequestReply.self, from: payload) else {
+                throw .malformed(first)
+            }
+            self = .clientReply(reply)
         }
     }
 

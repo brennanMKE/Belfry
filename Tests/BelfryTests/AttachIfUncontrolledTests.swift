@@ -38,16 +38,16 @@ struct AttachIfUncontrolledTests {
         #expect(newer.dataCapabilities == [DataCapability(name: "host", major: 1)])
 
         let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription]
-        #expect(BelfryServer.features(of: EchoProvider()) == both + [ServerCapability.terminalRelease])
+        #expect(BelfryServer.features(of: EchoProvider()) == both + [ServerCapability.terminalRelease, ServerCapability.openLink])
         #expect(BelfryServer.features(of: ShellProviderTests().makeProvider())
-            == both + [ServerCapability.terminalNumbers, ServerCapability.terminalRelease])
-        #expect(BelfryServer.features(of: ForgetfulProvider(base: EchoProvider())) == [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription])
+            == both + [ServerCapability.terminalNumbers, ServerCapability.terminalRelease, ServerCapability.openLink])
+        #expect(BelfryServer.features(of: ForgetfulProvider(base: EchoProvider())) == [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.openLink])
     }
 
     @Test func theLocalTierAdvertisesItToo() async throws {
         let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription]
-        for (provider, expected) in [(EchoProvider() as any PTYProvider, both + [ServerCapability.terminalRelease]),
-                                     (ForgetfulProvider(base: EchoProvider()), [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription])] {
+        for (provider, expected) in [(EchoProvider() as any PTYProvider, both + [ServerCapability.terminalRelease, ServerCapability.openLink]),
+                                     (ForgetfulProvider(base: EchoProvider()), [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.openLink])] {
             let server = try await LocalSocketServer.start(provider: provider)
             let response = try await rawRequest(server.path, .get, BelfryPaths.info)
             #expect(response.code == 200)

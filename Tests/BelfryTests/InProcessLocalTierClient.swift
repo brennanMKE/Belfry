@@ -25,6 +25,8 @@ struct InProcessLocalTierClient: LocalTierClient {
             return try await body()
         } catch let refusal as BelfryLimitRefusal {
             throw LocalTierError.refused(refusal.description)
+        } catch let refusal as ClientRequestRefusal {
+            throw LocalTierError.refused(refusal.message)
         } catch let error as PTYProviderError {
             switch error {
             case .notFound(let id): throw LocalTierError.notFound(id)
@@ -71,6 +73,10 @@ struct InProcessLocalTierClient: LocalTierClient {
 
     func releaseControl(_ id: String, secret: String?) async throws {
         try await Self.map { try await tier.releaseControl(id, by: identity, secret: secret) }
+    }
+
+    func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse {
+        try await Self.map { try await tier.open(id, url: url, secret: secret) }
     }
 
     func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {

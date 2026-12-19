@@ -552,7 +552,7 @@ final class ManualWatchers: @unchecked Sendable {
         let book = try DeviceIdentity.ephemeral(name: "book")
         try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
             let client = server.client(book)
-            #expect(try await client.info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRelease, "git/1", ServerCapability.gitRescan])
+            #expect(try await client.info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRelease, ServerCapability.openLink, "git/1", ServerCapability.gitRescan])
             let connection = try await client.dataConnection()
             #expect(connection.hello.capabilities == ["git/1"])
 

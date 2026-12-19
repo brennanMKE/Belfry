@@ -101,6 +101,13 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         _ = try await send(.put, BelfryLocalPaths.attention(Self.escape(id)), body: attention, secret: secret, id: id)
     }
 
+    public func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse {
+        let data = try BelfryJSON.encoder().encode(OpenLinkRequest(url: url))
+        let request = HTTPClientRequest(method: .post, path: BelfryLocalPaths.open(Self.escape(id)),
+                                        headers: headers(secret: secret, json: true), body: .bytes(ByteBuffer(bytes: data)))
+        return try Self.decode(try await exchangeResponse(request, id: id, missingRoute: .unsupported(ClientRequestToken.open)).0)
+    }
+
     public func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {
         _ = try await send(.put, BelfryLocalPaths.status(Self.escape(id)), body: LocalStatusRequest(status: status),
                            secret: secret, id: id)
@@ -175,11 +182,14 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
     }
 
     /// With `replay`, the stream's first frame is a `.replayPosition` (`StreamReplayRequest`).
-    public func attach(_ id: String, role: TerminalRole, replay: StreamReplayRequest?, secret: String?) async throws
-        -> any LocalTierStream {
+    /// With an `advertisement` (a controller), the server sends this stream the client requests
+    /// it lists (issue 0168) as `.clientRequest` frames; answer each with a `.clientReply`.
+    public func attach(_ id: String, role: TerminalRole, replay: StreamReplayRequest?, secret: String?,
+                       advertisement: ClientAdvertisement = ClientAdvertisement()) async throws -> any LocalTierStream {
         try checkFolder()
         var path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(role.rawValue)"
         for item in replay?.queryItems ?? [] { path += "&\(item.name)=\(item.value)" }
+        for item in advertisement.queryItems { path += "&\(item.name)=\(Self.escape(item.value))" }
         return try await SocketStream.open(socketPath: socketPath, path: path, headers: headers(secret: secret),
                                            serverUID: serverUID, id: id)
     }
@@ -209,7 +219,10 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try await exchangeResponse(request, id: id).0
     }
 
-    private func exchangeResponse(_ request: HTTPClientRequest, id: String?) async throws -> (Data, HTTPFields) {
+    /// `missingRoute` is thrown for a 404 without an `ErrorBody` code: the router's, for a route
+    /// this server doesn't have.
+    private func exchangeResponse(_ request: HTTPClientRequest, id: String?,
+                                  missingRoute: LocalTierError? = nil) async throws -> (Data, HTTPFields) {
         try checkFolder()
         let connection: HTTPClientConnection
         do {
@@ -233,6 +246,9 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         let code = response.status.code
         if (200..<300).contains(code) { return (data, response.headers) }
         let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? "HTTP \(code)"
+        if code == 404, let missingRoute, (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.code == nil {
+            throw missingRoute
+        }
         switch code {
         case 404: throw id.map { LocalTierError.notFound($0) } ?? LocalTierError.failed(message)
         case 409, 429, 503: throw LocalTierError.refused(Self.refusal(message, data))

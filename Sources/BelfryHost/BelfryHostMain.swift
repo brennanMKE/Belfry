@@ -265,7 +265,7 @@ public enum BelfryHostMain {
         // Shells reach this host's local tier with the CLI, which sits beside the executable.
         if let folder = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent(),
            FileManager.default.isExecutableFile(atPath: folder.appendingPathComponent(variant.cliExecutableName).path) {
-            shell.environment["PATH"] = folder.path + ":" + (shell.environment["PATH"] ?? "/usr/bin:/bin")
+            BelfryHost.addCLI(at: folder.appendingPathComponent(variant.cliExecutableName).path, to: &shell.environment)
         }
         let api = options.apiOff ? nil : HostConfiguration.API(
             port: options.apiPort,

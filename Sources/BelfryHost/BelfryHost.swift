@@ -140,6 +140,9 @@ public final class BelfryHost: Sendable {
     public let configuration: HostConfiguration
     public let provider: ShellProvider
     public let limiter: TerminalLimiter
+    /// Client requests (issue 0168), shared by the three servers: requests come in on the local
+    /// tier, and the terminal's controller may be on any of them.
+    public let clientRequests: ClientRequests
     public let authenticator: WebAuthenticator
     /// Nil when the browser UI is off (`HostConfiguration.servesWeb`).
     public let web: BelfryWebServer?
@@ -174,6 +177,29 @@ public final class BelfryHost: Sendable {
         case checking
         /// Checked; `state` is set once the provider has stopped and the streams have ended.
         case accepted(executable: String, state: HostHandoffState?)
+    }
+
+    /// Puts the CLI at `cliPath` (the variant's, beside belfry-host) first on the shells' `PATH`,
+    /// and in `BROWSER` (issue 0168): tools that honor it run `$BROWSER <url>`, and `belfry <url>`
+    /// is `belfry open <url>`, which asks the client in control of the terminal to open the link
+    /// and exits non-zero when it can't, so list-aware tools fall back. Only shells the host
+    /// spawns get this base environment; a local-tier create passes its own environment
+    /// verbatim, so a `BROWSER` it sets wins and a local Batty gets none.
+    public static func addCLI(at cliPath: String, to environment: inout [String: String]) {
+        let folder = (cliPath as NSString).deletingLastPathComponent
+        environment["PATH"] = folder + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        environment[browserVariable] = browserValue(cliPath)
+    }
+
+    public static let browserVariable = "BROWSER"
+
+    /// `path` as a `BROWSER` value: as is when it has only characters no shell or `shlex` splits
+    /// on, else single-quoted, which `xdg-open`, Python's `webbrowser` and `gh` all unquote.
+    static func browserValue(_ path: String) -> String {
+        let plain = path.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || "/._+-@%,".unicodeScalars.contains($0)
+        }
+        return plain ? path : "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// The data services belfry-host serves on `/v1/connect`, which `ServerInfo.capabilities`
@@ -267,9 +293,12 @@ public final class BelfryHost: Sendable {
 
         let limiter = TerminalLimiter(limits: configuration.limits)
         self.limiter = limiter
+        let clientRequests = ClientRequests()
+        self.clientRequests = clientRequests
         web = configuration.servesWeb
             ? try BelfryWebServer(configuration: .init(host: "127.0.0.1", port: configuration.webPort, limits: configuration.limits),
-                                  provider: provider, authenticator: authenticator, limiter: limiter)
+                                  provider: provider, authenticator: authenticator, limiter: limiter,
+                                  clientRequests: clientRequests)
             : nil
 
         let platform = ServerPlatform.current()
@@ -291,7 +320,8 @@ public final class BelfryHost: Sendable {
                                                         limits: configuration.limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
                                dataHub: DataHub(services: Self.dataServices(terminals: provider, home: shell.homeDirectory,
-                                                                            commandRunner: commandRunner)))
+                                                                            commandRunner: commandRunner)),
+                               clientRequests: clientRequests)
             self.identity = identity
             self.keyProtection = key.protection
             self.devices = devices
@@ -316,7 +346,7 @@ public final class BelfryHost: Sendable {
                                  webSetupCode: { renew in
                                      renew ? await authenticator.renewSetupCode() : await authenticator.setupCodeStatus()
                                  }),
-            provider: provider, limiter: limiter, api: api)
+            provider: provider, limiter: limiter, api: api, clientRequests: clientRequests)
         executablePath = configuration.executablePath ?? Self.ownExecutablePath()
         relay.host.withLock { $0.host = self }
     }

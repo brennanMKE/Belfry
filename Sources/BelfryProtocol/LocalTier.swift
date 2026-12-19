@@ -24,6 +24,9 @@ public enum BelfryLocalPaths {
     public static func release(_ id: String) -> String { "\(terminal(id))/release" }
     /// PUT `TerminalAttention`; the status or control secret.
     public static func attention(_ id: String) -> String { "\(terminal(id))/attention" }
+    /// POST `OpenLinkRequest`, answered with `OpenLinkResponse`; the status or control secret
+    /// (issue 0168). 429 `rate_limited` past the rate or while a request is pending.
+    public static func open(_ id: String) -> String { "\(terminal(id))/open" }
     /// PUT `LocalStatusRequest`; the status or control secret.
     public static func status(_ id: String) -> String { "\(terminal(id))/status" }
     /// PATCH `LocalLabelsRequest`, answered with `LocalLabelsResponse`; the control secret.

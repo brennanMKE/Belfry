@@ -104,6 +104,11 @@ public enum Verbs {
                  examples: ["belfry attention --level approval --reason 'push to main?'",
                             "belfry attention --level none"],
                  changes: false, needsServer: true),
+        VerbSpec(name: "open", summary: "ask the client in control of this terminal to open an http(s) link there (status secret)",
+                 usage: "belfry open <url>",
+                 flags: [secretFile],
+                 examples: ["belfry open https://example.com/login", "belfry open https://example.com --json || open https://example.com"],
+                 changes: false, needsServer: true),
         VerbSpec(name: "status", summary: "a process's status blob: show, set, clear (status secret); no id: the server's",
                  usage: "belfry status [id] [--schema name --set <file|-> | --clear]",
                  flags: [FlagSpec("schema", value: "name", "the body's format, e.g. agora.agent/1"),
@@ -317,6 +322,16 @@ public enum Verbs {
         }
         if verb.name == "status" {
             lines.append("With no id, no $BELFRY_TERMINAL_ID and no --set/--clear it reports the server, as diagnostics.")
+        }
+        if verb.name == "open" {
+            lines += [
+                "Acts for $BELFRY_TERMINAL_ID: the link opens on the device whose app controls that terminal (Batty on",
+                "your laptop, say), not on this host. Only http and https links, at most 2048 bytes, with no user or",
+                "password. Exit 0 opened; 1 when it didn't (declined, no client in control, a client or host without",
+                "open/1, no answer in 10 s; one line on stderr, so fall back to opening it here); 2 for a bad link.",
+                "--json prints {answer: opened|declined|unsupported|noClient|noAnswer, token, client?} either way.",
+                "`belfry <url>` is `belfry open <url>`, so BROWSER can name this CLI (belfry-host sets it in its shells).",
+            ].map { renamed($0, cli: cli) }
         }
         lines.append("examples:")
         lines += verb.examples.map { "  " + renamed($0, cli: cli) }

@@ -67,15 +67,18 @@ public struct BelfryLocalServer: Sendable {
     let agentCreated = AgentCreatedTerminals()
 
     /// `limiter` defaults to a new one for `configuration.limits`.
+    /// `clientRequests` defaults to `api`'s, so `open` reaches controllers on either server.
     public init(configuration: Configuration, provider: any PTYProvider, limiter: TerminalLimiter? = nil,
-                api: BelfryServer? = nil) {
-        self.init(configuration: configuration, provider: provider, allowedUID: getuid(), limiter: limiter, api: api)
+                api: BelfryServer? = nil, clientRequests: ClientRequests? = nil) {
+        self.init(configuration: configuration, provider: provider, allowedUID: getuid(), limiter: limiter, api: api,
+                  clientRequests: clientRequests)
     }
 
     init(configuration: Configuration, provider: any PTYProvider, allowedUID: uid_t, limiter: TerminalLimiter? = nil,
-         api: BelfryServer? = nil) {
+         api: BelfryServer? = nil, clientRequests: ClientRequests? = nil) {
         self.configuration = configuration
-        self.tier = LocalTier(provider: provider, limiter: limiter ?? TerminalLimiter(limits: configuration.limits))
+        self.tier = LocalTier(provider: provider, limiter: limiter ?? TerminalLimiter(limits: configuration.limits),
+                              clientRequests: clientRequests ?? api?.clientRequests ?? ClientRequests())
         self.api = api
         self.allowedUID = allowedUID
     }
@@ -334,6 +337,12 @@ public struct BelfryLocalServer: Sendable {
                     return HTTPResponse(status: .noContent)
                 }
             }
+            POST("\(BelfryLocalPaths.terminals)/:id/open") { request, context in
+                try await Self.respond {
+                    let body: OpenLinkRequest = try await Self.body(request)
+                    return try BelfryServer.json(try await tier.open(try Self.id(context), url: body.url, secret: Self.secret(request)))
+                }
+            }
             PUT("\(BelfryLocalPaths.terminals)/:id/status") { request, context in
                 try await Self.respond {
                     let body: LocalStatusRequest = try await Self.body(request)
@@ -406,6 +415,7 @@ public struct BelfryLocalServer: Sendable {
             let query = BelfryServer.queryItems(request.query)
             let attachment: any TerminalAttachment
             let replay: StreamReplayRequest?
+            let stream: (id: String, advertisement: ClientAdvertisement, clientName: String)
             do {
                 guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
                     throw PTYProviderError.invalidRequest("terminal and role required")
@@ -416,12 +426,16 @@ public struct BelfryLocalServer: Sendable {
                 replay = try BelfryServer.replayRequest(query)
                 attachment = try await tier.attach(id, role: role, ifUncontrolled: conditional, replay: replay, for: client,
                                                    secret: secret)
+                stream = (id, role == .controller ? ClientAdvertisement.parse(query) : ClientAdvertisement(),
+                          client.localClient ?? client.deviceName)
             } catch let error as PTYProviderError {
                 try await BelfryServer.refuse(socket, error)
                 return
             }
             do {
-                try await BelfryServer.relay(socket: socket, attachment: attachment, replay: replay)
+                try await BelfryServer.relay(socket: socket, attachment: attachment, replay: replay,
+                                             clientRequests: tier.clientRequests, terminal: stream.id,
+                                             advertisement: stream.advertisement, clientName: stream.clientName)
             } catch {
                 await attachment.detach()
                 throw error

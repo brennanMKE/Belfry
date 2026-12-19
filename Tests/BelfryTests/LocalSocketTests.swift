@@ -45,12 +45,13 @@ final class LocalSocketServer: Sendable {
                       ownsFolder: Bool = true, limits: TerminalLimits = TerminalLimits(),
                       status: (@Sendable () async -> BelfryStatusReport)? = nil,
                       api: BelfryServer? = nil,
-                      webSetupCode: (@Sendable (Bool) async -> LocalWebSetupCode)? = nil) async throws -> LocalSocketServer {
+                      webSetupCode: (@Sendable (Bool) async -> LocalWebSetupCode)? = nil,
+                      clientRequests: ClientRequests? = nil) async throws -> LocalSocketServer {
         let folder = try folder ?? makeFolder()
         let path = folder + "/b.sock"
         let server = BelfryLocalServer(configuration: .init(socketPath: path, info: ServerInfo(name: "test", serverVersion: "0", keyHash: ""),
                                                             limits: limits, status: status, webSetupCode: webSetupCode),
-                                       provider: provider, allowedUID: allowedUID, api: api)
+                                       provider: provider, allowedUID: allowedUID, api: api, clientRequests: clientRequests)
         let (listening, ready) = AsyncStream<Void>.makeStream()
         let (stopped, stopSink) = AsyncStream<Void>.makeStream()
         let task = Task {
@@ -100,6 +101,9 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     }
     func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {
         try await base.setStatus(id, status, secret: secret)
+    }
+    func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse {
+        try await base.openLink(id, url: url, secret: secret)
     }
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String] {
         try await base.updateLabels(id, request, secret: secret)

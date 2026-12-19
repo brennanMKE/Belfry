@@ -49,6 +49,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `send [id] <text> [--enter] [--stdin]` | an `input` frame; returns after `inputAck`, which means written, not acted on |
 | `wait [id] (--exit \| --attention \| --match <regex> \| --quiet <seconds>) [--timeout s]` | blocks on stream frames, never polls |
 | `attention [id] --level none\|question\|approval\|review [--reason text]` | posts attention |
+| `open <url>` | asks the client in control of this terminal to open an http(s) link on its device (issue 0168); exit 0 only when opened, 1 otherwise so the caller can fall back |
 | `status [id] --set <json-file \| ->` | posts the opaque status blob |
 | `label [id] k=v... [--remove k]` | updates labels |
 | `tag [id] [--add name]... [--remove name]...` | shows tags, or removes then adds them and prints the new set (issue 0109): any local client; the control secret on a creator-only process |
@@ -142,8 +143,22 @@ annotate.
   `belfry context` says so.
 - `--json` results: `list` an array of `TerminalInfo`; `info` and `create` one `TerminalInfo`;
   `output` `TerminalOutput` `{id, state, lastOutputAt?, truncated, text}`; `send` `{id, bytes}`; `wait` `{id, event: exit|attention|match|quiet,
-  code?, attention?, text?}`; `attention` the `TerminalAttention`; `status` the `TerminalStatus`
+  code?, attention?, text?}`; `attention` the `TerminalAttention`; `open` the `OpenLinkResponse` `{answer, token, client?}`; `status` the `TerminalStatus`
   or `null`; `label` `{labels}`; `tag` `{tags}`; `describe` `{description}` (null when none); `signal` `{id, signal}`; `close`, `forget` `{id}`.
+- `open <url>` (issue 0168) asks the client in control of the terminal in `BELFRY_TERMINAL_ID`
+  (Batty on the user's laptop, say) to open an http or https link there, with the status secret
+  (else the control secret). Only `http`/`https` in any case, a host, no user or password, no
+  spaces or control characters, at most 2048 bytes; anything else is a usage error (exit 2), as is
+  no `BELFRY_TERMINAL_ID`. Exit 0 only when the client says `opened`; exit 1 with one line on
+  stderr for `declined`, `noClient` (nobody controls the terminal), `unsupported` (the client, named
+  with its version, or the host's Belfry lacks `open/1`), `noAnswer` (no answer in 10 s) and for
+  429 (5 a minute per terminal, one at a time), so a caller can fall back to opening the link on
+  the host: `belfry open "$url" || open "$url"`. `--json` prints `{answer, token, client?}` either
+  way. `belfry <url>` (a first argument starting `http://` or `https://`) is the same verb, so
+  `BROWSER` can name the CLI alone: belfry-host sets `BROWSER` to its CLI's absolute path in the
+  shells it spawns, and tools that run `$BROWSER <url>` (xdg-open, Python's `webbrowser`, `gh`)
+  open links on the user's device. macOS's `open` ignores it. Wire and Batty side:
+  docs/batty-integration.md, "Client requests".
 - A process's `client` is the CLI's `BELFRY_CLIENT` name (it creates on the local tier, which
   records the caller's name), so `create` has no client flag. Tags follow `[a-z0-9._-]`, 1 to 64
   bytes, at most 32.

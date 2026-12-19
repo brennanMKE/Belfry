@@ -211,10 +211,13 @@ public struct CLIOutput: Sendable, Equatable {
 public struct CLIFailure: Error {
     public var code: ExitCode
     public var message: String
+    /// What to print on stdout anyway (a `--json` answer that is a failure).
+    public var stdout: String
 
-    public init(code: ExitCode, message: String) {
+    public init(code: ExitCode, message: String, stdout: String = "") {
         self.code = code
         self.message = message
+        self.stdout = stdout
     }
 }
 
@@ -234,7 +237,7 @@ public enum BelfryCLI {
         do {
             return CLIOutput(exitCode: .ok, stdoutData: try await dispatch(arguments, context: context), stderr: "")
         } catch let failure as CLIFailure {
-            return CLIOutput(exitCode: failure.code, stdout: "", stderr: "\(name): \(oneLine(failure.message))\n")
+            return CLIOutput(exitCode: failure.code, stdout: failure.stdout, stderr: "\(name): \(oneLine(failure.message))\n")
         } catch let error as UsageError {
             return CLIOutput(exitCode: .usage, stdout: "", stderr: "\(name): \(oneLine(error.message))\n")
         } catch let error as LocalTierError {
@@ -277,6 +280,8 @@ public enum BelfryCLI {
                 arguments.removeFirst()
             }
         }
+        // `$BROWSER <url>` (issue 0168): a bare http(s) link is `open <url>`.
+        if let first = arguments.first, Command.looksLikeLink(first) { arguments.insert("open", at: 0) }
         let env = context.environment
         let targetsServer = leadingInstance != nil || [socketEnvironment, BelfryInstanceRegistry.instanceEnvironment]
             .contains { env[$0].map { !$0.isEmpty } ?? false }

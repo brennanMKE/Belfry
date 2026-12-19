@@ -32,22 +32,27 @@ enum CLITransport: String, CaseIterable, Sendable {
 final class CLIFixture: Sendable {
     let provider: EchoProvider
     let server: LocalSocketServer?
-    var tier: LocalTier { LocalTier(provider: provider) }
+    let clientRequests: ClientRequests
+    var tier: LocalTier { LocalTier(provider: provider, clientRequests: clientRequests) }
     let written = Mutex<[String: Data]>([:])
     let attached: AsyncStream<String>
     let attachedSink: AsyncStream<String>.Continuation
 
-    init(provider: EchoProvider = EchoProvider(), server: LocalSocketServer? = nil) {
+    init(provider: EchoProvider = EchoProvider(), server: LocalSocketServer? = nil,
+         clientRequests: ClientRequests = ClientRequests()) {
         self.provider = provider
         self.server = server
+        self.clientRequests = clientRequests
         (attached, attachedSink) = AsyncStream.makeStream()
     }
 
-    static func make(_ transport: CLITransport) async throws -> CLIFixture {
+    static func make(_ transport: CLITransport, clientRequests: ClientRequests = ClientRequests()) async throws -> CLIFixture {
         let provider = EchoProvider()
         switch transport {
-        case .inProcess: return CLIFixture(provider: provider)
-        case .socket: return CLIFixture(provider: provider, server: try await LocalSocketServer.start(provider: provider))
+        case .inProcess: return CLIFixture(provider: provider, clientRequests: clientRequests)
+        case .socket:
+            return CLIFixture(provider: provider, server: try await LocalSocketServer.start(provider: provider, clientRequests: clientRequests),
+                              clientRequests: clientRequests)
         }
     }
 

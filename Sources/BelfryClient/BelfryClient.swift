@@ -242,13 +242,19 @@ public final class BelfryClient: Sendable {
     /// `replay.since` or output was dropped, and `BelfryStream.outputOffset` follows the output
     /// from there. A `since` past the terminal's output is refused (`error` frame, then
     /// `BelfryStreamEnd.policy`). A server without the capability ignores it.
+    ///
+    /// With `advertisement` (a controller; issue 0168), the stream lists the client-request tokens
+    /// it accepts (`accept=open/1`) and its own name and version (`app=`): the server then sends it
+    /// `.clientRequest` frames for those tokens while it controls the terminal, and it answers each
+    /// with `send(.clientReply(...))`. Check the link again with `OpenLink.isAllowed` before opening it.
     public func stream(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false,
-                       replay: StreamReplayRequest? = nil) -> BelfryStream {
+                       replay: StreamReplayRequest? = nil, advertisement: ClientAdvertisement? = nil) -> BelfryStream {
         var components = URLComponents(url: url(BelfryPaths.stream), resolvingAgainstBaseURL: false)!
         components.scheme = baseURL.scheme?.lowercased() == "https" ? "wss" : "ws"
         components.queryItems = [URLQueryItem(name: "terminal", value: id), URLQueryItem(name: "role", value: role.rawValue)]
         if ifUncontrolled { components.queryItems?.append(URLQueryItem(name: BelfryPaths.ifUncontrolled, value: "1")) }
         for item in replay?.queryItems ?? [] { components.queryItems?.append(URLQueryItem(name: item.name, value: item.value)) }
+        for item in advertisement?.queryItems ?? [] { components.queryItems?.append(URLQueryItem(name: item.name, value: item.value)) }
         let url = components.url!
         let session = self.session, token = self.token, secure = requireSecure
         return BelfryStream {

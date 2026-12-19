@@ -33,6 +33,7 @@ struct Command {
         case "send": try await send()
         case "wait": try await wait()
         case "attention": try await attention()
+        case "open": try await openLink()
         case "status": try await status()
         case "label": try await label()
         case "tag": try await tag()
@@ -380,6 +381,43 @@ struct Command {
         if let problem = attention.problem { throw UsageError(problem) }
         try await client.setAttention(id, attention, secret: try secret(.status))
         return json ? try BelfryCLI.encode(attention) : ""
+    }
+
+    /// Whether `argument` is an http or https link, as `$BROWSER <url>` passes one.
+    static func looksLikeLink(_ argument: String) -> Bool {
+        let lower = argument.prefix(8).lowercased()
+        return lower.hasPrefix("http://") || lower.hasPrefix("https://")
+    }
+
+    /// Asks the client in control of this terminal to open a link (issue 0168). Exit 0 only when
+    /// it opened; every other answer exits 1 so the caller can open it here instead.
+    func openLink() async throws -> String {
+        guard let url = parsed.positionals.first else { throw UsageError("open needs <url>") }
+        try noExtraPositionals(1)
+        if let problem = OpenLink.problem(with: url) { throw UsageError(problem) }
+        guard let id = context.environment[BelfryEnvironment.terminalID], !id.isEmpty else {
+            throw UsageError("open acts for the terminal it runs in: BELFRY_TERMINAL_ID isn't set")
+        }
+        let response: OpenLinkResponse
+        do {
+            response = try await client.openLink(id, url: url, secret: try secret(.status))
+        } catch LocalTierError.unsupported {
+            let response = OpenLinkResponse(answer: .unsupported)
+            throw CLIFailure(code: .failed, message: "this host's Belfry can't ask the client to open links (it lacks \(ClientRequestToken.open)); update it",
+                             stdout: json ? try BelfryCLI.encode(response) : "")
+        }
+        let output = json ? try BelfryCLI.encode(response) : ""
+        let message: String
+        switch response.answer {
+        case .opened: return output
+        case .declined: message = "the client declined to open the link"
+        case .noClient: message = "no client controls this terminal; open the link here instead"
+        case .unsupported:
+            message = "\(response.client.map { DisplayText.oneLine($0) } ?? "the client") can't open links (it lacks \(response.token)); update it, or open the link here"
+        case .noAnswer: message = "the client didn't answer; open the link here instead"
+        case .unknown(let answer): message = "the client answered \(DisplayText.oneLine(answer))"
+        }
+        throw CLIFailure(code: .failed, message: message, stdout: output)
     }
 
     /// The host's status report (`GET /v1/local/status`).

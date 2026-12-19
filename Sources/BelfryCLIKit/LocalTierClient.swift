@@ -16,6 +16,9 @@ public protocol LocalTierClient: Sendable {
     func releaseControl(_ id: String, secret: String?) async throws
     func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws
     func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws
+    /// `POST /v1/local/terminals/{id}/open` (issue 0168). Throws `LocalTierError.unsupported` when
+    /// the server has no such route (it lacks `open/1`).
+    func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String]
     /// `GET /v1/terminals` with every filter (issue 0109).
     func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo]
@@ -58,6 +61,9 @@ extension LocalTierClient {
     public func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode { throw Self.unsupported }
     public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] { throw Self.unsupported }
     public func releaseControl(_ id: String, secret: String?) async throws { throw Self.unsupported }
+    public func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse {
+        throw LocalTierError.unsupported(ClientRequestToken.open)
+    }
     public func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
         throw Self.unsupported
     }
@@ -88,10 +94,13 @@ public enum LocalTierError: Error, Sendable, Equatable {
     /// The server can't be reached.
     case unavailable(String)
     case failed(String)
+    /// The server has no route for this request: it predates the token named.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .notFound(let id): "no terminal \(id)"
+        case .unsupported(let token): "the server lacks \(token)"
         case .refused(let why), .invalid(let why), .unavailable(let why), .failed(let why): why
         }
     }

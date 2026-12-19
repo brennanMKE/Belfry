@@ -105,12 +105,16 @@ public struct BelfryServer: Sendable {
     public let limiter: TerminalLimiter
     /// The data services on `/v1/connect`, with their own limits (`DataLimits`).
     public let dataHub: DataHub
+    /// Client requests (issue 0168) to the controllers of this server's streams; share one with
+    /// the local tier, where the requests come from.
+    public let clientRequests: ClientRequests
 
     /// `limiter` defaults to a new one for `configuration.limits`; pass one to share rate buckets
     /// with another server or to inject a clock. `dataHub` defaults to one with no services.
     public init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
                 pairing: PairingCoordinator? = nil, account: AccountBinding? = nil, limiter: TerminalLimiter? = nil,
-                dataHub: DataHub? = nil) {
+                dataHub: DataHub? = nil, clientRequests: ClientRequests = ClientRequests()) {
+        self.clientRequests = clientRequests
         self.configuration = configuration
         self.provider = provider
         self.devices = devices
@@ -391,6 +395,7 @@ public struct BelfryServer: Sendable {
             + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
             + (provider.numbersTerminals ? [ServerCapability.terminalNumbers] : [])
             + (provider.releasesControl ? [ServerCapability.terminalRelease] : [])
+            + [ServerCapability.openLink]
     }
 
     func makeRouter() throws -> Router {
@@ -606,6 +611,7 @@ public struct BelfryServer: Sendable {
         let liveStreams = self.liveStreams
         let devices = self.devices
         let maxObservers = configuration.limits.maxObservers
+        let clientRequests = self.clientRequests
         return WebSocketUpgrade(path: BelfryPaths.stream,
                                 configuration: Self.streamConfiguration(keepalive: configuration.streamKeepalive)) { socket, request in
             let query = Self.queryItems(request.query)
@@ -622,7 +628,8 @@ public struct BelfryServer: Sendable {
                 return
             }
             try await Self.serveStream(socket: socket, query: request.query, provider: provider, client: caller.identity,
-                                       liveStreams: liveStreams, ticket: ticket, maxObservers: maxObservers)
+                                       liveStreams: liveStreams, ticket: ticket, maxObservers: maxObservers,
+                                       clientRequests: clientRequests)
         }
     }
 
@@ -735,7 +742,8 @@ public struct BelfryServer: Sendable {
     /// an `error` frame and 1008 before anything is attached.
     public static func serveStream(socket: WebSocket, query: String, provider: any PTYProvider,
                                    client: ClientIdentity, liveStreams: LiveStreams? = nil, ticket: LiveStreams.Ticket? = nil,
-                                   secret: String? = nil, maxObservers: Int = TerminalLimits().maxObservers) async throws {
+                                   secret: String? = nil, maxObservers: Int = TerminalLimits().maxObservers,
+                                   clientRequests: ClientRequests? = nil) async throws {
         let ticket = ticket ?? liveStreams?.ticket(client.keyHash.map(KeyPin.init(hex:)), kind: .terminal)
         let query = queryItems(query)
         guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
@@ -798,7 +806,9 @@ public struct BelfryServer: Sendable {
             logger.notice("\(LogText.streamClosed(id, role: role, client: client.creator, seconds: seconds), privacy: .public)")
         }
         do {
-            try await relay(socket: socket, attachment: attachment, replay: replay)
+            try await relay(socket: socket, attachment: attachment, replay: replay, clientRequests: clientRequests, terminal: id,
+                            advertisement: role == .controller ? ClientAdvertisement.parse(query) : ClientAdvertisement(),
+                            clientName: client.localClient ?? client.deviceName)
         } catch {
             await attachment.detach()
             throw error
@@ -806,8 +816,29 @@ public struct BelfryServer: Sendable {
         await attachment.detach()
     }
 
-    static func relay(socket: WebSocket, attachment: any TerminalAttachment, replay: StreamReplayRequest? = nil) async throws {
+    /// Relays one attached stream. With `clientRequests`, the stream is registered there for
+    /// `terminal` with what its query advertised (`ClientAdvertisement`, issue 0168): requests reach
+    /// it as `.clientRequest` frames while it is the controller, and its `.clientReply` frames go
+    /// back there, never to the provider.
+    static func relay(socket: WebSocket, attachment: any TerminalAttachment, replay: StreamReplayRequest? = nil,
+                      clientRequests: ClientRequests? = nil, terminal: String = "",
+                      advertisement: ClientAdvertisement = ClientAdvertisement(), clientName: String = "") async throws {
+        let (outbox, sink) = AsyncStream<StreamFrame>.makeStream()
+        let registration = clientRequests?.register(terminal: terminal, advertisement: advertisement, clientName: clientName,
+                                                    role: { await attachment.role }, deliver: { sink.yield($0) })
+        defer {
+            if let registration { clientRequests?.unregister(registration) }
+            sink.finish()
+        }
         try await withThrowingTaskGroup(of: Void.self) { group in
+            if registration != nil {
+                group.addTask {
+                    // Ends only when the relay is cancelled: the sink finishes after the group.
+                    for await frame in outbox {
+                        try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
+                    }
+                }
+            }
             group.addTask {
                 for frame in openingFrames(for: attachment, replay: replay) {
                     try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
@@ -836,6 +867,10 @@ public struct BelfryServer: Sendable {
                     let data = buffer.withReadableSpan { span in Data((0..<span.count).map { span[$0] }) }
                     guard let frame = try? StreamFrame(decoding: data) else {
                         try await socket.send(binary: ByteBuffer(bytes: StreamFrame.error("malformed frame").encoded()))
+                        continue
+                    }
+                    if case .clientReply(let reply) = frame {
+                        if let registration { clientRequests?.reply(reply, from: registration) }
                         continue
                     }
                     switch StreamGate.check(frame, role: await attachment.role) {
@@ -897,6 +932,12 @@ public struct BelfryServer: Sendable {
     /// The HTTP response for a provider error or a limit refusal. Never 403 (see the comment inside).
     public static func failure(_ error: any Error) throws -> HTTPResponse {
         if let refusal = error as? BelfryLimitRefusal { return try limitFailure(refusal) }
+        if let refusal = error as? ClientRequestRefusal {
+            logger.notice("\(LogText.refused(429, refusal.message), privacy: .public)")
+            var response = try json(ErrorBody(error: refusal.message, code: BelfryErrorCode.rateLimited), status: HTTPStatus(code: 429))
+            response.headers.append(name: "Retry-After", value: "\(refusal.retryAfterSeconds)")
+            return response
+        }
         guard let error = error as? PTYProviderError else {
             logger.error("\(LogText.refused(500, "\(error)"), privacy: .public)")
             return try json(ErrorBody(error: "\(error)", code: BelfryErrorCode.internal), status: HTTPStatus(code: 500))
