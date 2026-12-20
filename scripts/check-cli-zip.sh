@@ -123,8 +123,12 @@ fi
 if [[ $mode == full ]]; then
     # A notarized command-line tool is "rejected" by spctl's execute assessment (it isn't an app);
     # what matters is the source: Gatekeeper found the notarization ticket (online, since a bare
-    # binary can't carry a stapled one).
+    # binary can't carry a stapled one). macOS 27's execute assessment no longer names the source
+    # for a non-app, so fall back to the install assessment, which does.
     assess=$(spctl --assess --type execute -vv "$bin" 2>&1)
+    if ! grep -q 'source=Notarized Developer ID' <<< "$assess"; then
+        assess=$(spctl --assess --type install -vv "$bin" 2>&1)
+    fi
     if grep -q 'source=Notarized Developer ID' <<< "$assess"; then
         pass "Gatekeeper: source=Notarized Developer ID"
     else
