@@ -195,6 +195,11 @@ public enum Verbs {
                  examples: ["belfry devices", "belfry devices permissions 30d36a80 +observeLocal -mcp",
                             "belfry devices unpair 30d36a80"],
                  changes: true, needsServer: true),
+        VerbSpec(name: "limits", summary: "running terminals per device: show it, or change it on the running server (a person, in a terminal)",
+                 usage: "belfry limits [show] | belfry limits per-device <N|default>",
+                 flags: [],
+                 examples: ["belfry limits", "belfry limits per-device 96", "belfry limits per-device default", "belfry limits --json"],
+                 changes: true, needsServer: true),
         VerbSpec(name: "handoff", summary: "restart the server in place (same pid), keeping every process; after an update, runs the new build",
                  usage: "belfry handoff [--executable path] [--timeout s]",
                  flags: [FlagSpec("executable", value: "path", "the server binary to run (default: the server's own path)"),
@@ -274,12 +279,18 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices", "handoff", "server", "web"].contains(verb.name) {
+        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices", "limits", "handoff", "server", "web"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
         }
         if verb.name == "pair" || verb.name == "devices" {
             lines.append("Pairing and device changes need stdin and stdout to be a terminal; the server refuses them from")
             lines.append("agent processes. <pin> is the start of a device's key pin (at least 4 hex digits), from `devices`.")
+        }
+        if verb.name == "limits" {
+            lines.append("A device is a paired device, a local client (Belfry-Client) or the browser. per-device takes 1 to the")
+            lines.append("server-wide limit; it applies at once and is kept across restarts. Lowering it never ends running")
+            lines.append("terminals; creates over it are refused. Changing it needs stdin and stdout to be a terminal; the")
+            lines.append("server refuses it from agent processes.")
         }
         if verb.name == "web" {
             lines.append("The browser asks for this code to add a passkey without one. It works once; five wrong tries lock it.")

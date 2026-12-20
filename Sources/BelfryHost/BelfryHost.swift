@@ -291,12 +291,14 @@ public final class BelfryHost: Sendable {
         provider = ShellProvider(configuration: shell)
         shell.onChange?([])
 
-        let limiter = TerminalLimiter(limits: configuration.limits)
+        let limits = HostLimitSettings.effective(configuration.limits, data: data, logger: logger)
+        let limitsURL = HostLimitSettings.url(in: data)
+        let limiter = TerminalLimiter(limits: limits)
         self.limiter = limiter
         let clientRequests = ClientRequests()
         self.clientRequests = clientRequests
         web = configuration.servesWeb
-            ? try BelfryWebServer(configuration: .init(host: "127.0.0.1", port: configuration.webPort, limits: configuration.limits),
+            ? try BelfryWebServer(configuration: .init(host: "127.0.0.1", port: configuration.webPort, limits: limits),
                                   provider: provider, authenticator: authenticator, limiter: limiter,
                                   clientRequests: clientRequests)
             : nil
@@ -317,7 +319,7 @@ public final class BelfryHost: Sendable {
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
                                              limits: options.pairingLimits, serverPublicKey: identity.publicKeyBytes)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
-                                                        limits: configuration.limits),
+                                                        limits: limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
                                dataHub: DataHub(services: Self.dataServices(terminals: provider, home: shell.homeDirectory,
                                                                             commandRunner: commandRunner)),
@@ -341,11 +343,12 @@ public final class BelfryHost: Sendable {
                                  info: ServerInfo(name: configuration.serverName, serverVersion: "belfry-host",
                                                   keyHash: identity?.pin.hex ?? "", platform: platform, capabilities: [],
                                                   instanceID: configuration.instanceID, instance: configuration.instance),
-                                 limits: configuration.limits, status: { await report.report() },
+                                 limits: limits, status: { await report.report() },
                                  handoff: { try await relay.request($0) },
                                  webSetupCode: { renew in
                                      renew ? await authenticator.renewSetupCode() : await authenticator.setupCodeStatus()
-                                 }),
+                                 },
+                                 saveLimits: { try HostLimitSettings($0).save(to: limitsURL) }),
             provider: provider, limiter: limiter, api: api, clientRequests: clientRequests)
         executablePath = configuration.executablePath ?? Self.ownExecutablePath()
         relay.host.withLock { $0.host = self }

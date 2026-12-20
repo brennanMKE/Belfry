@@ -684,7 +684,7 @@ struct HostHandoffTests {
         let agentStream = try await client.attach(agent.terminal.id, role: .controller, secret: nil)
         try await agentStream.send(.input(Data("\n".utf8)))
         let (refusal, last) = try await collect(agentStream) { frame, _ in isExit(frame) }
-        #expect(refusal.contains("can't pair, change devices, read the web setup code or hand off"), "\(refusal)")
+        #expect(refusal.contains("can't pair, change devices or limits, read the web setup code or hand off"), "\(refusal)")
         guard case .exited(let code, _) = last else { Issue.record("the agent's CLI didn't exit"); return }
         #expect(code == 1)
 

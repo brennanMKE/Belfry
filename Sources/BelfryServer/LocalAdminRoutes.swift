@@ -39,12 +39,12 @@ enum LocalAdmin {
     static func check(client: String?, secret: String?, peerPID: Int32?, provider: any PTYProvider,
                       agentCreated: AgentCreatedTerminals? = nil) async throws(PTYProviderError) {
         guard client == BelfryLocalAdmin.client else {
-            throw .notPermitted("pairing, device changes and the web setup code need `belfry pair`, `belfry devices` or `belfry web setup-code` run by a person in a terminal (hand-offs `belfry handoff`)")
+            throw .notPermitted("pairing, device changes, limit changes and the web setup code need `belfry pair`, `belfry devices`, `belfry limits` or `belfry web setup-code` run by a person in a terminal (hand-offs `belfry handoff`)")
         }
         guard secret == nil else { throw .notPermitted("admin requests don't take a process secret") }
         guard let peerPID, peerPID > 0 else { throw .notPermitted("can't tell which process is asking") }
         if let agent = await agentTerminal(containing: peerPID, provider: provider, agentCreated: agentCreated) {
-            throw .notPermitted("a process inside agent terminal \(agent.id) can't pair, change devices, read the web setup code or hand off")
+            throw .notPermitted("a process inside agent terminal \(agent.id) can't pair, change devices or limits, read the web setup code or hand off")
         }
     }
 
@@ -57,6 +57,14 @@ enum LocalAdmin {
         guard !agents.isEmpty else { return nil }
         let lineage = Set(ProcessAncestry.lineage(of: pid))
         return agents.first { $0.pid.map(lineage.contains) == true }
+    }
+
+    static func limits(_ limits: TerminalLimits) -> LocalTerminalLimits {
+        let range = limits.activePerCreatorRange
+        return LocalTerminalLimits(activePerCreator: limits.activePerCreator,
+                                   activePerCreatorDefault: TerminalLimits.defaultActivePerCreator,
+                                   activePerCreatorMin: range.lowerBound, activePerCreatorMax: range.upperBound,
+                                   agentPerCreator: limits.agentPerCreator, activeServer: limits.activeServer)
     }
 
     static func pairing(_ api: BelfryServer?) throws(PTYProviderError) -> PairingCoordinator {

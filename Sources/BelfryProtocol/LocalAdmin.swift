@@ -4,7 +4,7 @@ import Foundation
 
 /// The local tier's pairing and device routes (issue 0024), for `belfry pair` and `belfry
 /// devices`. The server's user opens pairing and sees the PIN here, so every route but
-/// `GET devices` is an admin route: refused (409) unless the request names
+/// `GET devices` and `GET limits` is an admin route: refused (409) unless the request names
 /// `BelfryLocalAdmin.client` in `Belfry-Client`, carries no `Belfry-Secret`, and comes from a
 /// process that doesn't descend from a running `agent` terminal of this server (checked by the
 /// socket peer's pid).
@@ -38,6 +38,12 @@ public enum BelfryLocalAdmin {
     public static let webSetupCode = "/v1/local/admin/web/setup-code"
     /// POST → `LocalWebSetupCode`: replaces the code with a new one (after it was used or locked).
     public static let webSetupCodeNew = "/v1/local/admin/web/setup-code/new"
+
+    /// GET → `LocalTerminalLimits`, not an admin route. PUT `LocalTerminalLimitsRequest` →
+    /// `LocalTerminalLimits`, an admin route (issue 0171): changes running terminals per creator
+    /// on the running host and keeps it across restarts; 400 `invalid_request` outside
+    /// `activePerCreatorMin...activePerCreatorMax`. A lower value never ends running terminals.
+    public static let limits = "/v1/local/limits"
 
     /// PUT `LocalDevicePermissionsRequest` → `LocalDevice`; DELETE on `device(_:)` unpairs (204).
     public static func permissions(_ keyHash: String) -> String { "\(device(keyHash))/permissions" }
@@ -187,5 +193,36 @@ public struct LocalWebSetupCode: Codable, Sendable, Equatable {
         self.state = state
         self.code = code
         self.passkeys = passkeys
+    }
+}
+
+/// The terminal limits the server's user can change (issue 0171), and their bounds.
+public struct LocalTerminalLimits: Codable, Sendable, Equatable {
+    /// Running terminals per creator (a paired device, a local client, the browser).
+    public var activePerCreator: Int
+    public var activePerCreatorDefault: Int
+    public var activePerCreatorMin: Int
+    /// The server-wide limit.
+    public var activePerCreatorMax: Int
+    public var agentPerCreator: Int
+    public var activeServer: Int
+
+    public init(activePerCreator: Int, activePerCreatorDefault: Int, activePerCreatorMin: Int, activePerCreatorMax: Int,
+                agentPerCreator: Int, activeServer: Int) {
+        self.activePerCreator = activePerCreator
+        self.activePerCreatorDefault = activePerCreatorDefault
+        self.activePerCreatorMin = activePerCreatorMin
+        self.activePerCreatorMax = activePerCreatorMax
+        self.agentPerCreator = agentPerCreator
+        self.activeServer = activeServer
+    }
+}
+
+public struct LocalTerminalLimitsRequest: Codable, Sendable, Equatable {
+    /// Nil keeps the current value.
+    public var activePerCreator: Int?
+
+    public init(activePerCreator: Int? = nil) {
+        self.activePerCreator = activePerCreator
     }
 }

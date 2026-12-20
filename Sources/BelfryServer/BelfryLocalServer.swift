@@ -41,13 +41,18 @@ public struct BelfryLocalServer: Sendable {
         /// Answers the admin routes `BelfryLocalAdmin.webSetupCode` (false) and `webSetupCodeNew`
         /// (true, a new code) (issue 0035); nil answers 409.
         public var webSetupCode: (@Sendable (_ renew: Bool) async -> LocalWebSetupCode)?
+        /// Keeps limits changed through `BelfryLocalAdmin.limits` (issue 0171) before they apply;
+        /// nil changes them for this run only.
+        public var saveLimits: (@Sendable (TerminalLimits) throws -> Void)?
 
         public init(socketPath: String, info: ServerInfo,
                     streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
                     limits: TerminalLimits = TerminalLimits(), status: (@Sendable () async -> BelfryStatusReport)? = nil,
                     handoff: (@Sendable (LocalHandoffRequest) async throws -> LocalHandoffResponse)? = nil,
-                    webSetupCode: (@Sendable (_ renew: Bool) async -> LocalWebSetupCode)? = nil) {
+                    webSetupCode: (@Sendable (_ renew: Bool) async -> LocalWebSetupCode)? = nil,
+                    saveLimits: (@Sendable (TerminalLimits) throws -> Void)? = nil) {
             self.webSetupCode = webSetupCode
+            self.saveLimits = saveLimits
             self.socketPath = socketPath
             self.info = info
             self.streamKeepalive = streamKeepalive
@@ -165,6 +170,8 @@ public struct BelfryLocalServer: Sendable {
         let status = configuration.status
         let handoff = configuration.handoff
         let webSetupCode = configuration.webSetupCode
+        let saveLimits = configuration.saveLimits
+        let limiter = tier.limiter
         let api = self.api
         let provider = tier.provider
         let agentCreated = self.agentCreated
@@ -224,6 +231,22 @@ public struct BelfryLocalServer: Sendable {
                 try await Self.respond {
                     try await admin(request, context).close()
                     return HTTPResponse(status: .noContent)
+                }
+            }
+            GET(BelfryLocalAdmin.limits) { _, _ in
+                try BelfryServer.json(LocalAdmin.limits(limiter.limits))
+            }
+            PUT(BelfryLocalAdmin.limits) { request, context in
+                try await Self.respond {
+                    try await checkAdmin(request, context)
+                    let body: LocalTerminalLimitsRequest = try await Self.body(request)
+                    guard let value = body.activePerCreator else { return try BelfryServer.json(LocalAdmin.limits(limiter.limits)) }
+                    let before = limiter.limits.activePerCreator
+                    let limits = try limiter.setActivePerCreator(value) { try saveLimits?($0) }
+                    if before != value {
+                        Self.logger.notice("running terminals per creator \(before, privacy: .public) -> \(value, privacy: .public)")
+                    }
+                    return try BelfryServer.json(LocalAdmin.limits(limits))
                 }
             }
             GET(BelfryLocalAdmin.devices) { _, _ in

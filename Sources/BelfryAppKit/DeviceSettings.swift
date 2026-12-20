@@ -31,15 +31,31 @@ public enum DevicePermissionOption {
 
 /// Limits from the status report, as label/value rows for Settings.
 public enum LimitRows {
-    public static func rows(_ limits: BelfryStatusReport.Limits) -> [(label: String, value: String)] {
+    public static let activePerCreatorLabel = "Active per creator"
+
+    /// Without `editingActivePerCreator`'s row when Settings shows it as a field (issue 0171).
+    public static func rows(_ limits: BelfryStatusReport.Limits,
+                            editingActivePerCreator: Bool = false) -> [(label: String, value: String)] {
         [
             ("Running terminals", "\(limits.server.active) of \(limits.server.limit)"),
-            ("Active per creator", "\(limits.activePerCreator)"),
+            editingActivePerCreator ? nil : (activePerCreatorLabel, "\(limits.activePerCreator)"),
             ("Agent terminals per creator", "\(limits.agentPerCreator)"),
             ("Creates per minute (per creator)", "\(limits.createsPerMinute)"),
             ("Creates per minute (server)", "\(limits.serverCreatesPerMinute)"),
             ("Observers per terminal", "\(limits.observersPerTerminal)"),
-        ]
+        ].compactMap { $0 }
+    }
+
+    /// Said under the field.
+    public static func activePerCreatorNote(_ limits: LocalTerminalLimits) -> String {
+        "Running terminals per paired device, local client or browser: \(limits.activePerCreatorMin) to "
+            + "\(limits.activePerCreatorMax), default \(limits.activePerCreatorDefault). Applies at once and is kept across "
+            + "restarts; lowering it never ends running terminals."
+    }
+
+    /// Whether Set sends `value`: a change within the bounds.
+    public static func canSet(_ value: Int, _ limits: LocalTerminalLimits) -> Bool {
+        value != limits.activePerCreator && (limits.activePerCreatorMin...limits.activePerCreatorMax).contains(value)
     }
 }
 #endif

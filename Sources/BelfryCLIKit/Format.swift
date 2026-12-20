@@ -105,6 +105,14 @@ enum Format {
         }
     }
 
+    /// `belfry limits` (issue 0171).
+    static func limits(_ limits: LocalTerminalLimits) -> String {
+        let note = limits.activePerCreator == limits.activePerCreatorDefault ? "default" : "default \(limits.activePerCreatorDefault)"
+        return "running terminals per device: \(limits.activePerCreator) (\(note); \(limits.activePerCreatorMin) to \(limits.activePerCreatorMax))\n"
+            + "agent terminals per device: \(limits.agentPerCreator)\n"
+            + "running terminals on the server: \(limits.activeServer)\n"
+    }
+
     /// `belfry status` with no terminal: what the host serves, as aligned lines.
     static func report(_ report: BelfryStatusReport) -> String {
         let variant = BelfryVariant(rawValue: report.variant)

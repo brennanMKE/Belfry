@@ -1299,13 +1299,14 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   `Belfry-Client` name on the local tier, and the owner's browser (`.local("browser")`) in the web
   UI. On a server bound to its owner (account binding) there is one owner, so the server-wide limit
   is the account's; there is no third counter.
-- **Active terminals** (running only; ended ones never count): 32 per creator, 128 on the server
-  (every running terminal the provider lists, whoever made it, Batty's local tabs included).
+- **Active terminals** (running only; ended ones never count): 64 per creator (32 before issue
+  0171; the server's user can change it, see "Changing running terminals per creator"), 128 on the
+  server (every running terminal the provider lists, whoever made it, Batty's local tabs included).
 - **Purpose.** `CreateTerminalRequest.purpose` / `LocalCreateRequest.purpose`: `interactive` or
   `agent` (`TerminalPurpose`). Omitted, it is `interactive` on the TLS API and in the browser (which
   always creates `interactive`), and `agent` on the local tier. A value Belfry doesn't know decodes as
-  `agent` (fail-safe). Agents have a sub-limit of 16 inside the creator's 32: an agent create is
-  refused at 16 running agents or when the 32 are full; an interactive one only at 32, so agents
+  `agent` (fail-safe). Agents have a sub-limit of 16 inside the creator's 64: an agent create is
+  refused at 16 running agents or when the 64 are full; an interactive one only at 64, so agents
   never block a person. Shown as `TerminalInfo.purpose` (missing decodes as `interactive`). It is
   client-asserted: Belfry can't verify it, so it is a budget, not a security boundary.
 - **Create rate:** a token bucket per creator, 6 per minute with a burst of 3, and one for the whole
@@ -1346,7 +1347,7 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   oldest ended first. Eviction is forgetting: it leaves the list, lookups and `forget` answer 404
   (treat as forgotten). `EndedTerminalRetention` (BelfryServer) has the defaults and
   `evictions(_:)` for other providers; BattyHost should do the same.
-- **Server API.** `TerminalLimits(activePerCreator: 32, agentPerCreator: 16, activeServer: 128,
+- **Server API.** `TerminalLimits(activePerCreator: 64, agentPerCreator: 16, activeServer: 128,
   createRate: .init(perMinute: 6, burst: 3), serverCreateRate: .init(perMinute: 30, burst: 10),
   maxObservers: 8)` in `BelfryServer.Configuration.limits`, `BelfryLocalServer.Configuration.limits`
   and `BelfryWebServer.Configuration.limits`. Each server makes its own `TerminalLimiter`; pass
@@ -1359,6 +1360,32 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   `.rateLimited(retryAfterSeconds:usage:)`, `.atCapacity`. The `belfry` CLI reports them as
   refusals (`terminal limit reached (agent: 16 of 16)`, `create rate limit; retry in 7 s`), and the
   web UI shows the reason when "New terminal" is refused.
+
+### Changing running terminals per creator (issue 0171)
+
+The server's user can change `activePerCreator` without a new build; nothing else in
+`TerminalLimits` changes.
+
+| Route | Body → answer |
+|---|---|
+| `GET /v1/local/limits` | → `LocalTerminalLimits {activePerCreator, activePerCreatorDefault, activePerCreatorMin, activePerCreatorMax, agentPerCreator, activeServer}`. Not an admin route |
+| `PUT /v1/local/limits` | `LocalTerminalLimitsRequest {activePerCreator?}` → `LocalTerminalLimits`; an admin route (who may call: as in "Pairing and devices from the local tier"). `400 invalid_request` outside `1...activeServer`; nil changes nothing |
+
+- **Applies at once.** `TerminalLimiter.setActivePerCreator(_:save:)` changes the limiter every
+  server of the host shares (`limits` is no longer a stored `let`, but still a nonisolated read).
+  Lowering it never ends running terminals; creates over it are refused with the usual 429
+  (`scope: device`). `TerminalUsage.activeLimit` and the status report's
+  `limits.activePerCreator` show the new value.
+- **Kept.** belfry-host writes the change to `limits.json` (0600) in its data folder before it
+  applies (`BelfryLocalServer.Configuration.saveLimits`; a failed write changes nothing and answers
+  500), and reads it at every start, an exec hand-off included. Only a value other than the
+  default is stored, so a later build's default reaches a server never changed. An unreadable file
+  or a value out of bounds is logged and the default used.
+- **Who changes it.** `belfry limits per-device <N|default>` (macOS and Linux) and Belfry.app
+  Settings › Limits (its admin client). `belfry limits` shows the values to anyone.
+- **Older hosts** answer both routes 404; `UnixSocketLocalTierClient` throws
+  `LocalTierError.unsupported("/v1/local/limits")` and Settings shows the value read-only, as
+  before.
 
 ### Data connection limit refusals (issue 0076)
 
@@ -2071,6 +2098,18 @@ revision of https://github.com/brennanMKE/Belfry.
   per-host setting (open by default, ask, never), open it in the default browser and answer with
   `clientReply` within 10 s; treat unknown tokens as `unsupported`. A BattyGateway that serves its
   own `BelfryServer` and local tier shares one `ClientRequests` between them.
+
+- 2026-12-19 (#0171): running terminals per creator defaults to 64 (was 32) and the server's user
+  can change it: `GET`/`PUT /v1/local/limits` (`BelfryLocalAdmin.limits`, `LocalTerminalLimits`,
+  `LocalTerminalLimitsRequest`; the PUT is an admin route), `belfry limits [show]` and `belfry
+  limits per-device <N|default>`, and an editable field in Belfry.app Settings; kept in the host's
+  `limits.json`, see "Changing running terminals per creator". Wire: additive (new routes and
+  types; `BelfryStatusReport.Limits` unchanged). Source: `TerminalLimits.defaultActivePerCreator`,
+  `activePerCreatorRange`, `TerminalLimiter.setActivePerCreator(_:save:)` (its `limits` is now a
+  computed nonisolated property), `BelfryLocalServer.Configuration.saveLimits` (defaulted),
+  `LocalTierClient.terminalLimits()`/`setTerminalLimits(_:)` (with defaults). **Batty changes:**
+  none needed; a device may now get up to 64 running terminals before the 429, and should keep
+  reading `TerminalUsage.activeLimit` rather than assume a number.
 
 ## Later: multiplexed connection
 

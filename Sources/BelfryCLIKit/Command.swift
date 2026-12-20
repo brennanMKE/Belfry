@@ -45,6 +45,7 @@ struct Command {
         case "diagnostics": try await diagnostics()
         case "pair": try await pair()
         case "devices": try await devices()
+        case "limits": try await limits()
         case "handoff": try await handoff()
         case "web": try await web()
         default: throw UsageError("unknown verb \(verb)")
@@ -545,6 +546,7 @@ extension Command {
             case "permissions": parsed.positionals.count > 2
             default: false
             }
+        case "limits": parsed.positionals.first == "per-device"
         default: false
         }
     }
@@ -782,6 +784,31 @@ extension Command {
         case let other?:
             throw UsageError("devices takes list, permissions or unpair, not \(other)")
         }
+    }
+
+    /// `limits` (issue 0171): show the terminal limits, or change running terminals per device.
+    func limits() async throws -> String {
+        let positionals = parsed.positionals
+        let limits: LocalTerminalLimits
+        switch positionals.first {
+        case nil, "show":
+            try noExtraPositionals(1)
+            limits = try await client.terminalLimits()
+        case "per-device":
+            guard positionals.count == 2 else { throw UsageError("limits per-device needs a number or default") }
+            let value: Int
+            if positionals[1] == "default" {
+                value = try await client.terminalLimits().activePerCreatorDefault
+            } else if let number = Int(positionals[1]) {
+                value = number
+            } else {
+                throw UsageError("limits per-device takes a whole number or default, not \(positionals[1])")
+            }
+            limits = try await client.setTerminalLimits(LocalTerminalLimitsRequest(activePerCreator: value))
+        case let other?:
+            throw UsageError("limits takes show or per-device, not \(other)")
+        }
+        return json ? try BelfryCLI.encode(limits) : Format.limits(limits)
     }
 
     /// The one paired device whose key pin starts with `prefix` (4 or more hex digits).

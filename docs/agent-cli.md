@@ -129,6 +129,14 @@ annotate.
   kickstarts the login item Belfry.app registered (it fails if there is none; on Linux it runs
   `systemctl --user start belfry-host@<tag>` for an enabled unit); `server restart` is `handoff`
   (on Linux too, issue 0167; `systemctl --user reload belfry-host@<tag>` does the same). `app open` opens Belfry.app through its URL scheme; `--pairing` needs a terminal.
+- `limits [show]` and `limits per-device <N|default>` (issue 0171) show the terminal limits and
+  change running terminals per device (a paired device, a local client or the browser; default
+  64, 1 to the server-wide 128). The change applies to the running server at once and is kept in
+  its data folder (`limits.json`), so restarts and hand-offs keep it; lowering it never ends
+  running terminals, only refuses creates over it. Reading is open to any local client; changing
+  is an admin route like `devices permissions`: a person in a terminal, refused from agent
+  processes. A value out of bounds is refused by the server (400 `invalid_request`,
+  exit 1); one that isn't a number is a usage error (exit 2).
 - `web setup-code [--new]` (issue 0035) prints the web UI's one-time setup code for the first
   passkey (`--new` replaces it after it was used or locked by five wrong tries). It is an admin
   route like pairing: a person in a terminal, refused from agent processes, since the code grants
@@ -290,7 +298,7 @@ With no server here:
 | `hosts`, `attach`, `control`, `observe`, `list --host`, `data --host` | paired hosts | work as always |
 | `data` | either | reads the default paired host (see "Data services") |
 | `list` | either | lists the default paired host's terminals (the only one when there is one); with none paired, or several and no default, says to pair one or to pass `--host` / run `hosts default <name>` |
-| `diagnostics`, `pair`, `devices`, `handoff`, `server`, `web`, `status` (no id) | this machine's server | exit 1: "There is no Belfry server on this Mac. `belfry pair` manages a server here; to reach other machines use `belfry hosts`, then ..." |
+| `diagnostics`, `pair`, `devices`, `limits`, `handoff`, `server`, `web`, `status` (no id) | this machine's server | exit 1: "There is no Belfry server on this Mac. `belfry pair` manages a server here; to reach other machines use `belfry hosts`, then ..." |
 | `info`, `create`, `output`, `send`, `wait`, `attention`, `status <id>`, `label`, `tag`, `describe`, `signal`, `disconnect`, `close`, `forget` | this machine's server | exit 1, the same, "works on the processes of a server here" |
 | `instances`, `urls` | the registry only | say there is no Belfry server on this Mac and point at `hosts` |
 | `instance create`, `app open` | the registry, Belfry.app | unchanged: `instance create` is how a server is set up here; `app open` says when Belfry.app isn't installed |

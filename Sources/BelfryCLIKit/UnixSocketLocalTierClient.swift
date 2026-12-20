@@ -164,6 +164,18 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
             : try Self.decode(try await send(.get, BelfryLocalAdmin.webSetupCode))
     }
 
+    public func terminalLimits() async throws -> LocalTerminalLimits {
+        let request = HTTPClientRequest(method: .get, path: BelfryLocalAdmin.limits, headers: headers(secret: nil))
+        return try Self.decode(try await exchangeResponse(request, id: nil, missingRoute: .unsupported(BelfryLocalAdmin.limits)).0)
+    }
+
+    public func setTerminalLimits(_ request: LocalTerminalLimitsRequest) async throws -> LocalTerminalLimits {
+        let data = try BelfryJSON.encoder().encode(request)
+        let request = HTTPClientRequest(method: .put, path: BelfryLocalAdmin.limits, headers: headers(secret: nil, json: true),
+                                        body: .bytes(ByteBuffer(bytes: data)))
+        return try Self.decode(try await exchangeResponse(request, id: nil, missingRoute: .unsupported(BelfryLocalAdmin.limits)).0)
+    }
+
     public func devices() async throws -> [LocalDevice] {
         try Self.decode(try await send(.get, BelfryLocalAdmin.devices))
     }

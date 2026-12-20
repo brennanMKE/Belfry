@@ -2,6 +2,7 @@
 
 import AppKit
 import BelfryAppKit
+import BelfryProtocol
 import SwiftUI
 
 struct SettingsView: View {
@@ -11,6 +12,7 @@ struct SettingsView: View {
     /// Confirmed in the first dialog, stopped once the legacy agent's dialog is answered too.
     @State private var stopping: HandStartedServer?
     @State private var cli = CLIInstallModel()
+    @State private var activePerCreator = 0
 
     var body: some View {
         Form {
@@ -49,8 +51,12 @@ struct SettingsView: View {
             }
             Section("Limits") {
                 if let limits = model.status.report?.limits {
-                    ForEach(LimitRows.rows(limits), id: \.label) { row in
+                    let editable = model.terminalLimits
+                    ForEach(LimitRows.rows(limits, editingActivePerCreator: editable != nil), id: \.label) { row in
                         LabeledContent(row.label, value: row.value)
+                    }
+                    if let editable {
+                        activePerCreatorRow(editable)
                     }
                 } else {
                     Text("Shown while belfry-host runs.").foregroundStyle(.secondary)
@@ -91,6 +97,37 @@ struct SettingsView: View {
         case .notRegistered: "Not installed"
         case .notFound: "Missing from this build"
         }
+    }
+
+    private func activePerCreatorRow(_ limits: LocalTerminalLimits) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent(LimitRows.activePerCreatorLabel) {
+                HStack {
+                    TextField(LimitRows.activePerCreatorLabel, value: $activePerCreator, format: .number)
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                        .onSubmit(setActivePerCreator)
+                    Stepper(LimitRows.activePerCreatorLabel, value: $activePerCreator,
+                            in: limits.activePerCreatorMin...limits.activePerCreatorMax)
+                        .labelsHidden()
+                    Button("Set", action: setActivePerCreator)
+                        .disabled(model.readOnly || !LimitRows.canSet(activePerCreator, limits))
+                }
+            }
+            Text(LimitRows.activePerCreatorNote(limits)).font(.callout).foregroundStyle(.secondary)
+            if let error = model.limitsError {
+                Text(error).foregroundStyle(.red).font(.callout)
+            }
+        }
+        .onAppear { activePerCreator = limits.activePerCreator }
+        .onChange(of: limits.activePerCreator) { _, value in activePerCreator = value }
+    }
+
+    private func setActivePerCreator() {
+        guard let limits = model.terminalLimits, LimitRows.canSet(activePerCreator, limits) else { return }
+        let value = activePerCreator
+        Task { await model.setActivePerCreator(value) }
     }
 
     private var legacyMessage: String {

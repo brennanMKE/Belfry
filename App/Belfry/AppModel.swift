@@ -32,6 +32,9 @@ final class AppModel {
     private(set) var legacyTerminals: Int?
     /// The web UI's setup code, read live from the host while the Status window shows (issue 0035).
     private(set) var webSetup: LocalWebSetupCode?
+    /// The limits Settings can change, read while it shows; nil from a host without the route.
+    private(set) var terminalLimits: LocalTerminalLimits?
+    var limitsError: String?
     var lastError: String?
     /// The last Start, Stop or Restart Server's outcome, for the Status window.
     var serverMessage: String?
@@ -103,6 +106,7 @@ final class AppModel {
         do { result = .success(try await client.serverStatus()) } catch { result = .failure(error) }
         status = HostStatus(result, variant: variant)
         await refreshWebSetup()
+        await refreshTerminalLimits()
         await refreshOrigin()
         watchForNotifications()
     }
@@ -144,6 +148,27 @@ final class AppModel {
             return
         }
         webSetup = try? await client.webSetupCode(renew: false)
+    }
+
+    private func refreshTerminalLimits() async {
+        guard status.report != nil, visibleWindows.contains(.settings) else {
+            if status.report == nil { terminalLimits = nil }
+            return
+        }
+        terminalLimits = try? await client.terminalLimits()
+    }
+
+    func setActivePerCreator(_ value: Int) async {
+        guard !readOnly else { return }
+        do {
+            terminalLimits = try await client.setTerminalLimits(LocalTerminalLimitsRequest(activePerCreator: value))
+            limitsError = nil
+            await refreshStatus()
+        } catch let error as LocalTierError {
+            limitsError = "Couldn't change it: \(error.message)"
+        } catch {
+            limitsError = "Couldn't change it: \(error)"
+        }
     }
 
     func copySetupCode() {

@@ -2,6 +2,7 @@
 
 import BelfryProtocol
 import Foundation
+import Synchronization
 
 /// What one server lets its callers create. Active limits count running terminals only; ended
 /// ones don't count. A creator is a paired device (its key) on the TLS API, a `Belfry-Client`
@@ -22,7 +23,7 @@ public struct TerminalLimits: Sendable, Equatable {
         var interval: TimeInterval { 60 / Double(perMinute) }
     }
 
-    /// Running terminals per creator.
+    /// Running terminals per creator; the server's user can change it (`activePerCreatorRange`).
     public var activePerCreator: Int
     /// Running `agent` terminals per creator, inside `activePerCreator`.
     public var agentPerCreator: Int
@@ -34,7 +35,9 @@ public struct TerminalLimits: Sendable, Equatable {
     /// Observers attached to one terminal at once; the controller doesn't count.
     public var maxObservers: Int
 
-    public init(activePerCreator: Int = 32, agentPerCreator: Int = 16, activeServer: Int = 128,
+    public static let defaultActivePerCreator = 64
+
+    public init(activePerCreator: Int = defaultActivePerCreator, agentPerCreator: Int = 16, activeServer: Int = 128,
                 createRate: Rate = Rate(perMinute: 6, burst: 3), serverCreateRate: Rate = Rate(perMinute: 30, burst: 10),
                 maxObservers: Int = 8) {
         self.activePerCreator = activePerCreator
@@ -44,12 +47,16 @@ public struct TerminalLimits: Sendable, Equatable {
         self.serverCreateRate = serverCreateRate
         self.maxObservers = maxObservers
     }
+
+    /// What `activePerCreator` may be set to: 1 up to `activeServer`.
+    public var activePerCreatorRange: ClosedRange<Int> { 1...max(1, activeServer) }
 }
 
 /// Applies `TerminalLimits` to creates. Creates through one limiter run one at a time, so the
 /// counts it checks are the counts it acts on. Refusals throw `BelfryLimitRefusal`.
 public actor TerminalLimiter {
-    public nonisolated let limits: TerminalLimits
+    private let current: Mutex<TerminalLimits>
+    public nonisolated var limits: TerminalLimits { current.withLock { $0 } }
     private let now: @Sendable () -> Date
     private var buckets: [String: TokenBucket] = [:]
     private var serverBucket: TokenBucket
@@ -60,9 +67,30 @@ public actor TerminalLimiter {
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
     public init(limits: TerminalLimits = TerminalLimits(), now: @escaping @Sendable () -> Date = { Date() }) {
-        self.limits = limits
+        self.current = Mutex(limits)
         self.now = now
         self.serverBucket = TokenBucket(rate: limits.serverCreateRate, at: now())
+    }
+
+    /// Changes `activePerCreator` for the creates that follow (issue 0171). Running terminals are
+    /// never ended by a lower value; creates over it are refused. `save` gets the new limits
+    /// before they apply, under the same lock, so concurrent changes save and apply in one order;
+    /// when it throws nothing changes. Throws `PTYProviderError.invalidRequest` outside
+    /// `TerminalLimits.activePerCreatorRange`.
+    @discardableResult
+    public nonisolated func setActivePerCreator(_ value: Int, save: (TerminalLimits) throws -> Void = { _ in }) throws
+        -> TerminalLimits {
+        try current.withLock { limits in
+            let range = limits.activePerCreatorRange
+            guard range.contains(value) else {
+                throw PTYProviderError.invalidRequest("running terminals per device is \(range.lowerBound) to \(range.upperBound)")
+            }
+            var changed = limits
+            changed.activePerCreator = value
+            try save(changed)
+            limits = changed
+            return changed
+        }
     }
 
     /// Checks `client`'s limits, then runs `create` (the provider's create) and returns its result
@@ -83,6 +111,7 @@ public actor TerminalLimiter {
     private func checkedCreate(_ purpose: TerminalPurpose, for client: ClientIdentity, in provider: any PTYProvider,
                                _ create: @Sendable () async throws -> CreatedTerminal) async throws -> CreatedTerminal {
         let running = await provider.terminals().filter { $0.state == .running }
+        let limits = self.limits
         let key = Self.key(client)
         let counts = count(running, for: client, key: key)
         let time = now()
@@ -170,6 +199,7 @@ public actor TerminalLimiter {
     }
 
     private func usage(_ counts: Counts, key: String, at time: Date) -> TerminalUsage {
+        let limits = self.limits
         let bucket = bucket(key, at: time)
         var server = serverBucket
         server.refill(at: time)

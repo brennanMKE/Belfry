@@ -203,7 +203,8 @@ names one (`belfry-beta` uses beta's). See [`docs/agent-cli.md`](docs/agent-cli.
 ## Limits
 
 So agents can't run a Mac out of terminals, each creator (a paired Mac, a local client
-name such as the one `belfry` sends from `BELFRY_CLIENT`, or the browser) may have 32 running terminals, 16 of them started as
+name such as the one `belfry` sends from `BELFRY_CLIENT`, or the browser) may have 64 running terminals (the server's user changes it with `belfry limits
+per-device <N>` or in Belfry.app Settings, issue 0171), 16 of them started as
 agents (the local tier's default), and may create 3 at once and then 6 a minute; the whole server
 allows 128 running terminals and 30 creates a minute, and 8 observers per terminal. Ended terminals
 don't count; their scrollback is cut to the last 64 KiB, and past 256 of them (or 64 MiB) the

@@ -207,7 +207,7 @@ brings the web UI forward from phase 4, with browser control included; its secur
   a pairing window open; then an unpaired key (the handshake still proves the client holds it)
   reaches only `/v1/info` and the pairing routes. The caller is always the key of the
   connection's client certificate, checked against the store on every request (0007).
-- Resources are bounded (0020): running terminals per creator (32, of which 16 agents) and per
+- Resources are bounded (0020): running terminals per creator (64 since 0171, changeable by the server's user; of which 16 agents) and per
   server (128), a create rate per creator (6/min, burst 3) and per server (30/min, burst 10), 8
   observers per terminal, and ended records (64 KiB of scrollback each, at most 256 or 64 MiB, oldest
   evicted). Refusals are 429 with the limit and the caller's usage, or 503 at the provider's own

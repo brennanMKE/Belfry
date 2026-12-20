@@ -40,6 +40,11 @@ public protocol LocalTierClient: Sendable {
     func devices() async throws -> [LocalDevice]
     func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice
     func unpairDevice(_ keyHash: String) async throws
+    /// `GET BelfryLocalAdmin.limits` (issue 0171). Throws `LocalTierError.unsupported` when the
+    /// server has no such route.
+    func terminalLimits() async throws -> LocalTerminalLimits
+    /// `PUT BelfryLocalAdmin.limits`, as the admin client.
+    func setTerminalLimits(_ request: LocalTerminalLimitsRequest) async throws -> LocalTerminalLimits
     /// `POST /v1/local/admin/handoff` (issue 0025): the host execs `request`'s binary in place.
     func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse
     /// `BelfryLocalAdmin.webSetupCode`, or with `renew` `webSetupCodeNew` (issue 0035).
@@ -58,6 +63,8 @@ extension LocalTierClient {
     public func setDevicePermissions(_ keyHash: String, _ permissions: [String]) async throws -> LocalDevice { throw Self.unsupported }
     public func unpairDevice(_ keyHash: String) async throws { throw Self.unsupported }
     public func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse { throw Self.unsupported }
+    public func terminalLimits() async throws -> LocalTerminalLimits { throw Self.unsupported }
+    public func setTerminalLimits(_ request: LocalTerminalLimitsRequest) async throws -> LocalTerminalLimits { throw Self.unsupported }
     public func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode { throw Self.unsupported }
     public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] { throw Self.unsupported }
     public func releaseControl(_ id: String, secret: String?) async throws { throw Self.unsupported }
