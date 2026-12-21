@@ -1,0 +1,46 @@
+# belfry.yaml: the `belfry` CLI package for every format (nfpm). Issue 0175.
+# scripts/linux/package.sh fills in BELFRY_VERSION, BELFRY_RELEASE, BELFRY_NFPM_ARCH, BELFRY_GLIBC
+# and BELFRY_PKG_STAGE (the staged binaries and unit) and runs nfpm from the repo root.
+name: belfry
+arch: ${BELFRY_NFPM_ARCH}
+platform: linux
+version: ${BELFRY_VERSION}
+version_schema: none
+release: ${BELFRY_RELEASE}
+section: net
+priority: optional
+maintainer: Brennan Stehling <277419+brennanMKE@users.noreply.github.com>
+vendor: Brennan Stehling
+homepage: https://belfry.sstools.co
+license: MIT
+description: |-
+  Command line client for Belfry terminal servers.
+  belfry pairs with and drives Belfry hosts, the servers that keep a machine's terminals running
+  for Batty and other paired devices. Install belfry-host to serve this machine's terminals.
+contents:
+  - src: ${BELFRY_PKG_STAGE}/belfry
+    dst: /usr/bin/belfry
+    file_info: {mode: 0755, owner: root, group: root}
+  - dst: /usr/share/doc/belfry
+    type: dir
+    file_info: {mode: 0755, owner: root, group: root}
+  - src: LICENSE
+    dst: /usr/share/doc/belfry/copyright
+    file_info: {mode: 0644, owner: root, group: root}
+rpm:
+  buildhost: belfry-release
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${BELFRY_GLIBC})
+      - libssl3 | libssl3t64
+      - zlib1g
+      - libstdc++6
+      - libgcc-s1
+  rpm:
+    depends:
+      - glibc >= ${BELFRY_GLIBC}
+      - openssl-libs >= 3
+      - zlib
+      - libstdc++
+      - libgcc

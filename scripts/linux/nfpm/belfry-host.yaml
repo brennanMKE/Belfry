@@ -1,0 +1,53 @@
+# belfry-host.yaml: the `belfry-host` server package for every format (nfpm). Issue 0175.
+# Installing never enables, starts or restarts a unit: each user runs
+# `systemctl --user enable --now belfry-host@prod` once. See belfry.yaml for the variables.
+name: belfry-host
+arch: ${BELFRY_NFPM_ARCH}
+platform: linux
+version: ${BELFRY_VERSION}
+version_schema: none
+release: ${BELFRY_RELEASE}
+section: net
+priority: optional
+maintainer: Brennan Stehling <277419+brennanMKE@users.noreply.github.com>
+vendor: Brennan Stehling
+homepage: https://belfry.sstools.co
+license: MIT
+description: |-
+  Belfry host: serves this machine's terminals to paired devices.
+  belfry-host keeps shells running and serves them over a key-pinned, mutual TLS API to paired
+  devices such as Batty on a Mac. It runs per user as the systemd user unit belfry-host@<tag>.
+contents:
+  - src: ${BELFRY_PKG_STAGE}/belfry-host
+    dst: /usr/bin/belfry-host
+    file_info: {mode: 0755, owner: root, group: root}
+  - src: ${BELFRY_PKG_STAGE}/belfry-host@.service
+    dst: /usr/lib/systemd/user/belfry-host@.service
+    file_info: {mode: 0644, owner: root, group: root}
+  - dst: /usr/share/doc/belfry-host
+    type: dir
+    file_info: {mode: 0755, owner: root, group: root}
+  - src: LICENSE
+    dst: /usr/share/doc/belfry-host/copyright
+    file_info: {mode: 0644, owner: root, group: root}
+scripts:
+  postinstall: scripts/linux/nfpm/postinstall.sh
+rpm:
+  buildhost: belfry-release
+overrides:
+  deb:
+    depends:
+      - belfry (= ${BELFRY_VERSION}-${BELFRY_RELEASE})
+      - libc6 (>= ${BELFRY_GLIBC})
+      - libssl3 | libssl3t64
+      - zlib1g
+      - libstdc++6
+      - libgcc-s1
+  rpm:
+    depends:
+      - belfry = ${BELFRY_VERSION}-${BELFRY_RELEASE}
+      - glibc >= ${BELFRY_GLIBC}
+      - openssl-libs >= 3
+      - zlib
+      - libstdc++
+      - libgcc

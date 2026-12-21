@@ -4,24 +4,89 @@
 Mac; nothing to install on the Pi but the two binaries and a systemd user unit. There is no web UI
 and no Bonjour on Linux: devices reach the paired-device API directly over the tailnet.
 
+Each release has packages (issue 0175; `scripts/RELEASE.md`, "Linux packages"): a .deb and an .rpm
+for each of `belfry` (the CLI) and `belfry-host` (the server, which depends on `belfry`), and a
+tarball with both for any other distro. They need glibc 2.38 or newer (Debian 13, Raspberry Pi OS
+on Debian 13, Ubuntu 24.04, Fedora 40 and later), OpenSSL 3, zlib and libstdc++.
+
+## Install from a package
+
+```bash
+sudo apt install ./belfry_X.Y.Z-1_arm64.deb ./belfry-host_X.Y.Z-1_arm64.deb    # Debian, Ubuntu, Raspberry Pi OS
+sudo dnf install ./belfry-X.Y.Z-1.aarch64.rpm ./belfry-host-X.Y.Z-1.aarch64.rpm  # Fedora, RHEL
+sha256sum -c --ignore-missing SHA256SUMS                                         # before installing
+```
+
+The binaries go in `/usr/bin` and the unit template in `/usr/lib/systemd/user/belfry-host@.service`.
+Installing starts nothing. Each user who serves terminals runs, once:
+
+```bash
+systemctl --user enable --now belfry-host@prod
+sudo loginctl enable-linger "$USER"   # keep it running with nobody logged in
+```
+
+Another instance: `belfry instance create alpha`, then `systemctl --user enable --now
+belfry-host@alpha`. Leave out `--install`, which writes its own template to
+`~/.config/systemd/user/` and so overrides the packaged one.
+
+**Upgrade** the same way (`apt install` or `dnf upgrade` with the new files). The running host
+keeps running the old build until you hand off, which keeps every shell:
+
+```bash
+systemctl --user daemon-reload        # only matters when the unit file changed
+belfry handoff --instance prod        # or: systemctl --user reload belfry-host@prod
+```
+
+**Remove**: stop and disable your instances first (`systemctl --user disable --now
+belfry-host@prod`), since removing the package stops nothing and, once the unit file is gone,
+`systemctl --user disable` can't find it. Then `sudo apt remove belfry-host belfry` (or `dnf
+remove`). The data folder, `~/.local/share/belfry`, stays until you delete it.
+
+## Move from a manual install to the packages
+
+A unit in `~/.config/systemd/user/` overrides the packaged one in `/usr/lib/systemd/user/`, and
+`~/.local/bin` usually comes before `/usr/bin` on PATH, so a machine set up by hand (below) keeps
+running its own copies until they are gone. Move over without ending a shell; the data folder
+(`~/.local/share/belfry`, with the device key and paired devices) isn't touched:
+
+```bash
+sudo apt install ./belfry_X.Y.Z-1_arm64.deb ./belfry-host_X.Y.Z-1_arm64.deb
+rm ~/.config/systemd/user/belfry-host@.service ~/.local/bin/belfry ~/.local/bin/belfry-host
+systemctl --user daemon-reload                     # the running hosts keep running
+hash -r                                            # the shell forgets ~/.local/bin/belfry
+for tag in prod beta; do                           # the tags you run: belfry instances
+  belfry handoff --instance $tag --executable /usr/bin/belfry-host
+  systemctl --user reenable belfry-host@$tag       # its link now names the packaged unit
+done
+```
+
+Remove only those three files: not `~/.config/systemd/user` (it holds the enable links and any
+`systemctl --user edit` drop-ins in `belfry-host@<tag>.service.d/`) and never `~/.local/share/belfry`.
+`belfry handoff` without `--executable` would look for the binary at the path the host was started
+from, which is gone.
+
 ## Build (on the Mac)
 
 ```bash
 scripts/linux/build.sh            # release; add --tests to also cross-compile the test target
 ```
 
-It needs the swift.org 6.4.3 toolchain (`swiftly install 6.4.3`) and a Swift SDK for Ubuntu 24.04
+`--output DIR` puts the binaries elsewhere; `scripts/linux/package.sh` makes the packages from
+them. It needs the swift.org 6.4.3 toolchain (`swiftly install 6.4.3`) and a Swift SDK for Ubuntu 24.04
 aarch64 with libssl-dev. It uses PhotonHTTP's (`../PhotonHTTP/.build/linux-sdk/sdks`, read only) or
 makes its own under `.build/linux-sdk`. The binaries land in `dist/linux-aarch64/`, stripped, with
 the Swift runtime inside. On the Pi they need only glibc, libssl3 and zlib, which a stock Debian 13
 has.
 
-## Install (on the Pi)
+## Install by hand (any distro, no root)
+
+From the tarball (`belfry-X.Y.Z-linux-aarch64.tar.gz`, which has an `INSTALL.txt`) or a build:
+
 
 ```bash
 mkdir -p ~/.local/bin ~/.config/systemd/user
-cp belfry-host belfry ~/.local/bin/
-cp belfry-host@.service ~/.config/systemd/user/
+install -m 755 belfry-host belfry ~/.local/bin/
+install -m 644 belfry-host@.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now belfry-host@prod belfry-host@beta
 sudo loginctl enable-linger "$USER"   # keep them running with nobody logged in
@@ -49,6 +114,8 @@ reload` hands off in place (see "Update in place"). Raise the cap with
 `systemctl --user edit belfry-host@<tag>` on a Pi with room to spare.
 
 ## Update in place (issue 0167)
+
+This is the manual install's update; with the packages, see "Install from a package".
 
 An update keeps every shell: the running host checks the new binary, then execs it with the same
 pid (an exec hand-off), so systemd sees no exit, the shells stay its children and devices

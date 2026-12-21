@@ -2,11 +2,12 @@
 # build.sh: cross-compiles belfry-host and belfry for aarch64 Linux (glibc) on the Mac, for the
 # Raspberry Pis (Debian 13). Issue 0103.
 #
-#   scripts/linux/build.sh [--debug] [--tests]
+#   scripts/linux/build.sh [--debug] [--tests] [--output DIR]
 #
 # The binaries carry the Swift runtime (--static-swift-stdlib) and link the system's glibc, libssl3
 # and zlib, all in a stock Debian 13 or Ubuntu 24.04. They go to dist/linux-aarch64 (gitignored),
-# stripped. --tests also cross-compiles the test target (it runs on the Pi, not here).
+# stripped, or to --output DIR (or BELFRY_LINUX_DIST). --tests also cross-compiles the test target
+# (it runs on the Pi, not here). scripts/linux/package.sh makes the release packages from them.
 #
 # The Swift SDK is PhotonHTTP's Ubuntu 24.04 aarch64 SDK with libssl-dev (its
 # scripts/linux/build-ubuntu.sh makes it). It's looked for in BELFRY_LINUX_SDKS, then Belfry's own
@@ -21,13 +22,16 @@ set -euo pipefail
 
 CONF=release
 TESTS=0
-for argument in "$@"; do
-  case "$argument" in
+OUTPUT="${BELFRY_LINUX_DIST:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
     --debug) CONF=debug ;;
     --tests) TESTS=1 ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
-    *) echo "usage: $0 [--debug] [--tests]" >&2; exit 2 ;;
+    --output) [ $# -ge 2 ] || { echo "build.sh: --output needs a folder" >&2; exit 2; }; OUTPUT="$2"; shift ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) echo "usage: $0 [--debug] [--tests] [--output DIR]" >&2; exit 2 ;;
   esac
+  shift
 done
 
 SWIFT_VERSION="${SWIFT_VERSION:-6.4.3}"
@@ -116,8 +120,9 @@ if [ "$TESTS" = 1 ]; then
 fi
 BIN="$("$SWIFT" build "${COMMON[@]}" --show-bin-path)"
 
-DIST="$ROOT/dist/linux-$ARCH"
+DIST="${OUTPUT:-$ROOT/dist/linux-$ARCH}"
 mkdir -p "$DIST"
+DIST="$(cd "$DIST" && pwd)"
 for product in belfry-host belfry; do
   cp "$BIN/$product" "$DIST/$product"
   file "$DIST/$product"

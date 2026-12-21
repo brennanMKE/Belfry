@@ -27,6 +27,10 @@ generates the gitignored `App/Belfry.xcodeproj`, and every script regenerates it
 | `scripts/test-cli-manifest-checks.sh` | Proves `check-cli-manifest.sh` catches a cross-variant binary, a wrong hash, url or team, a missing key and malformed JSON. Needs no build. | anyone |
 | `scripts/homebrew-formula.sh` | Writes the Homebrew formula (`Formula/belfry.rb`, `belfry-beta.rb`) from a CLI manifest, into `dist/homebrew/` (`--output`). Writes only the file. | anyone; pushing it to the tap is the owner's |
 | `scripts/test-homebrew-formula.sh` | Proves `homebrew-formula.sh` writes a valid formula for each variant and none from a bad manifest (`--brew-style` also runs `brew style`). Needs no build. | anyone |
+| `scripts/linux/build.sh` | Cross-compiles `belfry` and `belfry-host` for aarch64 Linux (glibc) on this Mac; `--output DIR` for a folder other than `dist/linux-aarch64`. | anyone |
+| `scripts/linux/package.sh` | The Linux packages from those binaries (tar.gz, .deb, .rpm, `SHA256SUMS`) with nfpm, into `dist/linux-packages-X.Y.Z/`. Writes only there. | anyone |
+| `scripts/linux/check-packages.sh` | The Linux packages: contents, modes, owners, the unit, names, versions, dependencies, package scripts, `SHA256SUMS`. Reads only. | anyone |
+| `scripts/test-linux-package-checks.sh` | Proves `check-packages.sh` catches a wrong version, a missing package, a changed file, a wrong mode, a postinst that enables the unit and a packaged unit running `~/.local/bin`. | anyone |
 | `App/build.sh package` | Hands over to `release.sh` (`--sign` → Developer ID, `--notarize` → notarized, neither → `--dry-run`). | as `release.sh` |
 
 The website (`website/`, its `appcast.xml` and `downloads/`, and `scripts/deploy-website.sh`) is
@@ -41,13 +45,14 @@ Developer ID identity, never contact Apple's notary service, never push, tag, de
 |---|---|
 | `swift build`, `swift test`, `App/build.sh build prod --release` | agent |
 | `scripts/preflight.sh` (any flags but `--check-sparkle-key`) | agent |
-| `scripts/release.sh --dry-run`, `scripts/appcast-item.sh --dry-run`, `scripts/verify-dmg.sh`, `scripts/check-cli-zip.sh`, `scripts/check-cli-manifest.sh`, `scripts/test-signature-checks.sh`, `scripts/test-cli-zip-checks.sh`, `scripts/test-cli-manifest-checks.sh`, `scripts/homebrew-formula.sh`, `scripts/test-homebrew-formula.sh` | agent |
+| `scripts/release.sh --dry-run`, `scripts/appcast-item.sh --dry-run`, `scripts/verify-dmg.sh`, `scripts/check-cli-zip.sh`, `scripts/check-cli-manifest.sh`, `scripts/test-signature-checks.sh`, `scripts/test-cli-zip-checks.sh`, `scripts/test-cli-manifest-checks.sh`, `scripts/homebrew-formula.sh`, `scripts/test-homebrew-formula.sh`, `scripts/linux/build.sh`, `scripts/linux/package.sh`, `scripts/linux/check-packages.sh`, `scripts/test-linux-package-checks.sh`, the Linux package VM test | agent |
 | Confirming the bundle ids, making the Sparkle key, pasting its public key | **owner** |
 | `scripts/release.sh` (signs with Developer ID, notarizes) and `--no-notarize` | **owner** |
 | `scripts/appcast-item.sh` without `--dry-run` (reads the Sparkle private key) | **owner** |
 | Deploying the website | **owner** |
 | Creating the Homebrew tap repo, pushing a formula to it | **owner** |
 | Pushing the tag, `gh release create` | **owner** |
+| Attaching the Linux packages to the GitHub release, putting them on the website | **owner** |
 
 ## Credentials
 
@@ -254,6 +259,8 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
         --verify-tag --title "X.Y.Z" --notes-file dist/release-notes-X.Y.Z.md
     ```
 
+12. **Linux packages** (agent builds and checks; **owner** attaches): see "Linux packages" below.
+
 ## The standalone CLI
 
 A Mac that only reaches other machines' servers (a MacBook driving Mac minis and Raspberry Pis)
@@ -320,8 +327,54 @@ quarantine what it installs, so the online Gatekeeper check of the unstapled bin
 - **Creating and pushing the tap is the owner's** (or with the owner's go-ahead each time): it is
   public. The tap holds `Formula/belfry.rb` and, if a Beta CLI is published, `Formula/belfry-beta.rb`.
 - Don't push a formula before the zip's url returns 200: `brew install` would fail for everyone.
-- Later, optionally: the Linux aarch64 `belfry` in the same formula (an `on_linux` block), once a
-  Linux zip is published.
+- Later, optionally: the Linux aarch64 `belfry` in the same formula (an `on_linux` block), pointing
+  at the Linux tarball ("Linux packages") once it is published.
+
+## Linux packages
+
+Every release also ships Belfry for Linux (issue 0175): `belfry` and `belfry-host` for aarch64
+with glibc (Raspberry Pi 5 on Debian 13, Ubuntu 24.04, Fedora), as a tarball for any distro and as
+.deb and .rpm packages, all described once in `scripts/linux/nfpm/*.yaml` (nfpm, `brew install
+nfpm`). x86_64 comes later: `package.sh --arch x86_64` is ready, but there is no x86_64 Swift SDK
+yet. Nothing is signed; apt and dnf repositories (which need a GPG key) are a later owner decision.
+
+1. **Build** (agent): `scripts/linux/build.sh --output dist/linux-aarch64-X.Y.Z` from the release
+   commit. It prints the libraries the binaries need and their highest glibc symbol version.
+2. **Package** (agent): `scripts/linux/package.sh --input dist/linux-aarch64-X.Y.Z` writes
+   `dist/linux-packages-X.Y.Z/`:
+
+   | File | What |
+   |---|---|
+   | `belfry-X.Y.Z-linux-aarch64.tar.gz` | `belfry`, `belfry-host`, the unit for `~/.local/bin`, `INSTALL.txt`, `LICENSE` |
+   | `belfry_X.Y.Z-1_arm64.deb` | `/usr/bin/belfry` |
+   | `belfry-host_X.Y.Z-1_arm64.deb` | `/usr/bin/belfry-host`, `/usr/lib/systemd/user/belfry-host@.service`; depends on `belfry (= X.Y.Z-1)` |
+   | `belfry-X.Y.Z-1.aarch64.rpm`, `belfry-host-X.Y.Z-1.aarch64.rpm` | the same for Fedora and RHEL |
+   | `SHA256SUMS` | every file above |
+
+   The names are nfpm's (`-1` is the package revision; `--release 2` repackages the same version).
+   The version is `BelfryVersion.string`; `package.sh` refuses binaries that aren't ELF for the
+   arch or don't carry that version. The packaged unit is generated from
+   `scripts/linux/belfry-host@.service` with `ExecStart=/usr/bin/belfry-host`, so the two never
+   drift. Dependencies: glibc at least the binaries' highest `GLIBC_` symbol version (2.38 for
+   0.3.0, so Debian 12's 2.36 is out), OpenSSL 3, zlib, libstdc++ and libgcc, named per format.
+   The only package script is belfry-host's postinstall, which prints a hint: installing,
+   upgrading or removing never enables, starts, stops or restarts a unit.
+3. **Check** (agent): `scripts/linux/check-packages.sh dist/linux-packages-X.Y.Z` (and
+   `scripts/test-linux-package-checks.sh dist/linux-packages-X.Y.Z` after changing the checks).
+4. **Install test in a Linux VM** (agent, with tart; delete the VMs afterwards): `tart clone
+   ghcr.io/cirruslabs/debian:trixie` (and `fedora:42`, `ubuntu:24.04`), `tart run --no-graphics`,
+   copy the files in with `tart exec -i <vm> sh -c 'cat > ...'`, then install both packages
+   (`sudo apt install ./belfry_*.deb ./belfry-host_*.deb`, `sudo dnf install ./*.rpm`), check both
+   `--version`s, `sudo loginctl enable-linger admin`, `systemctl --user enable --now
+   belfry-host@prod` (with `XDG_RUNTIME_DIR=/run/user/1000`), `belfry instances`, `belfry create --
+   /bin/sleep 600`, install a `--release 2` build over it, `systemctl --user daemon-reload`, `belfry
+   handoff --instance prod` (same pid, the terminal still running), `systemctl --user disable --now
+   belfry-host@prod`, remove both packages and check nothing is left.
+5. **Attach** (**owner**): `gh release upload vX.Y.Z dist/linux-packages-X.Y.Z/* --repo
+   brennanMKE/Belfry`. `SHA256SUMS` covers the Linux files only; the DMG and the CLI zip keep their
+   own checks.
+6. **Website** (**owner**, not yet): the same files under `website/downloads/` and a Linux section
+   on `download.html`, waiting on the owner's go-ahead (issue 0175).
 
 ## First release (0.1.0) extras
 

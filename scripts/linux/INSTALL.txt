@@ -1,0 +1,27 @@
+Belfry @VERSION@ for Linux @ARCH@ with glibc @GLIBC@ or newer (Debian 13, Raspberry Pi OS on
+Debian 13, Ubuntu 24.04, Fedora 40). Needs OpenSSL 3 (libssl3), zlib and libstdc++.
+
+Prefer the .deb or .rpm package where your distro takes one; this archive is for any other distro
+and for a per-user install without root.
+
+Install for your user:
+
+  mkdir -p ~/.local/bin ~/.config/systemd/user
+  install -m 755 belfry belfry-host ~/.local/bin/
+  install -m 644 belfry-host@.service ~/.config/systemd/user/
+  systemctl --user daemon-reload
+  systemctl --user enable --now belfry-host@prod
+  sudo loginctl enable-linger "$USER"   # keep it running with nobody logged in
+
+Then pair a device: belfry pair --instance prod
+
+Update: install the new binaries the same way (install replaces the file; cp onto a running
+binary fails with "Text file busy"), then hand off, which keeps every shell:
+
+  belfry handoff --instance prod
+
+Remove: systemctl --user disable --now belfry-host@prod, then delete the two binaries and
+~/.config/systemd/user/belfry-host@.service. Your data (paired devices, the device key) stays
+in ~/.local/share/belfry until you delete it.
+
+More: https://belfry.sstools.co
