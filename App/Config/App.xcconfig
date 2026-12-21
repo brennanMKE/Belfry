@@ -12,7 +12,7 @@ SWIFT_VERSION = 6.0
 // The only place MARKETING_VERSION is set (scripts/preflight.sh fails on any other); it must equal
 // BelfryVersion.string. Releases stamp CURRENT_PROJECT_VERSION at archive time as UTC
 // YYYYMMDDHHMM (scripts/release.sh); the 1 here is for local builds, which Sparkle never sees.
-MARKETING_VERSION = 0.2.5
+MARKETING_VERSION = 0.3.0
 CURRENT_PROJECT_VERSION = 1
 // Off for ad hoc builds: with it, library validation rejects the embedded Sparkle.framework (ad hoc
 // signatures have no Team ID to match). scripts/release.sh turns it on for Developer ID.
