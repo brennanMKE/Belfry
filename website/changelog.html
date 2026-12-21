@@ -29,6 +29,28 @@
         <h1>Changelog</h1>
         <p class="lede">What changed in each release. Numbers in parentheses are entries in the project's issue tracker.</p>
 
+        <article class="release" id="v0-3-0">
+            <h2>0.3.0 <span class="badge">2026-12-20</span></h2>
+            <p>Up to 64 terminals per device, links open on the Mac you're using, the <code>belfry</code> command without the server, and security fixes.</p>
+
+            <h3>New</h3>
+            <ul>
+                <li><strong>64 running terminals per device, and a setting for it.</strong> The cap was 32 and fixed. It is now 64 by default; change it in Settings &gt; Limits or with <code>belfry limits per-device &lt;N&gt;</code>. A change applies at once and is kept through restarts and updates. Lowering it never ends a running terminal. <span class="refs">(#0171)</span></li>
+                <li><strong>Links open on the Mac you're using.</strong> When a program in a remote terminal opens an http or https link, such as a sign-in page, it opens in the browser of the Mac you're working from, not on the server. Other kinds of links are refused. <span class="refs">(#0168)</span></li>
+                <li><strong>The <code>belfry</code> command without the server.</strong> A Mac that only connects to others can install the command on its own, as a notarized download (<a href="download.html#cli">Download</a>). Commands that need a local server say so and point to <code>--host</code>, and <code>belfry hosts</code> explains how to pair when nothing is paired yet. <span class="refs">(#0155, #0157, #0158, #0159)</span></li>
+                <li><strong><code>belfry data</code>.</strong> Reads a server's data services (host metrics, processes, git status and logs) as JSON lines, for scripts and monitors. New pages: <a href="data.html">Data</a>, with examples in Python and Go, and <a href="pair.html">Pairing</a>. <span class="refs">(#0161, #0162)</span></li>
+            </ul>
+
+            <h3>Fixed</h3>
+            <ul>
+                <li>A newer server no longer breaks an older client: an unknown value in one record no longer hides every terminal, a stream message that can't be read no longer ends the terminal, errors carry a stable code, and a device that loses control to another gets its own close code. <span class="refs">(#0163, #0164, #0165, #0166)</span></li>
+                <li>One web setup code can no longer add several passkeys, and a passkey that failed to save no longer works. <span class="refs">(#0152, #0153)</span></li>
+                <li>Taking over a terminal, or several observers joining at once, no longer gets past the limit of observers. <span class="refs">(#0154)</span></li>
+                <li><code>belfry status</code> in a Belfry terminal that has no status says so, and points to <code>belfry diagnostics</code> for the server, instead of printing nothing. <span class="refs">(#0174)</span></li>
+                <li>The web UI's Terminals table no longer overflows its card, and Safari shows the web UI's icon. <span class="refs">(#0149, #0151)</span></li>
+            </ul>
+        </article>
+
         <article class="release" id="v0-2-5">
             <h2>0.2.5 <span class="badge">2026-12-16</span></h2>
             <p>Pair once per Mac, install the <code>belfry</code> command from Settings, and a fix for windows crashing on some Macs.</p>

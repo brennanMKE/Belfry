@@ -11,6 +11,30 @@
         No items yet: Belfry 0.1.0 is unreleased.
     -->
     <item>
+      <title>0.3.0</title>
+      <pubDate>Mon, 21 Dec 2026 05:51:46 +0000</pubDate>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://belfry.sstools.co/changelog.html#v0-3-0</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <p>Up to 64 terminals per device, links open on the Mac you're using, the belfry command without the server, and security fixes.</p>
+        <ul>
+          <li>64 running terminals per device by default, changeable in Settings &gt; Limits or with belfry limits per-device.</li>
+          <li>A link opened by a program in a remote terminal opens in your own Mac's browser (http and https only).</li>
+          <li>The belfry command installs on its own, for Macs that only connect to others, and belfry data reads a server's metrics for scripts.</li>
+          <li>Newer servers and older clients work together more reliably.</li>
+          <li>Security fixes for web passkey enrollment and the observer limit.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://belfry.sstools.co/downloads/Belfry-0.3.0.dmg"
+        sparkle:version="202612210543"
+        sparkle:shortVersionString="0.3.0"
+        sparkle:edSignature="983veNmiDCIqi63KBQDyLpJx0knEqEQ0jfgWlfzj5tn7opvxRO1mjyGIFoNX+MmjvNw2OJO0E2ZR+Upe/I8eCg=="
+        length="33856720"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>0.2.5</title>
       <pubDate>Thu, 17 Dec 2026 05:21:06 +0000</pubDate>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
