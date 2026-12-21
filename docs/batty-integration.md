@@ -797,7 +797,7 @@ passing one `ClientRequests` to it and to its local tier.
 
 | Token | First Belfry | First Batty |
 |---|---|---|
-| `open/1` | the release after 0.2.5 (issue 0168) | not yet |
+| `open/1` | 0.3.0 (issue 0168) | 1.7.0 |
 
 ## Close codes
 
