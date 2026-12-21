@@ -52,7 +52,6 @@ check_variant() {
         "class $class < Formula"
         "  homepage \"https://belfry.sstools.co\""
         "  url \"https://belfry.sstools.co/downloads/$binary-cli-$version.zip\""
-        "  version \"$version\""
         "  sha256 \"$hash\""
         "    url \"https://belfry.sstools.co/downloads/$binary-cli.json\""
         "  depends_on macos: :sequoia"

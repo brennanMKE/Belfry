@@ -56,12 +56,14 @@ manifest_url="$BELFRY_SITE/downloads/$(basename "$manifest")"
 
 formula="$output/Formula/$binary.rb"
 mkdir -p "$(dirname "$formula")"
+# brew audit --strict calls a version that the url already names redundant.
+version_line=""
+[[ "$url" == *"-$version.zip" ]] || version_line=$'\n'"  version \"$version\""
 cat > "$formula" <<EOF
 class $class < Formula
   desc "$desc"
   homepage "$BELFRY_SITE"
-  url "$url"
-  version "$version"
+  url "$url"$version_line
   sha256 "$sha"
 
   livecheck do
