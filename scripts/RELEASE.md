@@ -316,7 +316,7 @@ quarantine what it installs, so the online Gatekeeper check of the unstapled bin
 - **The tap's name is the owner's decision.** Proposed: `brennanMKE/tap`, the GitHub repo
   `brennanMKE/homebrew-tap` (Homebrew adds the `homebrew-` prefix). It is one variable,
   `BELFRY_HOMEBREW_TAP` in `scripts/release-lib.sh`, used in what `homebrew-formula.sh` prints;
-  change it there and in this section. The repo doesn't exist yet.
+  change it there and in this section. Created 2026-12-20 with belfry 0.3.0.
 - **Creating and pushing the tap is the owner's** (or with the owner's go-ahead each time): it is
   public. The tap holds `Formula/belfry.rb` and, if a Beta CLI is published, `Formula/belfry-beta.rb`.
 - Don't push a formula before the zip's url returns 200: `brew install` would fail for everyone.
