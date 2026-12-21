@@ -444,7 +444,10 @@ struct Command {
             guard !parsed.has("schema") else { throw UsageError("--schema needs --set") }
             let current = try await fetch(id).status
             if json { return try current.map { try BelfryCLI.encode($0) } ?? "null\n" }
-            return current.map { "\($0.schema)\n\($0.body)\n" } ?? ""
+            guard let current else {
+                throw CLINotice(message: "no status set for terminal \(id); `\(context.cliName) diagnostics` shows the server")
+            }
+            return "\(current.schema)\n\(current.body)\n"
         }
         guard let schema = parsed.value("schema") else { throw UsageError("--set needs --schema <name>") }
         let body: Data

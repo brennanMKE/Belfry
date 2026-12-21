@@ -207,6 +207,12 @@ public struct CLIOutput: Sendable, Equatable {
     public var stdout: String { String(decoding: stdoutData, as: UTF8.self) }
 }
 
+/// A verb's success that also says one line on stderr (stdout and the exit code are unchanged).
+struct CLINotice: Error {
+    var message: String
+    var stdout: String = ""
+}
+
 /// A verb's failure: the exit code and the one line on stderr.
 public struct CLIFailure: Error {
     public var code: ExitCode
@@ -236,6 +242,8 @@ public enum BelfryCLI {
         }
         do {
             return CLIOutput(exitCode: .ok, stdoutData: try await dispatch(arguments, context: context), stderr: "")
+        } catch let notice as CLINotice {
+            return CLIOutput(exitCode: .ok, stdout: notice.stdout, stderr: "\(name): \(oneLine(notice.message))\n")
         } catch let failure as CLIFailure {
             return CLIOutput(exitCode: failure.code, stdout: failure.stdout, stderr: "\(name): \(oneLine(failure.message))\n")
         } catch let error as UsageError {

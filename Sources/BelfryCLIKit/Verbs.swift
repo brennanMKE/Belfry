@@ -109,7 +109,7 @@ public enum Verbs {
                  flags: [secretFile],
                  examples: ["belfry open https://example.com/login", "belfry open https://example.com --json || open https://example.com"],
                  changes: false, needsServer: true),
-        VerbSpec(name: "status", summary: "a process's status blob: show, set, clear (status secret); no id: the server's",
+        VerbSpec(name: "status", summary: "a process's status blob: show, set, clear (status secret); no id: this terminal's in a Belfry terminal, else the server's (`belfry diagnostics` always shows the server)",
                  usage: "belfry status [id] [--schema name --set <file|-> | --clear]",
                  flags: [FlagSpec("schema", value: "name", "the body's format, e.g. agora.agent/1"),
                          FlagSpec("set", value: "file|-", "the body, at most 16 KiB; - for stdin"),

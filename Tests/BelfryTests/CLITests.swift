@@ -409,7 +409,13 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["status", "--schema", "s", "--set", "/b"], env: env, files: ["/b": "x"]).exitCode == .ok)
         #expect(await fixture.run(["status", "--clear"], env: env).exitCode == .ok)
         #expect(await fixture.info(created.id)?.status == nil)
-        #expect(await fixture.run(["status", "--json"], env: env).stdout == "null\n")
+        let empty = await fixture.run(["status", "--json"], env: env)
+        #expect(empty.stdout == "null\n")
+        #expect(empty.stderr.isEmpty)
+        let bare = await fixture.run(["status"], env: env)
+        #expect(bare.exitCode == .ok)
+        #expect(bare.stdout.isEmpty)
+        #expect(bare.stderr == "belfry: no status set for terminal \(created.id); `belfry diagnostics` shows the server\n")
 
         let control = await fixture.run(["attention", "--level", "none"],
                                         env: ["BELFRY_TERMINAL_ID": created.id, "BELFRY_CONTROL_SECRET": created.secrets.control.value])
