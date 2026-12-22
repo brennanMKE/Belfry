@@ -27,7 +27,7 @@ No build step, no external scripts, fonts or trackers. Plain HTML, one styleshee
 - Every page repeats the same header and footer; change all eight when the navigation changes.
 - Claims must match what is built. Don't present Belfry as Mac-only: belfry-host and the CLI run
   on macOS and on aarch64 Linux (glibc). Linux is built from source (`scripts/linux/README.md`)
-  with no binary download; don't link one until it exists. Linux has no web UI, Bonjour, hand-off,
+  with no binary download; don't link one until it exists. Linux has no web UI, Bonjour,
   account binding or data services beyond Files: say so where it matters. Belfry.app is macOS
   only; label macOS-specific facts as macOS. No testimonials, numbers or prices that aren't real.
 - A new page goes in `sitemap.xml`, the header or footer navigation, and `llms.txt` if agents
