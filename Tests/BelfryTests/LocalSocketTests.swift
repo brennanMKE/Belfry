@@ -412,6 +412,7 @@ func rawRequest(_ path: String, _ method: HTTPMethod, _ target: String, client: 
         ShellProvider(configuration: .init(shell: "/bin/sh", loginShell: false,
                                            environment: ["PATH": path, "HOME": "/base-home", "TERM": "xterm-256color",
                                                          "LANG": "en_US.UTF-8",
+                                                         "BROWSER": "/base/belfry",
                                                          BelfryEnvironment.statusSecret: "base-status",
                                                          BelfryEnvironment.controlSecret: "base-control",
                                                          BelfryEnvironment.terminalID: "base-id"],
@@ -448,6 +449,13 @@ func rawRequest(_ path: String, _ method: HTTPMethod, _ target: String, client: 
         #expect(text.contains("[\(created.id)|\(created.terminal.number ?? -1)|\(created.secrets.status.value)|unset]"))
         #expect(!text.contains("base-"))
         #expect(!text.contains("forged"))
+    }
+
+    @Test func theBaseBrowserIsLeftOutButARequestedOneKept() async throws {
+        let (_, text) = try await echo(makeBaseProvider(), "${BROWSER-unset}")
+        #expect(text.contains("[unset]"))
+        let (_, kept) = try await echo(makeBaseProvider(), "${BROWSER-unset}", environment: ["BROWSER": "/client/open"])
+        #expect(kept.contains("[/client/open]"))
     }
 
     @Test func aBareProgramIsFoundOnTheBasePath() async throws {

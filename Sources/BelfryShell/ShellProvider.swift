@@ -397,12 +397,14 @@ public actor ShellProvider: LocalPTYProvider {
         return CreatedTerminal(terminal: info, secrets: secrets)
     }
 
-    /// A local create's environment (issue 0207): the base a shell gets, without Belfry's id,
-    /// number and secrets, with the request's values on top.
+    /// A local create.s environment (issue 0207): the base a shell gets, without Belfry.s id,
+    /// number and secrets, with the request.s values on top. `BROWSER` is left out too (issue
+    /// 0168): a local client such as Batty on this Mac answers no `open/1`, so `$BROWSER <url>`
+    /// would fail where the Mac.s own browser should open it.
     func createEnvironment(_ requested: [String: String]) -> [String: String] {
         var environment = configuration.environment
         for name in [BelfryEnvironment.terminalID, BelfryEnvironment.terminalNumber,
-                     BelfryEnvironment.statusSecret, BelfryEnvironment.controlSecret] {
+                     BelfryEnvironment.statusSecret, BelfryEnvironment.controlSecret, "BROWSER"] {
             environment[name] = nil
         }
         return environment.merging(requested) { _, request in request }
