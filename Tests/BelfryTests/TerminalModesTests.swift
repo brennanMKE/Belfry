@@ -361,6 +361,13 @@ struct ShellProviderModesTests {
         #expect(ShellProvider.handoffCaps(["a": 10, "b": 100, "c": 50], budget: 160) == [:])
         #expect(ShellProvider.handoffCaps(["a": 10, "b": 100, "c": 50], budget: 70) == ["b": 30, "c": 30])
         #expect(ShellProvider.handoffCaps(["a": 10, "b": 100, "c": 50], budget: 20) == ["a": 6, "b": 6, "c": 6])
+        // Ended terminals (oldest first) are cut to their floor before any running one is cut.
+        let sizes = ["a": 100, "b": 100, "c": 100]
+        #expect(ShellProvider.handoffCaps(sizes, ended: ["a", "b"], endedBytes: 10, budget: 300) == [:])
+        #expect(ShellProvider.handoffCaps(sizes, ended: ["a", "b"], endedBytes: 10, budget: 250) == ["a": 10])
+        #expect(ShellProvider.handoffCaps(sizes, ended: ["a", "b"], endedBytes: 10, budget: 150) == ["a": 10, "b": 10])
+        #expect(ShellProvider.handoffCaps(sizes, ended: ["a", "b"], endedBytes: 10, budget: 60) == ["a": 10, "b": 10, "c": 40])
+        #expect(ShellProvider.handoffCaps(sizes, ended: ["a", "b"], endedBytes: 10, budget: 15) == ["a": 5, "b": 5, "c": 5])
         let provider = makeProvider(handoffBudget: 4096)
         let first = try await run(provider, "printf '\\033[?2004h'; \(Self.flood)")
         let second = try await run(provider, Self.flood)

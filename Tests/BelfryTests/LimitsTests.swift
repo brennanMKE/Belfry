@@ -409,6 +409,19 @@ struct ForgetfulProvider: PTYProvider {
         #expect(EndedTerminalRetention(maxRecords: 3, maxTotalBytes: 30).evictions(ended).isEmpty)
     }
 
+    @Test func cutsTheOldestEndedBeforeEvictingAny() {
+        let ended = [(id: "a", bytes: 10), (id: "b", bytes: 10), (id: "c", bytes: 10)]
+        func cuts(_ retention: EndedTerminalRetention) -> EndedTerminalRetention.Cuts { retention.cuts(ended) }
+        #expect(cuts(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 3, maxTotalBytes: 30)) == .init())
+        #expect(cuts(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 3, maxTotalBytes: 24)) == .init(trims: ["a"]))
+        #expect(cuts(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 3, maxTotalBytes: 18)) == .init(trims: ["a", "b"]))
+        #expect(cuts(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 3, maxTotalBytes: 12)) == .init(trims: ["a", "b", "c"]))
+        #expect(cuts(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 3, maxTotalBytes: 8)) == .init(trims: ["b", "c"], evictions: ["a"]))
+        #expect(cuts(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 2, maxTotalBytes: 1000)) == .init(evictions: ["a"]))
+        #expect(cuts(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 2, maxTotalBytes: 14)) == .init(trims: ["b"], evictions: ["a"]))
+        #expect(EndedTerminalRetention().maxTotalBytes == 256 << 20)
+    }
+
     /// Runs three processes that each print 8 bytes and exit at once, one after another, and
     /// returns their ids and the provider.
     func runThree(_ retention: EndedTerminalRetention) async throws -> (ShellProvider, [String]) {
@@ -438,6 +451,18 @@ struct ForgetfulProvider: PTYProvider {
         // each) only the newest would fit.
         let (provider, ids) = try await runThree(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 100, maxTotalBytes: 8))
         #expect(await provider.terminals().map(\.id) == Array(ids.dropFirst()))
+    }
+
+    @Test func overTheBudgetCutsTheOldestEndedAndKeepsEveryRecord() async throws {
+        // Three hold 24 > 20: cutting the oldest to 4 bytes brings them to 20, so none is evicted.
+        let (provider, ids) = try await runThree(EndedTerminalRetention(scrollbackBytes: 4, maxRecords: 100, maxTotalBytes: 20))
+        #expect(await provider.terminals().map(\.id) == ids)
+        let oldest = try await provider.outputTail(ids[0], maxBytes: 1024)
+        #expect(oldest.bytes == Data("efgh".utf8) && oldest.truncated)
+        for id in ids.dropFirst() {
+            let tail = try await provider.outputTail(id, maxBytes: 1024)
+            #expect(tail.bytes == Data("abcdefgh".utf8) && !tail.truncated)
+        }
     }
 }
 

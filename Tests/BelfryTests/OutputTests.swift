@@ -280,9 +280,21 @@ let sampleOutput = Data(("\u{1B}]0;build\u{07}\u{1B}[1;32mok\u{1B}[0m caf\u{E9}\
             while let terminals = await updates.next(),
                   terminals.first(where: { $0.id == created.id })?.state != .exited(code: 0) {}
             let tail = try await provider.outputTail(created.id, maxBytes: 1024)
-            #expect(tail.bytes == Data("efgh".utf8) && tail.truncated && tail.state == .exited(code: 0))
+            #expect(tail.bytes == Data("abcdefgh".utf8) && !tail.truncated && tail.state == .exited(code: 0))
         }
         await #expect(throws: PTYProviderError.notFound(ids[0])) { _ = try await provider.outputTail(ids[0], maxBytes: 1) }
+    }
+
+    @Test func anEndedTerminalKeepsTheOutputARunningOneDoes() async throws {
+        let (changes, changed) = AsyncStream<[TerminalInfo]>.makeStream()
+        let provider = makeProvider(scrollbackLimit: 256 << 10, onChange: { changed.yield($0) })
+        var updates = changes.makeAsyncIterator()
+        let created = try await provider.create(CreateTerminalRequest(command: "head -c 307200 /dev/zero | tr '\\0' a"), for: client)
+        while let terminals = await updates.next(),
+              terminals.first(where: { $0.id == created.id })?.state != .exited(code: 0) {}
+        let tail = try await provider.outputTail(created.id, maxBytes: 1 << 20)
+        #expect(tail.bytes.count > 64 << 10 && tail.bytes.count <= 256 << 10 && tail.truncated)
+        #expect(tail.bytes.allSatisfy { $0 == UInt8(ascii: "a") })
     }
 
     @Test func aTrimmedRunningBufferIsTruncated() async throws {

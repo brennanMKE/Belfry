@@ -876,7 +876,9 @@ about 2 s more to write, read and decode it, against 0.4 s to encode 256 MiB and
 rest. Past the budget the largest scrollbacks are cut, in the
 state only, to an equal share of what the smaller ones leave (newest output kept, modes followed
 through the cut). Nothing is cut at the default 4 MiB with up to 64 terminals; with 16 MiB, after a
-hand-off a `since` may come back `truncated` sooner. A cancelled hand-off loses nothing.
+hand-off a `since` may come back `truncated` sooner. Over the budget, ended terminals are cut
+first, oldest first, to their last 64 KiB, and the equal share applies only if that is not enough
+(issue 0241). A cancelled hand-off loses nothing.
 
 ## Client requests (issue 0168)
 
@@ -2194,11 +2196,18 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
   `GET /v1/device` (`DeviceInfo.usage`), in `CreatedTerminal.usage` (after this create), in every
   429 body, and on the local tier at `GET /v1/local/usage` (per `Belfry-Client`). Older servers
   send none (nil).
-- **Ended records.** When a terminal exits, `ShellProvider` trims its scrollback to the last
-  64 KiB, and keeps at most 256 ended records or 64 MiB of ended scrollback in all, evicting the
-  oldest ended first. Eviction is forgetting: it leaves the list, lookups and `forget` answer 404
-  (treat as forgotten). `EndedTerminalRetention` (BelfryServer) has the defaults and
-  `evictions(_:)` for other providers; BattyHost should do the same.
+- **Ended records (issue 0241).** An ended terminal keeps the output a running one does
+  (`ServerInfo.outputKeptBytes`, 4 MiB by default), until it is forgotten or evicted, so a build
+  that ends while the client's Mac sleeps can still be read in full. `ShellProvider` keeps at most
+  256 ended records and 256 MiB of ended scrollback in all (`EndedTerminalRetention`: fixed in the
+  build, not a `limits.json` setting). Past 256 records the oldest ended are evicted. Past 256 MiB
+  the oldest ended are first cut to their last 64 KiB (`scrollbackBytes`; a `since` into the cut
+  part comes back `truncated`), and only when that is not enough is the oldest evicted. At the
+  defaults 64 ended terminals keep all 4 MiB, and 256 fit at 64 KiB or more each. Eviction is
+  forgetting: it leaves the list, lookups and `forget` answer 404 (treat as forgotten).
+  `EndedTerminalRetention` (BelfryServer) has the defaults and `cuts(_:)` (cut, then evict) for
+  other providers (`evictions(_:)` evicts without cutting); BattyHost should do the same. Ended
+  records live in memory: one survives a restart only through a hand-off (see "Output kept").
 - **Server API.** `TerminalLimits(activePerCreator: 64, agentPerCreator: 16, activeServer: 128,
   createRate: .init(perMinute: 6, burst: 3), serverCreateRate: .init(perMinute: 30, burst: 10),
   maxObservers: 8)` in `BelfryServer.Configuration.limits`, `BelfryLocalServer.Configuration.limits`
@@ -3144,6 +3153,14 @@ revision of https://github.com/brennanMKE/Belfry.
 - 2026-12-22 (#0250): a superproject's `git/1` status is rescanned when a submodule commits,
   stages or switches without touching its files (its `index`, `HEAD` and refs under
   `.git/modules/` now count). Wire: no change. **Batty changes:** none.
+- 2026-12-23 (#0241): an ended terminal keeps the output a running one does
+  (`ServerInfo.outputKeptBytes`, 4 MiB by default) instead of its last 64 KiB. Ended scrollback in
+  all is capped at 256 MiB (was 64 MiB); past it the oldest ended terminals are cut to their last
+  64 KiB before any is evicted. A hand-off over its 256 MiB budget cuts ended terminals the same
+  way before it cuts running ones. See "Limits", "Ended records". New API:
+  `EndedTerminalRetention.cuts(_:)` and `Cuts`; `maxTotalBytes` defaults to 256 MiB. Wire:
+  unchanged. **Batty changes:** none needed; an ended terminal's `output` and `since` now reach
+  as far back as a running one's.
 
 ## Later: multiplexed connection
 

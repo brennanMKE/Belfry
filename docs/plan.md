@@ -210,8 +210,8 @@ brings the web UI forward from phase 4, with browser control included; its secur
   connection's client certificate, checked against the store on every request (0007).
 - Resources are bounded (0020): running terminals per creator (64 since 0171, changeable by the server's user; of which 16 agents) and per
   server (128), a create rate per creator (6/min, burst 3) and per server (30/min, burst 10), 8
-  observers per terminal, and ended records (64 KiB of scrollback each, at most 256 or 64 MiB, oldest
-  evicted). Refusals are 429 with the limit and the caller's usage, or 503 at the provider's own
+  observers per terminal, and ended records (the same output kept as a running terminal, at most
+  256 or 256 MiB, the oldest cut to 64 KiB before any is evicted; 0241). Refusals are 429 with the limit and the caller's usage, or 503 at the provider's own
   ceiling; never 403. `purpose: agent` is client-asserted, so its sub-limit is a budget, not a
   boundary. Contract: docs/batty-integration.md, "Limits".
 - A security review of pairing and the server is required before anything ships outside Beta.

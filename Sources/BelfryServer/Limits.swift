@@ -331,22 +331,61 @@ struct TokenBucket {
     }
 }
 
-/// How long a provider keeps ended terminals. When one exits its scrollback is trimmed to the
-/// last `scrollbackBytes`; past `maxRecords` ended records or `maxTotalBytes` of ended scrollback,
-/// the oldest ended ones are evicted, which is the same as forgetting them (gone from the list,
-/// `404` after). Running terminals are never evicted.
+/// How long a provider keeps ended terminals (issue 0241). An ended terminal keeps the output a
+/// running one does. Past `maxRecords` ended records the oldest ended ones are evicted; past
+/// `maxTotalBytes` of ended scrollback the oldest ended ones are first cut to their last
+/// `scrollbackBytes`, and only when that is not enough evicted, oldest first. Evicting is the same
+/// as forgetting (gone from the list, `404` after). Running terminals are never evicted.
 public struct EndedTerminalRetention: Sendable, Equatable {
     public var scrollbackBytes: Int
     public var maxRecords: Int
     public var maxTotalBytes: Int
 
-    public init(scrollbackBytes: Int = 64 * 1024, maxRecords: Int = 256, maxTotalBytes: Int = 64 << 20) {
+    public init(scrollbackBytes: Int = 64 * 1024, maxRecords: Int = 256, maxTotalBytes: Int = 256 << 20) {
         self.scrollbackBytes = scrollbackBytes
         self.maxRecords = maxRecords
         self.maxTotalBytes = maxTotalBytes
     }
 
-    /// The ids to evict from `ended` (oldest first, with each one's scrollback size).
+    /// What to cut and evict to bring `ended` within these limits.
+    public struct Cuts: Sendable, Equatable {
+        /// Ended terminals to cut to their last `scrollbackBytes`, oldest first.
+        public var trims: [String]
+        /// Ended terminals to evict, oldest first.
+        public var evictions: [String]
+
+        public init(trims: [String] = [], evictions: [String] = []) {
+            self.trims = trims
+            self.evictions = evictions
+        }
+    }
+
+    /// The cuts for `ended` (oldest first, with each one's scrollback size): the oldest past
+    /// `maxRecords` are evicted; then, while the rest hold more than `maxTotalBytes`, the oldest
+    /// are cut to `scrollbackBytes`, and if that is not enough, the oldest are evicted.
+    public func cuts(_ ended: [(id: String, bytes: Int)]) -> Cuts {
+        var cuts = Cuts()
+        let excess = max(0, ended.count - maxRecords)
+        cuts.evictions = ended.prefix(excess).map(\.id)
+        var kept = Array(ended.dropFirst(excess))
+        var total = kept.reduce(0) { $0 + $1.bytes }
+        let floor = max(0, scrollbackBytes)
+        for index in kept.indices where total > maxTotalBytes && kept[index].bytes > floor {
+            total -= kept[index].bytes - floor
+            kept[index].bytes = floor
+            cuts.trims.append(kept[index].id)
+        }
+        for record in kept where total > maxTotalBytes {
+            cuts.evictions.append(record.id)
+            total -= record.bytes
+        }
+        let evicted = Set(cuts.evictions)
+        cuts.trims.removeAll { evicted.contains($0) }
+        return cuts
+    }
+
+    /// The ids to evict from `ended` (oldest first, with each one's scrollback size), without
+    /// cutting any first; `cuts(_:)` cuts before it evicts.
     public func evictions(_ ended: [(id: String, bytes: Int)]) -> [String] {
         var count = ended.count
         var total = ended.reduce(0) { $0 + $1.bytes }

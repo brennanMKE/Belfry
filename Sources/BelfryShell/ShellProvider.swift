@@ -731,7 +731,9 @@ public actor ShellProvider: LocalPTYProvider {
             sessions[id] = session
         }
         var terminals: [HandoffState.Terminal] = []
-        let caps = Self.handoffCaps(sessions.mapValues(\.scrollback.count), budget: configuration.handoffScrollbackBudget)
+        let caps = Self.handoffCaps(sessions.mapValues(\.scrollback.count), ended: endedOldestFirst(),
+                                    endedBytes: configuration.endedRetention.scrollbackBytes,
+                                    budget: configuration.handoffScrollbackBudget)
         for live in sessions.values.sorted(by: { $0.info.createdAt < $1.info.createdAt }) {
             // Only the state is cut to the budget: if the hand-off doesn't happen, nothing is lost.
             var session = live
@@ -1033,7 +1035,6 @@ public actor ShellProvider: LocalPTYProvider {
             Self.releaseControl(&session)
             Self.updateCounts(&session)
             trimScrollback(&session)
-            Self.keepNewest(configuration.endedRetention.scrollbackBytes, of: &session)
             exits += 1
             session.endedOrder = exits
             logger.notice("\(LogText.terminalExited(id, code: code, seconds: Int(runtime / 1000)), privacy: .public)")
@@ -1067,6 +1068,22 @@ public actor ShellProvider: LocalPTYProvider {
         session.modes.feed(session.scrollback.prefix(drop))
         session.scrollback = Data(session.scrollback.dropFirst(drop))
         session.trimmed = true
+    }
+
+    /// `handoffCaps(_:budget:)`, after first cutting the `ended` terminals (oldest first) to
+    /// `endedBytes` until the total fits (issue 0241): a running terminal's output is worth more.
+    static func handoffCaps(_ sizes: [String: Int], ended: [String], endedBytes: Int, budget: Int) -> [String: Int] {
+        var sizes = sizes
+        var total = sizes.values.reduce(0, +)
+        var caps: [String: Int] = [:]
+        let floor = max(0, endedBytes)
+        for id in ended where total > budget {
+            guard let size = sizes[id], size > floor else { continue }
+            caps[id] = floor
+            sizes[id] = floor
+            total -= size - floor
+        }
+        return caps.merging(handoffCaps(sizes, budget: budget)) { min($0, $1) }
     }
 
     /// The cap for each scrollback in `sizes` that a hand-off must cut so they total at most
@@ -1165,15 +1182,26 @@ public actor ShellProvider: LocalPTYProvider {
         return sample
     }
 
-    /// Forgets the oldest ended terminals past `endedRetention`.
+    /// Brings ended terminals within `endedRetention`: cuts the oldest ones' output, then forgets
+    /// the oldest.
     private func evictEnded() {
-        let ended = sessions.values.compactMap { session in session.endedOrder.map { (session.info.id, $0, session.scrollback.count) } }
-            .sorted { $0.1 < $1.1 }
-            .map { (id: $0.0, bytes: $0.2) }
-        for id in configuration.endedRetention.evictions(ended) {
+        let retention = configuration.endedRetention
+        let cuts = retention.cuts(endedOldestFirst().map { (id: $0, bytes: sessions[$0]?.scrollback.count ?? 0) })
+        for id in cuts.trims {
+            guard var session = sessions.removeValue(forKey: id) else { continue }
+            Self.keepNewest(retention.scrollbackBytes, of: &session)
+            sessions[id] = session
+        }
+        for id in cuts.evictions {
             sessions[id] = nil
             logger.notice("\(LogText.terminalForgotten(id, evicted: true), privacy: .public)")
         }
+    }
+
+    private func endedOldestFirst() -> [String] {
+        sessions.values.compactMap { session in session.endedOrder.map { (session.info.id, $0) } }
+            .sorted { $0.1 < $1.1 }
+            .map(\.0)
     }
 
     private func changed() {
