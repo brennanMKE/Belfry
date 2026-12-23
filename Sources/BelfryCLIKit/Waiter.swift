@@ -60,7 +60,10 @@ struct Waiter {
             timer.cancel()
             quietTimer?.cancel()
             sink.finish()
-            await stream.close()
+            // Outside this task: a wait on several terminals cancels the losers, and a socket
+            // stream closed from a cancelled task took 5 s to return.
+            let stream = stream
+            await Task { await stream.close() }.value
         }
 
         do {

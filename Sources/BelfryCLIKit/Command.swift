@@ -318,32 +318,93 @@ struct Command {
         }
     }
 
+    /// At most this many terminals in one `wait` (issue 0209): each is one observer stream.
+    static let maxWaitTerminals = 64
+
+    /// One id waits as before. Several ids, or a `--label`/`--tag` filter resolved once at the
+    /// start, wait concurrently: the first to meet the condition wins (or, with `--all`, every one
+    /// must), and the answer names it.
     func wait() async throws -> String {
-        try noExtraPositionals(1)
-        let id = try terminalID(parsed.positionals.first)
+        if parsed.sawSeparator { throw UsageError("unexpected --") }
         let conditions = ["exit", "attention", "match", "quiet"].filter(parsed.has)
         guard conditions.count == 1 else { throw UsageError("wait needs one of --exit, --attention, --match, --quiet") }
-        let regex = try parsed.value("match").map { pattern in
-            do { return try NSRegularExpression(pattern: pattern) } catch { throw UsageError("--match: invalid regex") }
-        }
+        let pattern = parsed.value("match")
+        if let pattern, (try? NSRegularExpression(pattern: pattern)) == nil { throw UsageError("--match: invalid regex") }
         let quiet = try duration("quiet")
         let limit = try timeout()
+        let filter = TerminalFilter(labels: try labels(parsed.all("label"), flag: "--label"),
+                                    tags: try tags(parsed.all("tag"), flag: "--tag"))
+        let max = Self.maxWaitTerminals
+        var ids: [String]
+        if !filter.isEmpty {
+            guard parsed.positionals.isEmpty else { throw UsageError("give ids or --label/--tag, not both") }
+            let exit = parsed.has("exit")
+            ids = try await client.terminals(filter).filter { exit || $0.state == .running }.map(\.id)
+            guard !ids.isEmpty else {
+                let what = filter.queryItems.map { "--\($0.name) \($0.value)" }.joined(separator: " ")
+                throw CLIFailure(code: .notFound, message: "no \(exit ? "" : "running ")terminal matches \(what)")
+            }
+            guard ids.count <= max else { throw UsageError("\(ids.count) terminals match; wait takes at most \(max)") }
+        } else {
+            ids = []
+            for id in parsed.positionals where !ids.contains(id) { ids.append(id) }
+            guard ids.count <= max else { throw UsageError("wait takes at most \(max) ids") }
+            if ids.isEmpty { ids = [try terminalID(nil)] }
+        }
+        let all = parsed.has("all")
+        if ids.count == 1 && filter.isEmpty && !all {
+            return try line(try await waitOne(ids[0], pattern: pattern, quiet: quiet, limit: limit), id: ids[0], named: false)
+        }
 
+        let fired = try await withThrowingTaskGroup(of: (Int, WaitOutcome).self) { group in
+            for (index, id) in ids.enumerated() {
+                group.addTask { (index, try await waitNaming(id, pattern: pattern, quiet: quiet, limit: limit)) }
+            }
+            defer { group.cancelAll() }
+            var outcomes = [WaitOutcome?](repeating: nil, count: ids.count)
+            while let (index, outcome) = try await group.next() {
+                if !all { return [(ids[index], outcome)] }
+                outcomes[index] = outcome
+            }
+            return zip(ids, outcomes).compactMap { id, outcome in outcome.map { (id, $0) } }
+        }
+        if json {
+            let results = fired.map { waitResult($0.1, id: $0.0) }
+            return try all ? BelfryCLI.encode(results) : BelfryCLI.encode(results[0])
+        }
+        return try fired.map { try line($0.1, id: $0.0, named: true) }.joined()
+    }
+
+    /// `waitOne`, with a failure that would end a wait on several terminals saying which one.
+    private func waitNaming(_ id: String, pattern: String?, quiet: Duration?, limit: Duration) async throws -> WaitOutcome {
+        do {
+            let outcome = try await waitOne(id, pattern: pattern, quiet: quiet, limit: limit)
+            if case .failed(let message) = outcome { throw CLIFailure(code: .failed, message: "\(id): \(message)") }
+            return outcome
+        } catch LocalTierError.refused(let why) {
+            throw CLIFailure(code: .failed, message: "\(id): \(why)")
+        } catch LocalTierError.failed(let why) {
+            throw CLIFailure(code: .failed, message: "\(id): \(why)")
+        }
+    }
+
+    private func waitOne(_ id: String, pattern: String?, quiet: Duration?, limit: Duration) async throws -> WaitOutcome {
+        let regex = try pattern.map { try NSRegularExpression(pattern: $0) }
         let current = try await fetch(id)
-        if parsed.has("exit"), case .exited(let code) = current.state { return try report(.exited(code), id: id) }
-        if parsed.has("attention"), current.attention.level != .none { return try report(.attention(current.attention), id: id) }
+        if parsed.has("exit"), case .exited(let code) = current.state { return .exited(code) }
+        if parsed.has("attention"), current.attention.level != .none { return .attention(current.attention) }
 
         let stream: any LocalTierStream
         do {
             stream = try await client.attach(id, role: .observer, secret: nil)
         } catch LocalTierError.refused(let why) {
             // It may have exited between the check above and the attach.
-            if parsed.has("exit"), case .exited(let code) = try await fetch(id).state { return try report(.exited(code), id: id) }
+            if parsed.has("exit"), case .exited(let code) = try await fetch(id).state { return .exited(code) }
             throw LocalTierError.refused(why)
         }
         var live = false
         var recent = ""
-        let outcome = try await Waiter(stream: stream, sleep: context.sleep, timeout: limit, quiet: quiet).run(
+        return try await Waiter(stream: stream, sleep: context.sleep, timeout: limit, quiet: quiet).run(
             start: {},
             decide: { event in
                 switch event {
@@ -371,25 +432,30 @@ struct Command {
                     return .keepWaiting
                 }
             })
-        return try report(outcome, id: id)
     }
 
-    private func report(_ outcome: WaitOutcome, id: String) throws -> String {
+    private func waitResult(_ outcome: WaitOutcome, id: String) -> WaitResult {
         switch outcome {
-        case .exited(let code):
-            return json ? try BelfryCLI.encode(WaitResult(id: id, event: "exit", code: code)) : "exited \(code)\n"
-        case .attention(let attention):
-            if json { return try BelfryCLI.encode(WaitResult(id: id, event: "attention", attention: attention)) }
-            return "attention \(Format.attention(attention))\n"
-        case .matched(let text):
-            return json ? try BelfryCLI.encode(WaitResult(id: id, event: "match", text: text)) : "matched \(Format.oneLine(text))\n"
-        case .quiet:
-            return json ? try BelfryCLI.encode(WaitResult(id: id, event: "quiet")) : "quiet\n"
-        case .failed(let message):
-            throw CLIFailure(code: .failed, message: message)
-        case .acked:
-            throw CLIFailure(code: .failed, message: "unexpected wait result")
+        case .exited(let code): WaitResult(id: id, event: "exit", code: code)
+        case .attention(let attention): WaitResult(id: id, event: "attention", attention: attention)
+        case .matched(let text): WaitResult(id: id, event: "match", text: text)
+        case .quiet, .acked, .failed: WaitResult(id: id, event: "quiet")
         }
+    }
+
+    /// One wait's answer: the event alone for one id, as always; after the id when there are several.
+    private func line(_ outcome: WaitOutcome, id: String, named: Bool) throws -> String {
+        let text: String
+        switch outcome {
+        case .exited(let code): text = "exited \(code)"
+        case .attention(let attention): text = "attention \(Format.attention(attention))"
+        case .matched(let match): text = "matched \(Format.oneLine(match))"
+        case .quiet: text = "quiet"
+        case .failed(let message): throw CLIFailure(code: .failed, message: message)
+        case .acked: throw CLIFailure(code: .failed, message: "unexpected wait result")
+        }
+        if json && !named { return try BelfryCLI.encode(waitResult(outcome, id: id)) }
+        return (named ? id + " " : "") + text + "\n"
     }
 
     func attention() async throws -> String {

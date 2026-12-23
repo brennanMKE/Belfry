@@ -91,13 +91,17 @@ public enum Verbs {
                             "belfry send t3 -- '-n'"],
                  changes: true, needsServer: true),
         VerbSpec(name: "wait", summary: "block until exit, attention, a match or quiet; never polls",
-                 usage: "belfry wait [id] (--exit | --attention | --match <regex> | --quiet <seconds>) [--timeout s]",
+                 usage: "belfry wait [id...] [--label k=v]... [--tag name]... (--exit | --attention | --match <regex> | --quiet <seconds>) [--all] [--timeout s]",
                  flags: [FlagSpec("exit", "until it exits; prints the code"),
                          FlagSpec("attention", "until it asks for attention"),
                          FlagSpec("match", value: "regex", "until new output matches (ANSI stripped)"),
                          FlagSpec("quiet", value: "seconds", "until no output for this long"),
+                         FlagSpec("label", value: "k=v", repeats: true, "every process with this label, instead of ids"),
+                         FlagSpec("tag", value: "name", repeats: true, "every process with this tag, instead of ids"),
+                         FlagSpec("all", "until every one has; else the first"),
                          timeout],
-                 examples: ["belfry wait t3 --exit --timeout 600", "belfry wait t3 --match 'PASS|FAIL'"],
+                 examples: ["belfry wait t3 --exit --timeout 600", "belfry wait t3 --match 'PASS|FAIL'",
+                            "belfry wait --tag claude --attention --timeout 3600"],
                  changes: false, needsServer: true),
         VerbSpec(name: "attention", summary: "ask a person in, or clear it (status secret)",
                  usage: "belfry attention [id] --level none|question|approval|review [--reason text]",
@@ -392,6 +396,15 @@ public enum Verbs {
                 "Terminals of the Project left running without a run are refused unless adopted (--adopt, runs",
                 "nothing). status lists every running Project, or one's terminals; end shows them and asks first.",
                 "Names, folders and commands are shown with control characters made visible.",
+            ].map { renamed($0, cli: cli) }
+        }
+        if verb.name == "wait" {
+            lines += [
+                "With several ids, or --label/--tag, it waits on them all at once (at most 64) and returns on the",
+                "first to meet the condition, printing its id before the event (--json: that one's {id, event, ...});",
+                "--all waits for every one (one line each; --json: an array). A filter picks the matching processes",
+                "once, at the start (running ones, but for --exit): processes made later are not watched. One that",
+                "is unknown, forgotten, not visible or exits (but for --exit) ends the wait with an error naming it.",
             ].map { renamed($0, cli: cli) }
         }
         if verb.name == "status" {

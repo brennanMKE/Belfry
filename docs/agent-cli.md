@@ -47,7 +47,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `create [--label k=v]... [--tag name]... [--description text] [--display name] [--controller creator-only] [--cwd dir] -- argv...` | local spawn, verbatim argv/cwd, in the host's base environment with `--env K=V`... (or the CLI's own env with `--env-inherit`) on top (issue 0207). Prints the id |
 | `output [id] [--lines N \| --bytes N] [--raw]` | recent output, plain text, through `GET /v1/terminals/{id}/output` (issue 0022): never attaches, works after exit; `--raw` writes the buffer's bytes unaltered |
 | `send [id] <text> [--enter] [--stdin]` | an `input` frame; returns after `inputAck`, which means written, not acted on |
-| `wait [id] (--exit \| --attention \| --match <regex> \| --quiet <seconds>) [--timeout s]` | blocks on stream frames, never polls |
+| `wait [id...] [--label k=v]... [--tag name]... (--exit \| --attention \| --match <regex> \| --quiet <seconds>) [--all] [--timeout s]` | blocks on stream frames, never polls; several ids or a filter return on the first to meet it, naming it (issue 0209) |
 | `attention [id] --level none\|question\|approval\|review [--reason text]` | posts attention |
 | `open <url>` | asks the client in control of this terminal to open an http(s) link on its device (issue 0168); exit 0 only when opened, 1 otherwise so the caller can fall back |
 | `status [id] --set <json-file \| ->` | posts the opaque status blob |
@@ -84,6 +84,17 @@ annotate.
 - `wait --match` matches only output that arrives after the wait starts (ANSI stripped), so an
   earlier run's text never satisfies it; `--quiet` counts from the end of the replay. `--timeout`
   defaults to 60 s on `wait` and `send`.
+- `wait` on several terminals (issue 0209): give up to 64 ids, or `--label k=v` / `--tag name`
+  (not both). It watches them all at once, one observer stream each, and returns on the first
+  to meet the condition: the text line puts its id first (`t4 attention question: push?`),
+  `--json` is that one's `{id, event, ...}`. `--all` waits until every one has (one line each in
+  the order given; `--json` an array). A filter is resolved once, at the start, to the matching
+  terminals the caller can see (running ones, except with `--exit`); terminals created later are
+  not watched, so rerun the wait to pick them up. No match is exit 3. A terminal that is unknown,
+  forgotten or not visible ends the wait with exit 3 naming it (`no terminal t9`); one that exits
+  while waited on for anything but `--exit` ends it with exit 1 (`t4: the process exited`). One
+  id, or none (`$BELFRY_TERMINAL_ID`), prints exactly what it always has. More than 64 ids, or a
+  filter matching more than 64, is a usage error. `--timeout` covers the whole wait (exit 4).
 - `send` attaches as controller, so it demotes the current controller (a Batty view, say) to
   observer, as any controller attach does.
 - `output --since-replay` was left out: the replay snapshot is all a one-shot call can see.
@@ -154,7 +165,7 @@ annotate.
   `belfry context` says so.
 - `--json` results: `list` an array of `TerminalInfo`; `info` and `create` one `TerminalInfo`;
   `output` `TerminalOutput` `{id, state, lastOutputAt?, truncated, text}`; `send` `{id, bytes}`; `wait` `{id, event: exit|attention|match|quiet,
-  code?, attention?, text?}`; `attention` the `TerminalAttention`; `open` the `OpenLinkResponse` `{answer, token, client?}`; `status` the `TerminalStatus`
+  code?, attention?, text?}` (with `--all` an array of them); `attention` the `TerminalAttention`; `open` the `OpenLinkResponse` `{answer, token, client?}`; `status` the `TerminalStatus`
   or `null`; `label` `{labels}`; `tag` `{tags}`; `describe` `{description}` (null when none); `signal` `{id, signal}`; `close`, `forget` `{id}`.
 - `open <url>` (issue 0168) asks the client in control of the terminal in `BELFRY_TERMINAL_ID`
   (Batty on the user's laptop, say) to open an http or https link there, with the status secret
@@ -563,6 +574,18 @@ belfry send <id> 'text' --enter             # type, then Return
 belfry wait <id> --quiet 10 --timeout 600   # no output for 10 s; exit 4 on timeout (default 60 s)
 belfry close <id>; belfry forget <id>
 ```
+
+Watch every agent terminal for attention with one wait (issue 0209), then bring the person in:
+
+```bash
+belfry wait --tag claude --attention --timeout 3600 --json
+# {"attention":{"level":"question","reason":"push to main?"},"event":"attention","id":"t4"}
+```
+
+It returns on the first `--tag claude` terminal to ask, naming it, so read its output (`belfry
+output t4`), then clear or answer it and wait again. The tag is resolved when the wait starts:
+an agent started afterwards is watched from the next wait. Exit 4 means no one asked within the
+timeout; exit 1 naming a terminal means that agent exited.
 
 - **Without an id**, `output`, `send`, `wait`, `info`, `attention`, `close` and the other verbs that
   take one act on `$BELFRY_TERMINAL_ID`: run inside a Belfry terminal, `belfry close` ends the

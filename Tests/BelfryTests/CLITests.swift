@@ -105,9 +105,10 @@ final class CLIFixture: Sendable {
     }
 
     /// Creates a terminal as `client` and returns it with its secrets.
-    func create(client: String = "kolo", policy: ControllerPolicy = .any, labels: [String: String] = [:]) async throws -> CreatedTerminal {
+    func create(client: String = "kolo", policy: ControllerPolicy = .any, labels: [String: String] = [:],
+                tags: [String] = []) async throws -> CreatedTerminal {
         try await provider.createLocal(LocalCreateRequest(arguments: ["claude"], displayName: "claude", labels: labels,
-                                                          controllerPolicy: policy), for: .local(client))
+                                                          controllerPolicy: policy, tags: tags), for: .local(client))
     }
 
     func info(_ id: String) async -> TerminalInfo? { await provider.info(id) }
@@ -161,7 +162,7 @@ final class CLIFixture: Sendable {
         let wait = try #require(verbs?.first { $0["name"] as? String == "wait" })
         #expect(Set(wait.keys) == ["name", "summary", "usage", "flags", "examples", "changes"])
         let flagNames = (wait["flags"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
-        #expect(flagNames == ["exit", "attention", "match", "quiet", "timeout"])
+        #expect(flagNames == ["exit", "attention", "match", "quiet", "label", "tag", "all", "timeout"])
         #expect(verbs?.first { $0["name"] as? String == "send" }?["changes"] as? Bool == true)
     }
 
@@ -566,5 +567,108 @@ final class CLIFixture: Sendable {
         #expect(await fixture.run(["wait", created.id, "--exit", "--attention"]).exitCode == .usage)
         #expect(await fixture.run(["wait", created.id, "--quiet", "0"]).exitCode == .usage)
         #expect(await fixture.run(["wait", "nope", "--exit"]).exitCode == .notFound)
+    }
+}
+
+/// Issue 0209: one wait on several terminals.
+@Suite(.timeLimit(.minutes(1))) struct CLIWaitSeveralTests {
+    func ask(_ fixture: CLIFixture, _ created: CreatedTerminal) async -> ExitCode {
+        let env = ["BELFRY_STATUS_SECRET": created.secrets.status.value]
+        return await fixture.run(["attention", created.id, "--level", "review", "--reason", "done"], env: env).exitCode
+    }
+
+    @Test(arguments: CLITransport.allCases) func theFirstToMeetItWinsAndIsNamed(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
+        let (a, b, c) = (try await fixture.create(), try await fixture.create(), try await fixture.create())
+        async let waited = fixture.run(["wait", a.id, b.id, c.id, "--attention", "--json"])
+        var attached = fixture.attached.makeAsyncIterator()
+        var seen: Set<String> = []
+        for _ in 0..<3 { seen.insert(try #require(await attached.next())) }
+        #expect(seen == [a.id, b.id, c.id])
+        #expect(await ask(fixture, b) == .ok)
+        let result = await waited
+        #expect(result.exitCode == .ok)
+        #expect(result.stdout == #"{"attention":{"level":"review","reason":"done"},"event":"attention","id":"\#(b.id)"}"# + "\n")
+        let text = await fixture.run(["wait", a.id, b.id, "--attention"])
+        #expect(text.stdout == "\(b.id) attention review: done\n")
+    }
+
+    @Test(arguments: CLITransport.allCases) func allWaitsForEveryOne(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
+        let (a, b) = (try await fixture.create(), try await fixture.create())
+        async let waited = fixture.run(["wait", a.id, b.id, "--exit", "--all"])
+        var attached = fixture.attached.makeAsyncIterator()
+        for _ in 0..<2 { _ = await attached.next() }
+        #expect(await fixture.run(["close", b.id]).exitCode == .ok)
+        #expect(await fixture.run(["close", a.id]).exitCode == .ok)
+        let result = await waited
+        #expect(result.exitCode == .ok)
+        #expect(result.stdout == "\(a.id) exited 0\n\(b.id) exited 0\n")
+        let json = await fixture.run(["wait", a.id, b.id, "--exit", "--all", "--json"])
+        #expect(json.stdout == #"[{"code":0,"event":"exit","id":"\#(a.id)"},{"code":0,"event":"exit","id":"\#(b.id)"}]"# + "\n")
+        let one = await fixture.run(["wait", a.id, "--exit", "--all", "--json"])
+        #expect(one.stdout == #"[{"code":0,"event":"exit","id":"\#(a.id)"}]"# + "\n")
+    }
+
+    @Test(arguments: CLITransport.allCases) func aFilterPicksTheMatchingProcessesAtTheStart(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
+        let a = try await fixture.create(tags: ["claude"])
+        let b = try await fixture.create(tags: ["claude"])
+        let other = try await fixture.create()
+        async let waited = fixture.run(["wait", "--tag", "claude", "--attention"])
+        var attached = fixture.attached.makeAsyncIterator()
+        var seen: Set<String> = []
+        for _ in 0..<2 { seen.insert(try #require(await attached.next())) }
+        #expect(seen == [a.id, b.id])
+        #expect(await ask(fixture, other) == .ok)
+        #expect(await ask(fixture, b) == .ok)
+        let result = await waited
+        #expect(result.stdout == "\(b.id) attention review: done\n")
+
+        let build = try await fixture.create(labels: ["role": "build"])
+        try await fixture.provider.terminate(build.id, by: .local("kolo"))
+        #expect(await fixture.run(["wait", "--label", "role=build", "--exit"]).stdout == "\(build.id) exited 0\n")
+        let none = await fixture.run(["wait", "--label", "role=build", "--attention"])
+        #expect(none.exitCode == .notFound)
+        #expect(none.stderr == "belfry: no running terminal matches --label role=build\n")
+        #expect(await fixture.run(["wait", a.id, "--tag", "claude", "--exit"]).exitCode == .usage)
+    }
+
+    @Test(arguments: CLITransport.allCases) func anUnknownOrEndedTerminalEndsItNamingIt(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
+        let (a, b) = (try await fixture.create(), try await fixture.create())
+        async let waited = fixture.run(["wait", a.id, b.id, "--attention"])
+        var attached = fixture.attached.makeAsyncIterator()
+        for _ in 0..<2 { _ = await attached.next() }
+        #expect(await fixture.run(["close", a.id]).exitCode == .ok)
+        let ended = await waited
+        #expect(ended.exitCode == .failed)
+        #expect(ended.stderr == "belfry: \(a.id): the process exited\n")
+
+        let unknown = await fixture.run(["wait", b.id, "nope", "--exit"])
+        #expect(unknown.exitCode == .notFound)
+        #expect(unknown.stderr == "belfry: no terminal nope\n")
+        #expect(await fixture.run(["forget", a.id]).exitCode == .ok)
+        let forgotten = await fixture.run(["wait", a.id, b.id, "--attention"])
+        #expect(forgotten.exitCode == .notFound)
+        #expect(forgotten.stderr == "belfry: no terminal \(a.id)\n")
+    }
+
+    @Test(arguments: CLITransport.allCases) func severalTimeOutWithExitFour(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
+        let (a, b) = (try await fixture.create(), try await fixture.create())
+        let result = await fixture.run(["wait", a.id, b.id, "--exit", "--timeout", "2"], sleep: { duration in
+            if duration != .seconds(2) { try await never(duration) }
+        })
+        #expect(result.exitCode == .timedOut)
+        #expect(result.stderr == "belfry: timed out after 2s\n")
+    }
+
+    @Test func theNumberOfIdsIsBounded() async throws {
+        let fixture = try await CLIFixture.make(.inProcess)
+        let ids = (0...64).map { "t\($0)" }
+        let result = await fixture.run(["wait"] + ids + ["--exit"])
+        #expect(result.exitCode == .usage)
+        #expect(result.stderr == "belfry: wait takes at most 64 ids\n")
     }
 }
