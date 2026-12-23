@@ -19,8 +19,9 @@ import Foundation
 ///
 /// Writes are conditional: `ifAbsent` (create) or `ifRevision` (the revision the client last
 /// read). A stale write fails `DataErrorCode.conflict` with the document's current `revision`
-/// (absent when it doesn't exist) and a `DataErrorReason` of `exists`, `changed` or `absent`, and
-/// changes nothing. A write whose `writeId` equals the one stored with the document (for a delete,
+/// (absent when it doesn't exist) and a `DataErrorReason` of `exists`, `changed`, `absent` or
+/// `duplicateId`, and changes nothing. Ids are found in any letter case and answered in the stored
+/// spelling; a create whose id differs from a stored one only in case is `duplicateId` (issue 0232). A write whose `writeId` equals the one stored with the document (for a delete,
 /// with its deletion) answers the original result again, so a write whose answer was lost can be
 /// retried. A cap fails `limit` with the cap as its reason (`DocumentLimits`).
 ///
@@ -334,7 +335,7 @@ public struct DocumentChanges: Codable, Sendable, Equatable {
 /// A refused document request on the local tier (`BelfryLocalPaths.documents`), and the error
 /// `LocalTierClient`'s document calls throw for it. An `ErrorBody` with `revision`: 409
 /// `conflict` with the current revision (absent when the document doesn't exist) and `reason`
-/// `exists`, `changed` or `absent`; 413 `too_large` (`documentSize`) and 429 `limit_reached`
+/// `exists`, `changed`, `absent` or `duplicateId`; 413 `too_large` (`documentSize`) and 429 `limit_reached`
 /// (`documentCount`, `collectionSize`, `collectionCount`) with the cap as `reason`; 400
 /// `invalid_request`; 404 `not_found` for a missing document.
 public struct DocumentRefusal: Codable, Sendable, Equatable, Error, CustomStringConvertible {

@@ -228,6 +228,9 @@ public enum DataErrorReason {
     public static let changed = "changed"
     /// `conflict`: `ifRevision`, and the document doesn't exist.
     public static let absent = "absent"
+    /// `conflict` (`documents/1`): `ifAbsent`, and a document whose id differs only in letter case
+    /// exists (issue 0232). Ids are found in any case, so write to that one.
+    public static let duplicateId = "duplicateId"
 }
 
 /// Why the server ended a subscription. Decodes any string.

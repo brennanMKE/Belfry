@@ -278,7 +278,7 @@ extension BelfryProject {
             return "not a valid Project: \(error)"
         }
         if let problem = project.problems().first { return "not a valid Project: \(problem)" }
-        guard project.id == params.id else { return "not a valid Project: id: must be the document's id" }
+        guard project.id.lowercased() == params.id.lowercased() else { return "not a valid Project: id: must be the document's id" }
         if let summary = params.summary, !project.matches(summary: summary) {
             return "summary: doesn't match the Project; send the summary derived from it (docs/project-format.md)"
         }

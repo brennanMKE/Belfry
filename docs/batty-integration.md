@@ -1000,6 +1000,15 @@ device API and the local tier, so writes from either are ordered and every chang
 - **Names.** A collection is reverse-DNS: two or more dot-separated segments of `a-z`, `0-9` and
   `-`, each starting and ending with a letter or digit, at most 64 bytes (`belfry.projects`). A
   document id and a `writeId` are 1 to 64 of `A-Z a-z 0-9 - _`.
+- **Ids ignore letter case** (issue 0232), in every collection. `get`, a put that updates, a
+  delete and their retries find a document by its id in any case; an update keeps the stored
+  spelling, and every answer (`Document.id`, `DocumentWriteResult.id`) and change event carries
+  the stored spelling. A create (`ifAbsent`) whose id differs from a stored one only in case is
+  refused `conflict` with reason `duplicateId` and that document's `revision`, and changes
+  nothing; write to the stored one instead (an exact match is still `exists`). A store written
+  before 0232 may hold two spellings of one id: both are kept and listed, and a lookup takes the
+  exact spelling, else the first in code-point order (uppercase before lowercase). The store
+  keeps no creation time, so "oldest" can't be told; a delete of one spelling leaves the other.
 - **Bodies and summaries** are JSON **strings** holding the original UTF-8, as for client kinds:
   `"body": "{\"name\":\"Belfry\"}"`. Belfry never decodes them into a value: it checks the nesting
   (at most 32 levels, on the bytes, before anything parses them), then that the text is one JSON
@@ -1014,7 +1023,7 @@ device API and the local tier, so writes from either are ordered and every chang
   `ifRevision` (the revision last read); a delete names `ifRevision`. A stale write changes nothing
   and is refused `conflict` with the document's current `revision` (absent when it doesn't exist)
   and a reason: `exists` (ifAbsent, it exists), `changed` (another revision), `absent` (ifRevision,
-  it doesn't exist).
+  it doesn't exist), `duplicateId` (ifAbsent, it exists under an id that differs only in case).
 - **Retries.** Every write carries a client `writeId`, kept with the document (for a delete, with
   its deletion). A write whose `writeId` equals the kept one answers the original result again
   without writing, so a write whose answer was lost is safe to send again. Only the last write's id
@@ -1115,7 +1124,7 @@ outcome, never a body or summary.
 `DocumentList`, `Document`, `DocumentWriteResult`, `DocumentChange`, `DocumentChanges`,
 `DocumentRefusal`, `LocalDocumentPut`, `DataServiceName.documents`, `DataErrorCode.conflict`,
 `DataError.revision`, `DataErrorReason.documentSize`/`documentCount`/`collectionSize`/
-`collectionCount`/`exists`/`changed`/`absent`, `ServerCapability.documents`,
+`collectionCount`/`exists`/`changed`/`absent`/`duplicateId`, `ServerCapability.documents`,
 `ServerInfo.documentLimits`, `BelfryLocalPaths.documents` (BelfryProtocol). `DocumentStore`,
 `DocumentStoreError`, `DocumentCheck` (a per-collection check of a put beyond JSON and size,
 `DocumentStore(checks:)`, for 0184), `DocumentsDataService`, `LocalTier.documents`,
@@ -1140,7 +1149,7 @@ shell once it starts). Anything else a client needs goes under `extensions.<clie
 Belfry.
 
 - **Checked on every put** to `belfry.projects`, on both tiers, after the JSON and size checks: a
-  body that isn't a valid Project, whose `id` isn't the document id, or with a `summary` that
+  body that isn't a valid Project, whose `id` isn't the document id (in any letter case), or with a `summary` that
   doesn't match the derived one is refused `badParams` (local tier: 400 `invalid_request`) as
   `not a valid Project: <path>: <what>`, such as `tabs[2].folder: must stay inside the Project's
   folder`. The value is never quoted. Other collections are unchecked.
@@ -2979,6 +2988,17 @@ revision of https://github.com/brennanMKE/Belfry.
   mixed-case id (it looked only for the lowercase and uppercase spellings and answered `changed`);
   `belfry wait --attention` and `belfry status` print attention reasons and status blobs inert.
   Wire: unchanged. **Batty changes:** none.
+- 2026-12-22 (#0232): document ids ignore letter case, in every collection. A create whose id
+  differs from a stored one only in case is refused 409 `conflict` with the new reason
+  `duplicateId` (`DataErrorReason.duplicateId`) and that document's `revision`, so
+  `belfry.projects` can no longer hold two documents for one Project, which shared one run. `get`,
+  an update, a delete and their retries find a document in any case and answer, like change
+  events, in the stored spelling; an update keeps it. A `belfry.projects` body's `id` must equal
+  the document id ignoring case. A store that already holds two spellings keeps both; a lookup
+  takes the exact spelling, else the first in code-point order. Wire: one new `reason` value,
+  additive; a client that doesn't know it treats it as a `conflict`. **Batty changes:** none
+  needed; Batty writes lowercase ids and can now read, update and delete Projects the CLI stored
+  in uppercase through its lowercase id. Show `duplicateId` like `exists`.
 
 ## Later: multiplexed connection
 

@@ -136,6 +136,34 @@ import Testing
         #expect(await provider.typed == ["make serve\n", "swift test --parallel\n"])
     }
 
+    @Test func aRunStartsThroughAnIDInAnotherCase() async throws {
+        let provider = EchoProvider()
+        let documents = try DocumentStore(folder: nil, checks: DocumentStore.standardChecks)
+        let runs = try store(provider, documents: documents)
+        let upper = projectID.uppercased(), lower = projectID.lowercased()
+        let put = try await documents.put(DocumentPutParams(collection: BelfryProject.collection, id: upper, body: project.json,
+                                                            ifAbsent: true, writeId: "w1"), by: .local("belfry"))
+        var lowered = project
+        lowered.id = lower
+        let duplicate = await storeError {
+            _ = try await documents.put(DocumentPutParams(collection: BelfryProject.collection, id: lower, body: lowered.json,
+                                                          ifAbsent: true, writeId: "w2"), by: .local("batty"))
+        }
+        #expect(duplicate == .conflict(reason: DataErrorReason.duplicateId, revision: put.revision))
+        lowered.name = "Belfry 2"
+        let updated = try await documents.put(DocumentPutParams(collection: BelfryProject.collection, id: lower, body: lowered.json,
+                                                                ifRevision: put.revision, writeId: "w3"), by: .local("batty"))
+        #expect(updated.id == upper)
+
+        let started = try await runs.start(lower, RunStartRequest(definition: RunDefinition(revision: updated.revision), commandsHash: hash),
+                                           for: local)
+        #expect(started.started && started.run.projectId == lower && started.run.snapshot.name == "Belfry 2")
+        let again = try await runs.start(upper, RunStartRequest(definition: RunDefinition(revision: updated.revision), commandsHash: hash),
+                                         for: local)
+        #expect(!again.started && again.run.id == started.run.id)
+        #expect(await provider.typed == ["make serve\n", "swift test\n"])
+    }
+
     @Test func commandsFalseOpensTheShellsWithoutTypingOrAHash() async throws {
         let provider = EchoProvider()
         let started = try await store(provider).start(projectID, RunStartRequest(definition: inline, commands: false), for: local)

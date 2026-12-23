@@ -192,7 +192,7 @@ annotate.
   refused, exit 1, "conflict: the document is at revision N; get it and try again", and changes
   nothing; a missing document exits 3; a cap exits 1 naming it (`documentSize`, `documentCount`,
   `collectionSize`, `collectionCount`); a server without the store says so. Collections are
-  reverse-DNS (`belfry.projects`); ids are 1 to 64 of `A-Z a-z 0-9 - _`. `--json` prints the
+  reverse-DNS (`belfry.projects`); ids are 1 to 64 of `A-Z a-z 0-9 - _`, found in any letter case. `--json` prints the
   `DocumentList`, `Document` or `DocumentWriteResult`, and for a refusal the `DocumentRefusal`
   `{error, code, reason?, revision?}`. Wire: docs/batty-integration.md, "Documents". A put to
   `belfry.projects` must be a Project in Belfry's format whose `id` is the document's, and a

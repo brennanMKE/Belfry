@@ -35,7 +35,7 @@ single client needs beyond that (Pane splits, backgrounds, themes) goes under `e
 | Field | Required | Value |
 |---|---|---|
 | `formatVersion` | yes | `1` |
-| `id` | yes | A UUID (`8-4-4-4-12` hex, either case). The document's id in `belfry.projects` must be the same string. |
+| `id` | yes | A UUID (`8-4-4-4-12` hex, either case). The document's id in `belfry.projects` must be the same, ignoring letter case (one Project id has one document; issue 0232). |
 | `name` | yes | 1 to 128 characters (grapheme clusters), not only spaces. |
 | `color` | no | `#RRGGBB`, either case. |
 | `icon` | no | `{"symbol", "fallback"?}`. `symbol` is an SF Symbol name, 1 to 64 of `a-z 0-9 . _ -`. `fallback` is 1 to 4 characters, at most 32 bytes, shown by clients without SF Symbols (an emoji or initials). |
@@ -63,7 +63,7 @@ the CLI alike. Each problem names the member's path (`tabs[2].folder`, `icon.sym
 
 **On the server**, a put to `belfry.projects` is refused `badParams` (local tier: 400
 `invalid_request`) with the first problem, as `not a valid Project: <path>: <what>`, when the
-body isn't a valid Project, when its `id` isn't the document's id, or when a supplied `summary`
+body isn't a valid Project, when its `id` isn't the document's id (ignoring letter case), or when a supplied `summary`
 doesn't match the one derived (below). This runs after the store's JSON and size checks. Other
 collections are unchecked.
 

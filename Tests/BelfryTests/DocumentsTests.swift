@@ -256,6 +256,60 @@ func storeError(_ body: () async throws -> Void) async -> DocumentStoreError? {
         #expect(try await next().collectionRevision == 4)
     }
 
+    @Test func aCreateWhoseIDDiffersOnlyInCaseIsRefused() async throws {
+        let store = try store()
+        _ = try await store.put(documentPut("Abc", "1", ifAbsent: true), by: documentLaptop)
+        let error = await storeError { _ = try await store.put(documentPut("abc", "2", ifAbsent: true), by: documentLaptop) }
+        #expect(error == .conflict(reason: DataErrorReason.duplicateId, revision: 1))
+        #expect(error?.dataError == DataError(code: .conflict, message: error?.message ?? "", reason: "duplicateId", revision: 1))
+        #expect(error?.refusal.status == 409 && error?.refusal.body.code == BelfryErrorCode.conflict
+            && error?.refusal.body.reason == "duplicateId")
+        #expect(await storeError { _ = try await store.put(documentPut("Abc", "2", ifAbsent: true), by: documentLaptop) }
+            == .conflict(reason: DataErrorReason.exists, revision: 1))
+        _ = try await store.put(documentPut("abc", "3", ifAbsent: true, collection: "com.example.other"), by: documentLaptop)
+        #expect(await storeError { _ = try await store.put(documentPut("ABC", "4", ifAbsent: true, collection: "com.example.other"), by: documentLaptop) }
+            == .conflict(reason: DataErrorReason.duplicateId, revision: 1))
+        #expect(try await store.list(projects).documents.map(\.id) == ["Abc"])
+        #expect(try await store.get(projects, "Abc").body == "1")
+    }
+
+    @Test func readsUpdatesAndDeletesFindAnIDInAnyCase() async throws {
+        let store = try store()
+        _ = try await store.put(documentPut("Abc", "1", ifAbsent: true), by: documentLaptop)
+        let read = try await store.get(projects, "aBC")
+        #expect(read.id == "Abc" && read.body == "1")
+
+        let updated = try await store.put(documentPut("abc", "2", ifRevision: 1, writeId: "w2"), by: documentLaptop)
+        #expect(updated.id == "Abc" && updated.revision == 2)
+        #expect(try await store.put(documentPut("ABC", "2", ifRevision: 1, writeId: "w2"), by: documentLaptop) == updated)
+        #expect(await storeError { _ = try await store.put(documentPut("abc", "3", ifRevision: 1), by: documentLaptop) }
+            == .conflict(reason: DataErrorReason.changed, revision: 2))
+        #expect(try await store.list(projects).documents.map(\.id) == ["Abc"])
+        #expect(try await store.get(projects, "abc").body == "2")
+
+        let delete = DocumentDeleteParams(collection: projects, id: "ABC", ifRevision: 2, writeId: "d")
+        let deleted = try await store.delete(delete, by: documentLaptop)
+        #expect(deleted.id == "Abc" && deleted.deleted && deleted.revision == 3)
+        #expect(try await store.delete(DocumentDeleteParams(collection: projects, id: "abc", ifRevision: 2, writeId: "d"), by: documentLaptop)
+            == deleted)
+        #expect(await storeError { _ = try await store.get(projects, "Abc") } == .notFound("belfry.projects/Abc"))
+        #expect(try await store.list(projects).documents.isEmpty)
+    }
+
+    @Test func changeEventsCarryTheStoredSpelling() async throws {
+        let store = try store()
+        _ = try await store.put(documentPut("Abc", "1", ifAbsent: true), by: documentLaptop)
+        var updates = store.updates(projects).makeAsyncIterator()
+        func next() async throws -> DocumentChanges {
+            try BelfryJSON.decoder().decode(DocumentChanges.self, from: try #require(try await updates.next()))
+        }
+        #expect(try await next().changes == [DocumentChange(id: "Abc", revision: 1)])
+        _ = try await store.put(documentPut("abc", "2", ifRevision: 1), by: documentLaptop)
+        #expect(try await next().changes == [DocumentChange(id: "Abc", revision: 2)])
+        _ = try await store.delete(DocumentDeleteParams(collection: projects, id: "ABC", ifRevision: 2, writeId: "d"), by: documentLaptop)
+        #expect(try await next().changes == [DocumentChange(id: "Abc", revision: 3, deleted: true)])
+    }
+
     @Test func contentsNeverReachTheLog() async throws {
         let lines = DocumentLogLines()
         let store = try store(log: lines)
@@ -296,6 +350,32 @@ func storeError(_ body: () async throws -> Void) async -> DocumentStoreError? {
         #expect(try await second.delete(DocumentDeleteParams(collection: projects, id: "p2", ifRevision: 2, writeId: "d2"), by: documentLaptop).revision == 3)
         #expect(try await second.put(documentPut("p3", "3", ifAbsent: true), by: documentLaptop).revision == 4)
         #expect(try await DocumentStore(folder: folder.url).list(projects).collectionRevision == 4)
+    }
+
+    @Test func aFileHoldingTwoSpellingsOfOneIDKeepsBoth() async throws {
+        let folder = try DocumentFolder()
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        var stored = StoredCollection(collection: projects)
+        stored.revision = 2
+        let writer = DocumentWriter.local("batty"), at = Date(timeIntervalSince1970: 1_800_000_000)
+        stored.documents["abc"] = StoredDocument(revision: 1, modifiedAt: at, modifiedBy: writer, body: "1", writeId: "w1")
+        stored.documents["ABC"] = StoredDocument(revision: 2, modifiedAt: at, modifiedBy: writer, body: "2", writeId: "w2")
+        try DocumentStore.write(stored, to: folder.url)
+
+        let store = try DocumentStore(folder: folder.url)
+        #expect(try await store.list(projects).documents.map(\.id) == ["ABC", "abc"])
+        // The exact spelling first, then the first in code-point order.
+        #expect(try await store.get(projects, "abc").body == "1")
+        #expect(try await store.get(projects, "ABC").body == "2")
+        let other = try await store.get(projects, "aBc")
+        #expect(other.id == "ABC" && other.body == "2")
+        #expect(await storeError { _ = try await store.put(documentPut("Abc", "3", ifAbsent: true), by: documentLaptop) }
+            == .conflict(reason: DataErrorReason.duplicateId, revision: 2))
+        let updated = try await store.put(documentPut("Abc", "3", ifRevision: 2), by: documentLaptop)
+        #expect(updated.id == "ABC")
+        #expect(try await store.get(projects, "abc").body == "1")
+        _ = try await store.delete(DocumentDeleteParams(collection: projects, id: "abc", ifRevision: 1, writeId: "d"), by: documentLaptop)
+        #expect(try await store.list(projects).documents.map(\.id) == ["ABC"])
     }
 
     @Test func anUnreadableOrTooDeepFileIsMovedAside() async throws {

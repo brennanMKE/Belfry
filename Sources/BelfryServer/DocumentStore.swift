@@ -18,7 +18,7 @@ import os
 public enum DocumentStoreError: Error, Sendable, Equatable {
     case invalid(String)
     case notFound(String)
-    /// `reason` is `DataErrorReason.exists`, `changed` or `absent`; `revision` the document's now.
+    /// `reason` is `DataErrorReason.exists`, `changed`, `absent` or `duplicateId`; `revision` the document's now.
     case conflict(reason: String, revision: UInt64?)
     /// `cap` is `DataErrorReason.documentSize`, `documentCount`, `collectionSize` or `collectionCount`.
     case limit(cap: String, message: String)
@@ -33,6 +33,8 @@ public enum DocumentStoreError: Error, Sendable, Equatable {
             switch reason {
             case DataErrorReason.exists: "the document already exists, at revision \(revision ?? 0)"
             case DataErrorReason.absent: "the document doesn't exist"
+            case DataErrorReason.duplicateId:
+                "a document whose id differs only in letter case already exists, at revision \(revision ?? 0); write to that one"
             default: "the document changed; it is at revision \(revision ?? 0)"
             }
         }
@@ -76,6 +78,10 @@ public typealias DocumentCheck = @Sendable (DocumentPutParams) -> String?
 /// file that can't be read is moved aside (`<name>.unreadable-<time>`) and logged.
 ///
 /// Contents are never logged: a log line names the collection, id, revision, sizes and outcome.
+///
+/// Ids are found in any letter case (issue 0232): a read, update or delete reaches the document
+/// under its stored spelling, which every answer and change event carries, and a create whose id
+/// differs from a stored one only in case is refused (`duplicateId`).
 public actor DocumentStore {
     public nonisolated let limits: DocumentLimits
     /// Nil keeps everything in memory (tests).
@@ -119,7 +125,7 @@ public actor DocumentStore {
     public func get(_ collection: String, _ id: String) throws(DocumentStoreError) -> Document {
         try Self.checkCollection(collection)
         try Self.checkID(id)
-        guard let stored = collections[collection], let document = stored.documents[id] else {
+        guard let stored = collections[collection], let id = stored.documentID(id), let document = stored.documents[id] else {
             throw .notFound("\(collection)/\(id)")
         }
         return Document(collection: collection, id: id, revision: document.revision, collectionRevision: stored.revision,
@@ -142,7 +148,8 @@ public actor DocumentStore {
     // MARK: - Writes
 
     public func put(_ params: DocumentPutParams, by writer: DocumentWriter) throws(DocumentStoreError) -> DocumentWriteResult {
-        let collection = params.collection, id = params.id
+        let collection = params.collection
+        var id = params.id
         try Self.checkCollection(collection)
         try Self.checkID(id)
         try Self.checkWriteID(params.writeId)
@@ -150,10 +157,11 @@ public actor DocumentStore {
             throw .invalid("a put names exactly one of ifRevision and ifAbsent: true")
         }
         var stored = collections[collection] ?? StoredCollection(collection: collection)
-        let existing = stored.documents[id]
-        if let existing, existing.writeId == params.writeId {
-            report("put", collection, id, "retried, revision \(existing.revision)")
-            return result(collection, id, existing.revision, existing.modifiedAt, deleted: false)
+        let storedID = stored.documentID(id)
+        let existing = storedID.flatMap { stored.documents[$0] }
+        if let existing, let storedID, existing.writeId == params.writeId {
+            report("put", collection, storedID, "retried, revision \(existing.revision)")
+            return result(collection, storedID, existing.revision, existing.modifiedAt, deleted: false)
         }
         let bytes = params.body.utf8.count + (params.summary?.utf8.count ?? 0)
         if let summary = params.summary {
@@ -175,7 +183,8 @@ public actor DocumentStore {
             throw refuse("put", collection, id, .invalid(problem))
         }
         if params.ifAbsent == true, let existing {
-            throw refuse("put", collection, id, .conflict(reason: DataErrorReason.exists, revision: existing.revision))
+            let reason = storedID == id ? DataErrorReason.exists : DataErrorReason.duplicateId
+            throw refuse("put", collection, id, .conflict(reason: reason, revision: existing.revision))
         }
         if let expected = params.ifRevision {
             guard let existing else { throw refuse("put", collection, id, .conflict(reason: DataErrorReason.absent, revision: nil)) }
@@ -196,6 +205,7 @@ public actor DocumentStore {
             throw refuse("put", collection, id, .limit(cap: DataErrorReason.collectionSize,
                                                        message: "a collection holds at most \(limits.collectionBytes) bytes of documents"))
         }
+        id = storedID ?? id
         let modifiedAt = now()
         stored.revision += 1
         stored.documents[id] = StoredDocument(revision: stored.revision, modifiedAt: modifiedAt, modifiedBy: writer,
@@ -207,17 +217,20 @@ public actor DocumentStore {
     }
 
     public func delete(_ params: DocumentDeleteParams, by writer: DocumentWriter) throws(DocumentStoreError) -> DocumentWriteResult {
-        let collection = params.collection, id = params.id
+        let collection = params.collection
+        var id = params.id
         try Self.checkCollection(collection)
         try Self.checkID(id)
         try Self.checkWriteID(params.writeId)
-        guard var stored = collections[collection], let existing = stored.documents[id] else {
-            if let tombstone = collections[collection]?.deleted[id], tombstone.writeId == params.writeId {
-                report("delete", collection, id, "retried, revision \(tombstone.revision)")
-                return result(collection, id, tombstone.revision, tombstone.modifiedAt, deleted: true)
+        guard var stored = collections[collection], let storedID = stored.documentID(id), let existing = stored.documents[storedID] else {
+            if let deletedID = collections[collection]?.deletedID(id), let tombstone = collections[collection]?.deleted[deletedID],
+               tombstone.writeId == params.writeId {
+                report("delete", collection, deletedID, "retried, revision \(tombstone.revision)")
+                return result(collection, deletedID, tombstone.revision, tombstone.modifiedAt, deleted: true)
             }
             throw refuse("delete", collection, id, .conflict(reason: DataErrorReason.absent, revision: nil))
         }
+        id = storedID
         guard existing.revision == params.ifRevision else {
             throw refuse("delete", collection, id, .conflict(reason: DataErrorReason.changed, revision: existing.revision))
         }
@@ -391,6 +404,20 @@ struct StoredCollection: Codable, Sendable {
     }
 
     var bytes: Int { documents.values.reduce(0) { $0 + $1.bytes } }
+
+    /// The stored spelling of `id` in any letter case (issue 0232). A file from before 0232 may hold
+    /// several spellings of one id; `id` itself wins, then the first in code-point order (uppercase
+    /// before lowercase). Not the oldest: the store keeps no creation time, and the lowest revision
+    /// would move to the other spelling after each update.
+    func documentID(_ id: String) -> String? { Self.spelling(of: id, in: documents) }
+
+    func deletedID(_ id: String) -> String? { Self.spelling(of: id, in: deleted) }
+
+    private static func spelling<Value>(of id: String, in stored: [String: Value]) -> String? {
+        if stored[id] != nil { return id }
+        let folded = id.lowercased()
+        return stored.keys.filter { $0.lowercased() == folded }.min()
+    }
 }
 
 struct StoredDocument: Codable, Sendable {

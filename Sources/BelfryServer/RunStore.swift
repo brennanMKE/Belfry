@@ -819,27 +819,14 @@ public actor RunStore {
             return Resolved(project: project)
         }
         guard let documents else { throw RunStoreError.conflict("this server keeps no Projects", reason: RunRefusal.Reason.changed) }
-        var document: Document?
-        var spellings = [projectId, projectId.uppercased()]
-        var listed = false
-        while document == nil {
-            if spellings.isEmpty {
-                // A Project's id is a UUID in any case (issue 0231): one stored in mixed case is found by listing.
-                guard !listed else { break }
-                listed = true
-                let stored = try? await documents.list(BelfryProject.collection).documents.map(\.id)
-                spellings = (stored ?? []).filter { ProjectRuns.normalizedID($0) == projectId && $0 != projectId && $0 != projectId.uppercased() }
-                continue
-            }
-            do {
-                document = try await documents.get(BelfryProject.collection, spellings.removeFirst())
-            } catch .notFound {
-                continue
-            } catch {
-                throw RunStoreError.invalid(error.message)
-            }
+        let document: Document
+        do {
+            document = try await documents.get(BelfryProject.collection, projectId)
+        } catch .notFound {
+            throw RunStoreError.conflict("the Project isn't stored on this server", reason: RunRefusal.Reason.changed)
+        } catch {
+            throw RunStoreError.invalid(error.message)
         }
-        guard let document else { throw RunStoreError.conflict("the Project isn't stored on this server", reason: RunRefusal.Reason.changed) }
         guard document.revision == definition.revision else {
             throw RunStoreError.conflict("the Project changed; it is at revision \(document.revision)",
                                          reason: RunRefusal.Reason.changed, revision: document.revision)
