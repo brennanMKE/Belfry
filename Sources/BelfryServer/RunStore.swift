@@ -387,14 +387,22 @@ public actor RunStore {
         return Self.status(latest, await view(latest, live: await liveTerminals()), caller)
     }
 
-    /// Before a create that carries `belfry.run`: refuses one naming a run that isn't live.
+    /// Before a create that carries `belfry.run`: refuses one naming a run that isn't running
+    /// (unknown, ending, ended by an end or by itself, or lost).
     public func admit(_ request: CreateTerminalRequest) async throws(RunStoreError) {
         guard let runID = request.labels[ProjectRuns.runLabel] else { return }
         await settle()
-        guard let run = runs.values.first(where: { $0.id == runID.lowercased() }) else {
-            throw .conflict("no run \(runID)", reason: RunRefusal.Reason.notRunning)
+        guard await running(runID.lowercased()) != nil else {
+            throw .conflict("run \(runID) isn't running", reason: RunRefusal.Reason.notRunning)
         }
-        guard run.phase == .active else { throw .conflict("the run is ending", reason: RunRefusal.Reason.notRunning) }
+    }
+
+    /// The run with id `runID` when it is `running`, read again after the provider was.
+    private func running(_ runID: String) async -> StoredRun? {
+        guard let run = runs.values.first(where: { $0.id == runID }), run.phase == .active else { return nil }
+        guard await view(run, live: await liveTerminals()).state == .running,
+              let current = runs[run.projectId], current.id == run.id, current.phase == .active else { return nil }
+        return current
     }
 
     /// After a create that carried `belfry.run`: the terminal joins that run, in its `belfry.slot`
@@ -404,7 +412,7 @@ public actor RunStore {
         guard let runID = created.terminal.labels[ProjectRuns.runLabel]?.lowercased() else { return }
         await settle()
         seen.insert(created.terminal.id)
-        guard var run = runs.values.first(where: { $0.id == runID }), run.phase == .active else {
+        guard var run = await running(runID) else {
             try? await provider.terminate(created.terminal.id, by: client)
             throw RunStoreError.conflict("the run ended before the terminal could join", reason: RunRefusal.Reason.notRunning)
         }
@@ -592,6 +600,8 @@ public actor RunStore {
             do {
                 try await provider.terminate(info.id, by: caller.identity)
                 results.append(RunEndResult(slot: slot.stored.slot, terminal: info.id, outcome: RunEndResult.ended))
+            } catch PTYProviderError.notFound {
+                results.append(RunEndResult(slot: slot.stored.slot, terminal: info.id, outcome: RunEndResult.notRunning))
             } catch {
                 results.append(RunEndResult(slot: slot.stored.slot, terminal: info.id, outcome: RunEndResult.refused,
                                             error: Self.body(error)))

@@ -9,7 +9,7 @@ import Testing
 /// Holds the first call at an armed point until the test opens it, so a test can run another
 /// request while a store method is suspended there.
 actor ProviderGate {
-    enum Point { case terminals, records }
+    enum Point { case terminals, records, terminate }
 
     private var armed: Point?
     private var arrived = false
@@ -41,7 +41,7 @@ actor ProviderGate {
     }
 }
 
-/// An `EchoProvider` whose `terminals()` and `terminalRecords(_:)` can be held by a `ProviderGate`.
+/// An `EchoProvider` whose `terminals()`, `terminalRecords(_:)` and `terminate` can be held by a `ProviderGate`.
 struct GatedProvider: PTYProvider {
     let inner: EchoProvider
     let gate: ProviderGate
@@ -60,7 +60,10 @@ struct GatedProvider: PTYProvider {
         try await inner.create(request, for: client)
     }
 
-    func terminate(_ id: String, by client: ClientIdentity) async throws { try await inner.terminate(id, by: client) }
+    func terminate(_ id: String, by client: ClientIdentity) async throws {
+        await gate.pass(.terminate)
+        try await inner.terminate(id, by: client)
+    }
     func forget(_ id: String, by client: ClientIdentity) async throws { try await inner.forget(id, by: client) }
 
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment {

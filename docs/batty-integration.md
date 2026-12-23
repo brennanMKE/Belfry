@@ -1442,8 +1442,8 @@ no room for three more labels keeps its own).
 - **Joining.** A Tab added later joins by being created with the `belfry.run=<run id>` label
   (`POST /v1/terminals`, the batch, or the local tier's create with the provider's shell): it
   takes its `belfry.slot` when that slot is free, else a new one, and gets the other labels. A
-  create naming a run that isn't running (unknown, ending, ended) is refused `conflict`, reason
-  `notRunning`; one that loses the race with an end is ended and refused the same way. A
+  create naming a run that isn't running (unknown, ending, ended by an end or because every
+  member exited, or `lost`) is refused `conflict`, reason `notRunning` (issue 0221); one that loses the race with an end is ended and refused the same way. A
   terminal started without the label (an older Batty) joins with `POST .../run/members`: running,
   labelled for the Project, visible and controllable by the caller (`404`, `conflict` with
   `terminals`, `409 not_permitted` with `terminals`); it keeps its slot when free.
@@ -1502,7 +1502,9 @@ after the confirmation was shown. Then the run is `ending` (no joins), and each 
 caller may end is ended (`Caller.check(.terminate)`: its own with `controlOwn`, others' with
 `controlOthers`, another creator's `creatorOnly` never; the local tier may end any). Terminals
 carrying the run's label that slipped in are ended too. `RunEndResponse {state, membersRevision,
-results: [{slot, terminal, outcome: ended|refused|notRunning, error?}], remaining: [slot]}`:
+results: [{slot, terminal, outcome: ended|refused|notRunning, error?}], remaining: [slot]}` (a
+member that vanished during the end, as when it exited and was forgotten, is `notRunning`, issue
+0220):
 when anything remains the run is `running` again and `remaining` lists it; only when nothing
 remains is it `ended` (arrangement discarded). Ending a run that is `ended` or `lost` answers
 `ended` and marks it so.
@@ -2915,6 +2917,10 @@ revision of https://github.com/brennanMKE/Belfry.
   made meanwhile. Wire: additive (optional fields); `projectId` in answers is now lowercase.
   Source: additive. **Batty changes:** send `batty.project`/`batty.slot` in `slotLabels`; read
   `RunSlot.command` for a restart's approval; compare Project ids without regard to case.
+- 2026-12-22 (#0220, #0221): an end reports a member that vanished meanwhile as `notRunning`
+  (it was `refused` and kept the run `running`); a create naming a run that ended because every
+  member exited, or is `lost`, is refused `notRunning` (it joined and revived the old run). Wire:
+  unchanged shapes. **Batty changes:** none.
 - 2026-12-22 (#0188): untrusted JSON is checked for nesting before it is decoded. An `open` or
   `request` whose params nest deeper than `DataFrame.maxParamsDepth` (32) is refused `badParams`
   (`refused` for an open, a `response` error for a request) and the data connection stays up;
