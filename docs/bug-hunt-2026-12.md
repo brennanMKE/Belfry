@@ -63,3 +63,9 @@ First round: 1, 2, 3, 4. Then 5, 6, 7. Then 8, 9, 10. Then again where most was 
 
 | Round | Areas | Findings filed | Fixed |
 |---|---|---|---|
+| 1 (Dec 22) | 2 untrusted bytes | 0188, 0200–0204 | 0188, 0200–0203 (0204 flaky tests open) |
+| 1 (Dec 22) | 1 input and output | 0191, 0210, 0211 | all |
+| 1 (Dec 22) | Batty remote hunt | 0192–0196, 0233, 0234–0236 | 0192, 0196, 0233, 0234–0236 (0193–0195 open) |
+| 1 (Dec 22) | running Projects, CLI | 0220, 0221, 0230–0232 | all |
+| 1 (Dec 22) | 3 hand-off (with 0192) | 0240 | open |
+| 1 (Dec 22) | 9 data services (git) | 0250 | all |
