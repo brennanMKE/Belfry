@@ -34,41 +34,53 @@ final class CLIFixture: Sendable {
     let server: LocalSocketServer?
     let clientRequests: ClientRequests
     let documents: DocumentStore?
-    var tier: LocalTier { LocalTier(provider: provider, clientRequests: clientRequests, documents: documents) }
+    let runs: RunStore?
+    var tier: LocalTier { LocalTier(provider: provider, clientRequests: clientRequests, documents: documents, runs: runs) }
     let written = Mutex<[String: Data]>([:])
+    /// What the CLI wrote to a person (`CLIContext.write`): prompts and what it showed first.
+    let prompted = Mutex("")
     let attached: AsyncStream<String>
     let attachedSink: AsyncStream<String>.Continuation
 
     init(provider: EchoProvider = EchoProvider(), server: LocalSocketServer? = nil,
-         clientRequests: ClientRequests = ClientRequests(), documents: DocumentStore? = nil) {
+         clientRequests: ClientRequests = ClientRequests(), documents: DocumentStore? = nil, runs: RunStore? = nil) {
         self.provider = provider
         self.server = server
         self.clientRequests = clientRequests
         self.documents = documents
+        self.runs = runs
         (attached, attachedSink) = AsyncStream.makeStream()
     }
 
+    /// With `projects`, a document store that takes only Projects in `belfry.projects` and a run
+    /// store that reads it, as belfry-host has.
     static func make(_ transport: CLITransport, clientRequests: ClientRequests = ClientRequests(),
-                     documents: DocumentStore? = nil) async throws -> CLIFixture {
+                     documents: DocumentStore? = nil, projects: Bool = false) async throws -> CLIFixture {
         let provider = EchoProvider()
+        let documents = projects ? try DocumentStore(folder: nil, checks: DocumentStore.standardChecks) : documents
+        let runs = projects ? try RunStore(url: nil, provider: provider, limiter: TerminalLimiter(), documents: documents) : nil
         switch transport {
-        case .inProcess: return CLIFixture(provider: provider, clientRequests: clientRequests, documents: documents)
+        case .inProcess: return CLIFixture(provider: provider, clientRequests: clientRequests, documents: documents, runs: runs)
         case .socket:
             return CLIFixture(provider: provider,
                               server: try await LocalSocketServer.start(provider: provider, clientRequests: clientRequests,
-                                                                        documents: documents),
-                              clientRequests: clientRequests, documents: documents)
+                                                                        documents: documents, runs: runs),
+                              clientRequests: clientRequests, documents: documents, runs: runs)
         }
     }
 
+    /// `interactive` stands in for a person at a terminal who types `answers`, one per question.
     func run(_ arguments: [String], env: [String: String] = [:], socket: Bool = true, stdin: String = "",
              files: [String: String] = [:], sleep: @escaping @Sendable (Duration) async throws -> Void = never,
-             now: @escaping @Sendable () -> Date = { Date() }) async -> CLIOutput {
+             now: @escaping @Sendable () -> Date = { Date() }, interactive: Bool = false, answers: [String] = [],
+             currentDirectory: String = "/tmp",
+             wrap: (@Sendable (any LocalTierClient) -> any LocalTierClient)? = nil) async -> CLIOutput {
         var environment = env
         if socket, environment["BELFRY_SOCKET"] == nil { environment["BELFRY_SOCKET"] = server?.path ?? "/tmp/belfry-test.sock" }
         let tier = tier
         let sink = attachedSink
         let server = server
+        let typed = Mutex(answers)
         let context = CLIContext(
             environment: environment,
             readStandardInput: { Data(stdin.utf8) },
@@ -79,10 +91,16 @@ final class CLIFixture: Sendable {
             writePrivateFile: { [self] path, data in self.written.withLock { $0[path] = data } },
             sleep: sleep,
             connect: { path, client in
-                guard server != nil else { return InProcessLocalTierClient(tier: tier, client: client, attached: sink) }
-                return AnnouncingLocalTierClient(base: UnixSocketLocalTierClient(socketPath: path, client: client), attached: sink)
+                let base: any LocalTierClient = server == nil
+                    ? InProcessLocalTierClient(tier: tier, client: client, attached: sink)
+                    : AnnouncingLocalTierClient(base: UnixSocketLocalTierClient(socketPath: path, client: client), attached: sink)
+                return wrap?(base) ?? base
             },
-            now: now)
+            now: now,
+            isInteractive: { interactive },
+            write: { [self] text in self.prompted.withLock { $0 += text } },
+            readLine: { typed.withLock { $0.isEmpty ? nil : $0.removeFirst() } },
+            currentDirectory: { currentDirectory })
         return await BelfryCLI.run(arguments, context: context)
     }
 
@@ -134,7 +152,7 @@ final class CLIFixture: Sendable {
     @Test func capabilitiesListEveryVerbBriefly() async throws {
         let text = await fixture.run(["capabilities"], socket: false)
         #expect(text.exitCode == .ok)
-        #expect(text.stdout.split(separator: "\n").count < 45)
+        #expect(text.stdout.split(separator: "\n").count < 46)
         for verb in ["list", "info", "create", "output", "send", "wait", "attention", "status", "label", "signal", "close", "forget", "context"] {
             #expect(text.stdout.contains("\n\(verb) "))
         }
@@ -174,6 +192,7 @@ final class CLIFixture: Sendable {
         let plain = await fixture.run(["context"], socket: false)
         #expect(plain.stdout.contains("`belfry capabilities`"))
         #expect(plain.stdout.contains("belfry attention --level question"))
+        #expect(plain.stdout.contains("`belfry project list|show|add|edit|remove|open|status|end`"))
         #expect(!plain.stdout.contains("Your own process"))
         let mine = await fixture.run(["context", "--json"], env: ["BELFRY_TERMINAL_ID": "t7"], socket: false)
         let object = try JSONSerialization.jsonObject(with: Data(mine.stdout.utf8)) as? [String: String]

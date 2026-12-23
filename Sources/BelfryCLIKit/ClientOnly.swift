@@ -10,7 +10,7 @@ import Foundation
 enum ClientOnly {
     /// The verbs that manage this machine's server.
     static let serverVerbs: Set<String> = ["diagnostics", "pair", "devices", "limits", "handoff", "server", "web",
-                                           "documents"]
+                                           "documents", "project"]
     /// The verbs that act on this machine's server's processes.
     static let processVerbs: Set<String> = ["info", "create", "output", "send", "wait", "attention", "open", "request", "status",
                                             "label",

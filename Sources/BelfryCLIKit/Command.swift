@@ -50,6 +50,7 @@ struct Command {
         case "handoff": try await handoff()
         case "web": try await web()
         case "documents": try await documents()
+        case "project": try await project()
         default: throw UsageError("unknown verb \(verb)")
         }
     }

@@ -129,6 +129,32 @@ struct InProcessLocalTierClient: LocalTierClient {
         }
     }
 
+    func runs() async throws -> RunList {
+        try await run { await $0.list(for: .local(identity)) }
+    }
+
+    func run(_ projectId: String) async throws -> RunStatus {
+        try await run { try await $0.status(projectId, for: .local(identity)) }
+    }
+
+    func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse {
+        try await run { try await $0.start(projectId, request, for: .local(identity)) }
+    }
+
+    func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
+        try await run { try await $0.end(projectId, membersRevision: membersRevision, for: .local(identity)) }
+    }
+
+    /// As the run routes answer: a store error as its `RunRefusal`, no store as a server without them.
+    private func run<T>(_ body: (RunStore) async throws -> T) async throws -> T {
+        guard let runs = tier.runs else { throw LocalTierError.unsupported(ServerCapability.projectsRuns) }
+        do {
+            return try await body(runs)
+        } catch let error as RunStoreError {
+            throw error.refusal.body
+        }
+    }
+
     /// As the routes answer: a store error as its `DocumentRefusal`, no store as a server without them.
     private func document<T>(_ body: (DocumentStore) async throws -> T) async throws -> T {
         guard let store = tier.documents else { throw LocalTierError.unsupported(ServerCapability.documents) }

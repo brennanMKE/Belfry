@@ -126,6 +126,14 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     func putDocument(_ collection: String, _ id: String, _ put: LocalDocumentPut) async throws -> DocumentWriteResult {
         try await base.putDocument(collection, id, put)
     }
+    func runs() async throws -> RunList { try await base.runs() }
+    func run(_ projectId: String) async throws -> RunStatus { try await base.run(projectId) }
+    func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse {
+        try await base.startRun(projectId, request)
+    }
+    func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
+        try await base.endRun(projectId, membersRevision: membersRevision)
+    }
     func deleteDocument(_ collection: String, _ id: String, ifRevision: UInt64, writeId: String) async throws -> DocumentWriteResult {
         try await base.deleteDocument(collection, id, ifRevision: ifRevision, writeId: writeId)
     }

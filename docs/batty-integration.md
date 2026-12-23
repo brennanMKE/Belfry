@@ -2969,6 +2969,13 @@ revision of https://github.com/brennanMKE/Belfry.
   refused, and `TerminalInfo` and `geometry` report the grid used. Wire and source: unchanged.
   **Batty changes:** none.
 
+- 2026-12-22 (#0183): `belfry project list|show|add|edit|remove|open|status|end` manages a
+  host's saved Projects and runs over the local tier (docs/agent-cli.md). It writes Projects as
+  `BelfryProject` with the derived summary, keeping members it doesn't know, and opens a run only
+  after a person approved the commands it shows (`definition: {revision}` plus `commandsHash`).
+  Wire: unchanged. **Batty changes:** none; Projects the CLI adds have uppercase UUID ids, and a
+  run the CLI starts names `local:belfry` (or `$BELFRY_CLIENT`) in `startedBy`.
+
 ## Later: multiplexed connection
 
 Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and

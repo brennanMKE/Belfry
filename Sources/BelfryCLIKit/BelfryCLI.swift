@@ -68,6 +68,8 @@ public struct CLIContext: Sendable {
     /// Whether this machine has a Belfry server set up (issue 0157); without one, the verbs that
     /// need it say so and `list` lists the default paired host's terminals. Tests default to yes.
     public var hasLocalServer: @Sendable () -> Bool
+    /// The folder `project add` takes as the Project's.
+    public var currentDirectory: @Sendable () -> String
 
     public init(environment: [String: String], variant: BelfryVariant = .prod, defaultSocket: String? = nil,
                 readStandardInput: @escaping @Sendable () -> Data = { Data() },
@@ -94,7 +96,9 @@ public struct CLIContext: Sendable {
                 interrupts: @escaping @Sendable () -> AsyncStream<Void> = { AsyncStream { $0.finish() } },
                 portListening: @escaping @Sendable (UInt16) -> Bool = { _ in false },
                 hostExecutable: String? = nil, remote: (any RemoteVerbRunner)? = nil,
-                hasLocalServer: @escaping @Sendable () -> Bool = { true }) {
+                hasLocalServer: @escaping @Sendable () -> Bool = { true },
+                currentDirectory: @escaping @Sendable () -> String = { FileManager.default.currentDirectoryPath }) {
+        self.currentDirectory = currentDirectory
         self.remote = remote
         self.hasLocalServer = hasLocalServer
         self.registry = registry ?? .current(environment: environment)

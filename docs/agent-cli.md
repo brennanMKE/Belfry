@@ -57,6 +57,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `signal [id] INT\|TERM\|...` | sends a signal |
 | `close [id]`, `forget [id]` | ends a process; removes an exited one |
 | `documents list\|get\|put\|delete <collection> [id]` | the server's document store (issue 0182): list a collection's documents (metadata and summaries), print one's body, put one from stdin, delete one |
+| `project list\|show\|add\|edit\|remove\|open\|status\|end [project]` | this machine's saved Projects (issue 0183): list, show, add, edit and remove them, open their terminals after showing the commands, show what runs, end it |
 | `disconnect [id]` | ends whoever controls it (their stream closes with 4003); it keeps running. With no id, inside a Belfry terminal: that one (issue 0143) |
 
 `create`, `send`, `signal` and `close` are the verbs that change what runs; the rest observe or
@@ -197,6 +198,49 @@ annotate.
   `belfry.projects` must be a Project in Belfry's format whose `id` is the document's, and a
   `--summary`, if given, must hold what it derives; otherwise exit 1 with the bad field's path
   (docs/project-format.md).
+- `project` (issue 0183) manages the Projects this machine's server keeps in `belfry.projects`
+  (docs/project-format.md) and their runs (docs/batty-integration.md, "Running Projects"), over
+  the local tier, so a host without Batty (Linux) can manage its own. `<project>` is a Project id
+  (a UUID in any case; found as the server finds one to start: lowercase, uppercase, then any
+  spelling) or a Project's exact name when only one has it.
+  - `list`: `ID`, `NAME`, `TABS`, `RUN` (`running 2/3`, `ended`, `-`; left out on a server
+    without `projects.runs`), `FOLDER`, from the summaries and `GET /v1/local/runs`. `show`: the
+    name, id, revision, folder, color, icon, extension names and each Tab numbered from 1 with its
+    title, folder, id and command.
+  - `add <name>`: a new Project (an uppercase UUID, as Batty makes) in the current folder (under
+    `$HOME` as `~/...`) unless `--folder`; one untitled Tab unless `--tab`. `edit <project>`:
+    `--name`, `--folder`, `--color` (`none` clears), `--icon` (`none` clears), `--icon-fallback`,
+    `--tab title[=command]` (appended), then `--tab-title n=...`, `--tab-command n=...`,
+    `--tab-folder n=...` (empty clears), then `--remove-tab n` (a number from `show` or a Tab
+    id). Every write is checked with `BelfryProject.problems()` first (exit 2 naming the
+    member's path), sends the derived `summary` and is conditional (`ifAbsent`, or the revision
+    read); edit reads the Project as `BelfryProject`, so members it doesn't know survive, and
+    retries twice when another writer got in between. `remove <project>` asks first.
+  - `open <project>`: a live run is reported as already running and nothing runs. Otherwise it
+    prints each Tab's command and asks `Run these commands? [y/N]`, then starts the run with the
+    document's `revision` and `ProjectRuns.commandsHash` of what it showed. A `changed` or
+    `commands` refusal reads the Project again and asks again (three tries). A `running` refusal
+    (the Project's terminals run without a run) offers to adopt them (asked, or `--adopt`), which
+    runs nothing. `--no-commands` opens the shells without typing anything and asks nothing; a
+    Project without commands asks nothing either.
+  - `status [project]`: every kept run (`PROJECT`, `NAME`, `STATE`, `CONNECTED`), or one run's
+    state, ids, members revision, start and connections and a row per slot (`#`, `TERMINAL`,
+    `STATE`, `TITLE`, `CONTROLLER`, `SLOT`); a Project that never ran exits 3.
+  - `end <project>`: shows the run and asks, then ends it with the `membersRevision` it showed; a
+    stale one reads the run again and asks again. A run that isn't live exits 1; members this
+    client may not end leave it running, exit 1.
+  - Asking needs stdin and stdout to be a terminal; otherwise, and always with `--json`, `--yes`
+    (and `--adopt` for adopting) says yes, and `open --yes` then fails rather than asks again when
+    the Project changed meanwhile. `--json` prints the `DocumentList`-based list
+    (`{collectionRevision, projects: [{id, revision, modifiedAt, modifiedBy, name, color, icon,
+    folder, tabs, run}]}`), the `Document`, the `DocumentWriteResult`, `RunList`, `RunStatus`,
+    `RunEndResponse`, or for open `{started, adopted, run, results: [{slot, status, terminal,
+    error}]}` (never the terminals' secrets), and a refusal's `DocumentRefusal` or `RunRefusal`.
+  - Names, titles, folders, ids and controllers are printed through `Format.oneLine`; commands
+    are shown a line per Return the shell would see (`\n`, `\r`, `\r\n`) with every other control
+    character spelled out (`^I`, `^[`, `<U+202E>`), so what will be typed can't hide.
+  - A server without `documents` or `projects.runs` says so: "this server keeps no Projects" or
+    "this server can't run Projects", exit 1.
 - A process's `client` is the CLI's `BELFRY_CLIENT` name (it creates on the local tier, which
   records the caller's name), so `create` has no client flag. Tags follow `[a-z0-9._-]`, 1 to 64
   bytes, at most 32.
