@@ -24,6 +24,10 @@ final class PTYProcess: @unchecked Sendable {
         case paused
     }
 
+    /// How much output may wait to be `consumed` before the PTY is no longer read, so a program
+    /// that prints faster than its output is handled blocks on its writes instead.
+    static let outputWindow = 1 << 20
+
     let pid: pid_t
     let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
@@ -34,6 +38,11 @@ final class PTYProcess: @unchecked Sendable {
     /// An adopted child's wait status, when it had already exited by adoption.
     private let adoptedStatus: Int32?
     private var paused = false
+    /// Output yielded and not yet `consumed`; reading stops at `outputWindow` (issue 0210).
+    private var unconsumed = 0
+    private var held = false
+    private var readSuspended = false
+    private var heldWaiters: [CheckedContinuation<Void, Never>] = []
     private let queue = DispatchQueue(label: "Belfry.PTYProcess")
     private let sources = DispatchGroup()
     private var readSource: (any DispatchSourceRead)?
@@ -132,7 +141,7 @@ final class PTYProcess: @unchecked Sendable {
         queue.async {
             if !self.paused, !self.finished {
                 self.paused = true
-                self.readSource?.suspend()
+                self.updateReading()
                 self.writeSource?.suspend()
                 self.exitSource?.suspend()
             }
@@ -145,7 +154,7 @@ final class PTYProcess: @unchecked Sendable {
         queue.async {
             guard self.paused else { return }
             self.paused = false
-            self.readSource?.resume()
+            self.updateReading()
             self.writeSource?.resume()
             self.exitSource?.resume()
             if !self.finished { self.flush() }
@@ -176,6 +185,26 @@ final class PTYProcess: @unchecked Sendable {
     func unwrittenInput() async -> Data {
         await withCheckedContinuation { continuation in
             queue.async { continuation.resume(returning: self.pending) }
+        }
+    }
+
+    /// The consumer of `events` has handled `count` bytes of `.output`; reading resumes once at
+    /// most half of `outputWindow` is waiting.
+    func consumed(_ count: Int) {
+        queue.async {
+            self.unconsumed -= count
+            guard self.held, self.unconsumed <= Self.outputWindow / 2 else { return }
+            self.held = false
+            self.updateReading()
+        }
+    }
+
+    /// Returns once reading has stopped for want of `consumed` calls.
+    func waitUntilHeld() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                if self.held { continuation.resume() } else { self.heldWaiters.append(continuation) }
+            }
         }
     }
 
@@ -241,21 +270,44 @@ final class PTYProcess: @unchecked Sendable {
         source.setCancelHandler { [sources] in sources.leave() }
     }
 
-    /// Reads until the master would block. Returns true at end of file (the slave side closed).
-    private func drain() -> Bool {
+    /// Reads until the master would block, or, unless `all`, until `outputWindow` is waiting.
+    /// Returns true at end of file (the slave side closed).
+    private func drain(all: Bool = false) -> Bool {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
+        while all || unconsumed < Self.outputWindow {
             let count = SystemCall.read(master, &buffer, buffer.count)
             if count > 0 {
+                unconsumed += count
                 continuation.yield(.output(Data(buffer[0..<count])))
                 continue
             }
             if count < 0, errno == EINTR { continue }
             if count < 0, errno == EAGAIN { return false }
-            readSource?.cancel()
-            readSource = nil
+            cancelReading()
             return true
         }
+        held = true
+        updateReading()
+        for waiter in heldWaiters { waiter.resume() }
+        heldWaiters.removeAll()
+        return false
+    }
+
+    /// Suspends or resumes the read source to match `paused` and `held`.
+    private func updateReading() {
+        guard let readSource else { return }
+        let suspend = paused || held
+        guard suspend != readSuspended else { return }
+        readSuspended = suspend
+        if suspend { readSource.suspend() } else { readSource.resume() }
+    }
+
+    /// A suspended source never runs its cancel handler, so it is resumed first.
+    private func cancelReading() {
+        if readSuspended { readSource?.resume() }
+        readSuspended = false
+        readSource?.cancel()
+        readSource = nil
     }
 
     private func flush() {
@@ -307,15 +359,14 @@ final class PTYProcess: @unchecked Sendable {
 
     private func finish(_ status: Int32) {
         guard !finished else { return }
-        _ = drain()
+        _ = drain(all: true)
         finished = true
         unwritten.subtract(pending.count, ordering: .relaxed)
         pending.removeAll()
         writeWaiters.removeAll()
-        readSource?.cancel()
+        cancelReading()
         writeSource?.cancel()
         exitSource?.cancel()
-        readSource = nil
         writeSource = nil
         exitSource = nil
         exitCode = Self.exitCode(status)

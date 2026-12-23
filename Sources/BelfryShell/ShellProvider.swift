@@ -315,7 +315,10 @@ public actor ShellProvider: LocalPTYProvider {
         changed()
         guard let process = session.process else { return }
         Task { [process] in
-            for await event in process.events { self.handle(event, terminal: id) }
+            for await event in process.events {
+                self.handle(event, terminal: id)
+                if case .output(let bytes) = event { process.consumed(bytes.count) }
+            }
             self.quiesced(id)
         }
     }
@@ -424,7 +427,9 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     public func outputTail(_ id: String, maxBytes: Int) async throws -> TerminalOutputTail {
-        guard let session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
+        trimScrollback(&session)
+        sessions[id] = session
         let cut = session.scrollback.count > maxBytes
         let tail = Data(session.scrollback.suffix(max(0, maxBytes)))
         return TerminalOutputTail(bytes: cut ? ReplayCut.trimmed(tail) : tail, grid: session.grid,
@@ -551,6 +556,7 @@ public actor ShellProvider: LocalPTYProvider {
         }
         let full = maxObservers.map { session.info.observerCount >= $0 } ?? false
         if role == .observer, full, let maxObservers { throw PTYProviderError.tooManyObservers(id, max: maxObservers) }
+        trimScrollback(&session)
         let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback,
                                          replayEndOffset: session.outputOffset, grid: session.grid,
                                          statusReport: session.info.statusReportIfSet, limits: configuration.outputLimits)
@@ -666,6 +672,7 @@ public actor ShellProvider: LocalPTYProvider {
             Self.releaseControl(&session)
             Self.updateCounts(&session)
             session.stopSampling()
+            trimScrollback(&session)
             session.inputFallback?.cancel()
             session.inputFallback = nil
             sessions[id] = session
@@ -908,16 +915,15 @@ public actor ShellProvider: LocalPTYProvider {
 
     private func handle(_ event: PTYProcess.Event, terminal id: String) {
         if case .paused = event { return quiesced(id) }
-        guard var session = sessions[id] else { return }
+        // Taken out, so appending doesn't copy the scrollback the dictionary still shares.
+        guard var session = sessions.removeValue(forKey: id) else { return }
         var notify = false
         switch event {
         case .output(let bytes):
             session.scrollback.append(bytes)
             session.outputOffset += UInt64(bytes.count)
-            if session.scrollback.count > configuration.scrollbackLimit {
-                session.scrollback.removeFirst(session.scrollback.count - configuration.scrollbackLimit)
-                session.scrollback = ReplayCut.trimmed(session.scrollback)
-                session.trimmed = true
+            if session.scrollback.count > configuration.scrollbackLimit + configuration.scrollbackLimit / 4 {
+                trimScrollback(&session)
             }
             session.info.lastOutputAt = Date()
             session.outputAt = configuration.processSampling.clock.now
@@ -945,6 +951,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.attachments = [:]
             Self.releaseControl(&session)
             Self.updateCounts(&session)
+            trimScrollback(&session)
             let keep = configuration.endedRetention.scrollbackBytes
             if session.scrollback.count > keep {
                 session.scrollback = ReplayCut.trimmed(Data(session.scrollback.suffix(keep)))
@@ -955,7 +962,7 @@ public actor ShellProvider: LocalPTYProvider {
             logger.notice("\(LogText.terminalExited(id, code: code, seconds: Int(runtime / 1000)), privacy: .public)")
             notify = true
         case .paused:
-            return
+            break
         }
         sessions[id] = session
         if case .exited = event {
@@ -965,6 +972,16 @@ public actor ShellProvider: LocalPTYProvider {
             recordActivityIfDue(id)
         }
         if notify { changed() }
+    }
+
+    /// Cuts the scrollback to `scrollbackLimit`, at a safe start. Output may run a quarter over
+    /// the limit between cuts, so a cut costs once per quarter of the limit rather than per
+    /// chunk (issue 0210); everything that reads the scrollback cuts it first.
+    private func trimScrollback(_ session: inout Session) {
+        let limit = configuration.scrollbackLimit
+        guard session.scrollback.count > limit else { return }
+        session.scrollback = ReplayCut.trimmed(Data(session.scrollback.suffix(limit)))
+        session.trimmed = true
     }
 
     // MARK: - Foreground process sampling
