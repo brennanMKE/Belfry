@@ -137,6 +137,7 @@ final class PipeTransport: DataTransport, @unchecked Sendable {
     let inboundSink: AsyncStream<Data>.Continuation
     private let lock = NSLock()
     private var code: UInt16?
+    private var reason = ""
     private var closeWaiters: [CheckedContinuation<UInt16, Never>] = []
     private var passes = Int.max
     private var held: [CheckedContinuation<Void, Never>] = []
@@ -196,6 +197,7 @@ final class PipeTransport: DataTransport, @unchecked Sendable {
         let waiters = lock.withLock { () -> [CheckedContinuation<UInt16, Never>]? in
             guard self.code == nil else { return nil }
             self.code = code
+            self.reason = reason
             defer { closeWaiters.removeAll() }
             return closeWaiters
         }
@@ -215,6 +217,12 @@ final class PipeTransport: DataTransport, @unchecked Sendable {
             }
             if let code { continuation.resume(returning: code) }
         }
+    }
+
+    /// The code and reason the hub closed with, once it has.
+    func closedWithReason() async -> (code: UInt16, reason: String) {
+        let code = await closed()
+        return (code, lock.withLock { reason })
     }
 }
 
@@ -337,9 +345,13 @@ enum DataTestError: Error {
 
     @Test func unpairedOrUnidentifiedCallersAreClosed1008() async throws {
         let fixture = DataFixture()
-        for pin in [nil, KeyPin(hex: String(repeating: "d", count: 64))] {
+        let cases: [(KeyPin?, String)] = [(nil, "not permitted: the server can't identify this device"),
+                                          (KeyPin(hex: String(repeating: "d", count: 64)), "not permitted: this device is not paired")]
+        for (pin, reason) in cases {
             let pipe = try await fixture.connect(pin)
-            #expect(await pipe.transport.closed() == 1008)
+            let closed = await pipe.transport.closedWithReason()
+            #expect(closed.code == 1008)
+            #expect(closed.reason == reason)
             #expect(try await pipe.take() == nil)
         }
         #expect(await fixture.hub.connectionCount == 0)
@@ -485,27 +497,72 @@ enum DataTestError: Error {
         await pipe.disconnect()
     }
 
-    @Test func subscriptionsAndConnectionsPerDeviceAreLimited() async throws {
+    @Test func subscriptionsPerConnectionAreLimited() async throws {
         var limits = DataLimits.standard
         limits.subscriptionsPerConnection = 2
         let fixture = DataFixture(limits: limits)
         let (first, _) = try await fixture.connected()
-        let (second, _) = try await fixture.connected()
-        let third = try await fixture.connect()
-        #expect(await third.transport.closed() == 1008)
-        #expect(try await third.take() == nil)
-        // Another device has its own count.
-        let (watcher, _) = try await fixture.connected(DataFixture.watcher)
-
         try first.open(1)
         try first.open(2, source: "b")
         try first.open(3, source: "c")
         #expect(try await first.refusal(3) == .limit)
-
-        await second.disconnect()
-        let (again, _) = try await fixture.connected()
-        for pipe in [first, again, watcher] { await pipe.disconnect() }
+        await first.disconnect()
         #expect(await fixture.hub.connectionCount == 0)
+    }
+
+    // 0199: a connection the network cut keeps counting until the keepalive ends it, so a refusal
+    // here (it was 1008, final) shut out a device that reconnected twice within that time.
+    @Test func aConnectionPastTheLimitReplacesTheDevicesOldestWith1013() async throws {
+        let fixture = DataFixture()
+        let (first, _) = try await fixture.connected()
+        try first.open(1)
+        #expect(try await first.snapshot(1) != nil)
+        let (second, _) = try await fixture.connected()
+        let (watcher, _) = try await fixture.connected(DataFixture.watcher)
+        let (otherWatcher, _) = try await fixture.connected(DataFixture.watcher)
+
+        let (third, hello) = try await fixture.connected()
+        #expect(hello.limits.connectionsPerDevice == 2)
+        let closed = await first.transport.closedWithReason()
+        #expect(closed.code == 1013)
+        #expect(closed.reason == BelfryCloseReason.replacedByNewerConnection)
+        #expect(closed.reason == "replaced by a newer data connection from this device")
+        #expect(Int(closed.code) == BelfryCloseCode.tryAgainLater)
+        await first.disconnect()
+        #expect(await fixture.hub.connectionCount == 4)
+        let status = await fixture.hub.connectionStatus()
+        #expect(status[DataFixture.book]?.count == 2)
+        #expect(status[DataFixture.watcher]?.count == 2)
+
+        // The device's other connection and the other device's are untouched.
+        for (pipe, service) in [(second, "fake"), (third, "fake"), (watcher, "aggregate"), (otherWatcher, "aggregate")] {
+            try pipe.open(7, service: service)
+            #expect(try await pipe.control(7) == .opened(channel: 7, DataOpened(service: service, version: 1)))
+        }
+
+        // The next one replaces the oldest left, `second`, not the newest.
+        let (fourth, _) = try await fixture.connected()
+        #expect(await second.transport.closedWithReason().code == 1013)
+        try third.open(8)
+        #expect(try await third.control(8) == .opened(channel: 8, DataOpened(service: "fake", version: 1)))
+        for pipe in [second, third, fourth, watcher, otherWatcher] { await pipe.disconnect() }
+        #expect(await fixture.hub.connectionCount == 0)
+        #expect(await fixture.hub.producerCount == 0)
+    }
+
+    @Test func theCloseReasonsClientsMatchAreUnchanged() {
+        #expect(BelfryCloseCode.policy == 1008)
+        #expect(BelfryCloseCode.tryAgainLater == 1013)
+        #expect(BelfryCloseReason.notPaired == "not permitted: this device is not paired")
+        #expect(BelfryCloseReason.notIdentified == "not permitted: the server can't identify this device")
+        #expect(BelfryCloseReason.deviceUnpaired == "device unpaired")
+        #expect(BelfryCloseReason.ownerChanged == "account owner changed")
+        #expect(BelfryCloseReason.ownerRemoved == "account owner removed")
+        #expect(BelfryCloseReason.serverRestarting == "server restarting")
+        #expect(BelfryCloseReason.permissionsChanged == "device permissions changed")
+        #expect(BelfryServer.message(for: .notPermitted(Caller.unpaired)) == BelfryCloseReason.notPaired)
+        #expect(BelfryServer.message(for: .notPermitted(Caller.unidentified)) == BelfryCloseReason.notIdentified)
+        #expect(LiveStreams.Drop.unpaired == LiveStreams.Drop(code: 1008, reason: "device unpaired"))
     }
 
     @Test func requestsAreAnsweredAndRecheckedEveryTime() async throws {
@@ -528,7 +585,9 @@ enum DataTestError: Error {
 
         fixture.devices.remove(DataFixture.book)
         try pipe.send(.request(channel: 1, requestID: 4, DataRequest(name: "echo")))
-        #expect(await pipe.transport.closed() == 1008)
+        let closed = await pipe.transport.closedWithReason()
+        #expect(closed.code == 1008)
+        #expect(closed.reason == "not permitted: this device is not paired")
         await pipe.disconnect()
         #expect(await fixture.hub.producerCount == 0)
     }
@@ -692,7 +751,9 @@ enum DataTestError: Error {
         #expect(fixture.fake.stops == 1 && fixture.aggregate.stops == 1)
         #expect(await fixture.hub.producerCount == 0)
         let refused = try await fixture.connect()
-        #expect(await refused.transport.closed() == 1013)
+        let closed = await refused.transport.closedWithReason()
+        #expect(closed.code == 1013)
+        #expect(closed.reason == "server restarting")
         #expect(try await refused.take() == nil)
         for pipe in [first, second, refused] { await pipe.disconnect() }
 

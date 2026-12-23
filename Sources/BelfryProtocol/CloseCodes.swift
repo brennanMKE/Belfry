@@ -9,10 +9,10 @@ public enum BelfryCloseCode {
     /// A normal close.
     public static let normal = 1000
     /// Final: the device isn't paired or was unpaired, the account owner changed or was removed,
-    /// the device has too many data connections, or what it asked for isn't permitted. Don't
-    /// reconnect until that changes.
+    /// or what it asked for isn't permitted. Don't reconnect until that changes.
     public static let policy = 1008
-    /// The server is restarting (a hand-off), or a terminal stream's client fell behind.
+    /// The server is restarting (a hand-off), a terminal stream's client fell behind, or a data
+    /// connection was replaced by a newer one from the same device past `connectionsPerDevice`.
     /// Reconnect.
     public static let tryAgainLater = 1013
     /// The device's permissions changed and it is still paired. Reconnect now: the new connection
@@ -49,6 +49,10 @@ public enum BelfryCloseCode {
 public enum BelfryCloseReason {
     /// With `BelfryCloseCode.permissionsChanged`.
     public static let permissionsChanged = "device permissions changed"
+    /// With `BelfryCloseCode.policy`: the connecting device isn't paired.
+    public static let notPaired = "not permitted: this device is not paired"
+    /// With `BelfryCloseCode.policy`: the connection carried no client key the server could read.
+    public static let notIdentified = "not permitted: the server can't identify this device"
     /// With `BelfryCloseCode.policy`.
     public static let deviceUnpaired = "device unpaired"
     /// With `BelfryCloseCode.policy`.
@@ -57,6 +61,10 @@ public enum BelfryCloseReason {
     public static let ownerRemoved = "account owner removed"
     /// With `BelfryCloseCode.tryAgainLater`.
     public static let serverRestarting = "server restarting"
+    /// With `BelfryCloseCode.tryAgainLater`: the device opened a data connection past
+    /// `DataLimits.connectionsPerDevice`, so its oldest one (most likely one the network cut) was
+    /// closed to make room.
+    public static let replacedByNewerConnection = "replaced by a newer data connection from this device"
     /// With `BelfryCloseCode.controlled`.
     public static let controlled = "controlled"
     /// With `BelfryCloseCode.detached`.

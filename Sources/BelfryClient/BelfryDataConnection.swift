@@ -9,12 +9,12 @@ import Synchronization
 public enum BelfryDataConnectionEnd: Sendable, Equatable {
     /// This client closed it.
     case closed
-    /// The server is restarting or handing off (1013). Connect again and subscribe again; the
-    /// new connection's `epoch` will differ.
+    /// The server is restarting or handing off (1013), or this connection was replaced by a newer
+    /// one from the same device (`BelfryCloseReason.replacedByNewerConnection`). Connect again and
+    /// subscribe again; after a restart the new connection's `epoch` will differ.
     case restarting(reason: String)
-    /// The server closed it by policy (1008): the device isn't paired or was unpaired, the
-    /// account owner changed, or the device has too many data connections. Don't reconnect until
-    /// that changes.
+    /// The server closed it by policy (1008): the device isn't paired or was unpaired, or the
+    /// account owner changed. Don't reconnect until that changes.
     case policy(reason: String)
     /// The device's permissions changed while it stayed paired (4001,
     /// `BelfryCloseCode.permissionsChanged`). Connect again now: the new `hello` lists the

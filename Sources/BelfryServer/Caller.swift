@@ -109,11 +109,15 @@ public struct Caller: Sendable, Hashable {
 }
 
 extension Caller {
+    /// With the "not permitted: " prefix, `BelfryCloseReason.notIdentified` and `.notPaired`.
+    static let unidentified = "the server can't identify this device"
+    static let unpaired = "this device is not paired"
+
     /// Who is calling, from the connection's client-certificate pin: the paired device with
     /// that key, or a refusal. A missing pin (a cleartext connection) is refused, never trusted.
     static func resolve(_ pin: KeyPin?, in devices: any PairedDeviceStore) throws(PTYProviderError) -> Caller {
-        guard let pin else { throw .notPermitted("the server can't identify this device") }
-        guard let device = devices.device(for: pin) else { throw .notPermitted("this device is not paired") }
+        guard let pin else { throw .notPermitted(unidentified) }
+        guard let device = devices.device(for: pin) else { throw .notPermitted(unpaired) }
         return Caller(device: device)
     }
 }

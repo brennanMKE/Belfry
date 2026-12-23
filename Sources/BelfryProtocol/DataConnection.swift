@@ -11,7 +11,8 @@ public enum DataConnectionProtocol {
 
 /// What one device may do on data connections. Starting values are `standard`.
 public struct DataLimits: Codable, Sendable, Equatable {
-    /// `/v1/connect` connections per device (room for a reconnect overlapping the old one).
+    /// `/v1/connect` connections per device (room for a reconnect overlapping the old one). One
+    /// more closes the device's oldest with 1013 (`BelfryCloseReason.replacedByNewerConnection`).
     public var connectionsPerDevice: Int
     /// Open subscriptions per connection.
     public var subscriptionsPerConnection: Int

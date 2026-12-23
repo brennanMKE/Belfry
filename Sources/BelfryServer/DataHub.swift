@@ -42,7 +42,8 @@ public actor DataHub {
     public nonisolated let limits: DataLimits
     public nonisolated let clock: any DataClock
     public nonisolated let services: [any DataService]
-    private var connections: [KeyPin: Int] = [:]
+    /// Each device's open connections, oldest first.
+    private var connections: [KeyPin: [ObjectIdentifier]] = [:]
     private var buckets: [KeyPin: TokenBucket] = [:]
     private var producers: [String: SharedProducer] = [:]
     private var eventProducers: [String: EventProducer] = [:]
@@ -92,8 +93,9 @@ public actor DataHub {
     }
 
     /// Serves one data connection until either side closes it. The caller is the paired device
-    /// with `pin`; anyone else is closed with 1008. Past `connectionsPerDevice`, 1008 too; during a
-    /// hand-off, 1013. With `liveStreams`, unpairing the device closes it (1008), and a
+    /// with `pin`; anyone else is closed with 1008. Past `connectionsPerDevice` the device's oldest
+    /// connection is closed with 1013 (`BelfryCloseReason.replacedByNewerConnection`) and this one
+    /// served; during a hand-off this one is refused with 1013. With `liveStreams`, unpairing the device closes it (1008), and a
     /// permissions change that takes a permission away or changes the capabilities it is offered
     /// closes it with `BelfryCloseCode.permissionsChanged` (4001).
     public nonisolated func serve<Inbound: AsyncSequence & Sendable>(
@@ -111,10 +113,19 @@ public actor DataHub {
             return
         }
         let session = DataSession(hub: self, transport: transport, pin: caller.device.pin, devices: devices)
-        if let (code, reason) = await admit(session, caller.device.pin) {
+        switch await admit(session, caller.device.pin) {
+        case .refused(let code, let reason):
             Self.logger.notice("\(LogText.refused(Int(code), "data: " + reason), privacy: .public) \(LogText.pin(caller.device.pin.hex), privacy: .public)")
             await transport.close(code: code, reason: reason)
             return
+        case .admitted(let displaced):
+            if !displaced.isEmpty {
+                Self.logger.notice("data: \(displaced.count, privacy: .public) older connections replaced \(LogText.pin(caller.device.pin.hex), privacy: .public)")
+            }
+            // Not awaited: closing a connection the network cut can wait on its socket.
+            for old in displaced {
+                Task { await old.finish(code: UInt16(BelfryCloseCode.tryAgainLater), reason: BelfryCloseReason.replacedByNewerConnection) }
+            }
         }
         var registration: LiveStreams.Registration?
         if let liveStreams, let ticket {
@@ -157,22 +168,35 @@ public actor DataHub {
 
     // MARK: - Connections
 
-    private func admit(_ session: DataSession, _ pin: KeyPin) -> (UInt16, String)? {
-        if handingOff { return (1013, BelfryCloseReason.serverRestarting) }
-        let open = connections[pin, default: 0]
-        guard open < limits.connectionsPerDevice else {
-            return (1008, "this device already has \(limits.connectionsPerDevice) data connections")
+    private enum Admission {
+        case refused(UInt16, String)
+        /// The device's oldest connections, no longer counted, for the caller to close.
+        case admitted(displacing: [DataSession])
+    }
+
+    /// Never refuses for the device's count: a connection the network cut keeps counting until
+    /// the keepalive ends it, so a device reconnecting twice within that time would otherwise be
+    /// shut out (issue 0199).
+    private func admit(_ session: DataSession, _ pin: KeyPin) -> Admission {
+        if handingOff { return .refused(UInt16(BelfryCloseCode.tryAgainLater), BelfryCloseReason.serverRestarting) }
+        var open = connections[pin, default: []]
+        var displaced: [DataSession] = []
+        while !open.isEmpty, open.count >= max(1, limits.connectionsPerDevice) {
+            if let old = sessions.removeValue(forKey: open.removeFirst()) { displaced.append(old) }
         }
-        connections[pin] = open + 1
-        sessions[ObjectIdentifier(session)] = session
-        return nil
+        let id = ObjectIdentifier(session)
+        open.append(id)
+        connections[pin] = open
+        sessions[id] = session
+        return .admitted(displacing: displaced)
     }
 
     private func release(_ session: DataSession, _ pin: KeyPin) {
-        guard sessions.removeValue(forKey: ObjectIdentifier(session)) != nil else { return }
-        let open = connections[pin, default: 1] - 1
-        connections[pin] = open > 0 ? open : nil
-        if open <= 0, let bucket = buckets[pin], bucketIsFull(bucket) { buckets[pin] = nil }
+        let id = ObjectIdentifier(session)
+        guard sessions.removeValue(forKey: id) != nil else { return }
+        let open = connections[pin, default: []].filter { $0 != id }
+        connections[pin] = open.isEmpty ? nil : open
+        if open.isEmpty, let bucket = buckets[pin], bucketIsFull(bucket) { buckets[pin] = nil }
     }
 
     // MARK: - Operations

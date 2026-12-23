@@ -241,14 +241,13 @@ import Testing
                 return
             }
 
-            let first = try await server.client(book).dataConnection()
+            // 0199: a third connection is served and the oldest is told to reconnect, not 1008.
+            let oldest = try await server.client(book).dataConnection()
             let second = try await server.client(book).dataConnection()
-            guard case .disconnected(let tooMany) = await dataError({ _ = try await server.client(book).dataConnection() }),
-                  case .policy = tooMany else {
-                Issue.record("a third connection should be closed by policy")
-                return
-            }
-            #expect(!tooMany.shouldReconnect)
+            let first = try await server.client(book).dataConnection()
+            let replaced = await oldest.ended()
+            #expect(replaced == .restarting(reason: BelfryCloseReason.replacedByNewerConnection))
+            #expect(replaced.shouldReconnect)
             second.close()
 
             let subscription = try await subscribe(first, "a")

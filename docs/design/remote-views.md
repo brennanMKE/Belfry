@@ -230,7 +230,7 @@ Starting values, in a `FeedLimits` value next to `TerminalLimits`:
 | What | Limit |
 |---|---|
 | Feeds per connection | 32 |
-| `/v1/connect` connections per device | 2 (room for a reconnect overlapping the old one) |
+| `/v1/connect` connections per device | 2 (room for a reconnect overlapping the old one); one more replaces the oldest with 1013 (issue 0199) |
 | `open` and `request` rate per device | 60 a minute, burst 20 (token bucket, like `TerminalLimiter`) |
 | Message size | 2 MiB |
 | Snapshots per feed | at most 1 a second (`intervalSeconds` from 1 to 60 for metrics) |

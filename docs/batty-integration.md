@@ -1320,8 +1320,8 @@ logs.
 | Code | `BelfryCloseCode` | Cause (`BelfryCloseReason`) | Client |
 |---|---|---|---|
 | 1000 | `.normal` | a normal close | done |
-| 1008 | `.policy` | unpaired (`.deviceUnpaired`), account owner changed or removed (`.ownerChanged`, `.ownerRemoved`), too many data connections, not permitted, not signed in | final: don't reconnect until that changes |
-| 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), or a terminal stream's client fell behind | reconnect |
+| 1008 | `.policy` | unpaired (`.deviceUnpaired`; on connecting `.notPaired`, `.notIdentified`), account owner changed or removed (`.ownerChanged`, `.ownerRemoved`), not permitted, not signed in | final: don't reconnect until that changes |
+| 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), a terminal stream's client fell behind, or a data connection replaced by a newer one from the same device (`.replacedByNewerConnection`, issue 0199) | reconnect |
 | 4001 | `.permissionsChanged` | `setPermissions` took a permission away (data connections, and the terminal streams the device may no longer hold), or granted one that changes the data capabilities offered (data connections only); the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions, and its `hello` lists what the device is offered now |
 | 4002 | `.controlled` | `/v1/stream` with `ifUncontrolled=1` while another client (not the caller's device or local client) controls the terminal (`.controlled`, `"controlled"`) | not attached; attach as an observer, or as a controller without the flag to take control |
 | 4003 | `.detached` | a local client released the terminal's controller (`belfry disconnect`, issue 0143) (`.detached`) | the terminal keeps running; don't reconnect |
@@ -2300,6 +2300,24 @@ The server's user can change `activePerCreator` without a new build; nothing els
   `LocalTierError.unsupported("/v1/local/limits")` and Settings shows the value read-only, as
   before.
 
+### Data connections per device (issue 0199)
+
+A device may hold `DataLimits.connectionsPerDevice` (2) `/v1/connect` connections at once, room for
+a reconnect overlapping the old one. One more is never refused for the count: the server closes
+the device's **oldest** data connection (most likely one the network cut, which keeps counting
+until the keepalive ends it, about 30 s) with **1013** and `BelfryCloseReason.replacedByNewerConnection`
+(`"replaced by a newer data connection from this device"`), and serves the new one. Other
+devices' connections are untouched. During a hand-off a new connection is still refused with 1013
+`.serverRestarting`. Before 0199 the new connection was refused with 1008 (`"this device already
+has 2 data connections"`), which clients treat as final. A client that keeps more connections open
+than the limit on purpose will see them replace each other; keep to one per server.
+
+The 1008 reasons a data connection closes with are pinned (`BelfryCloseReason`) and unchanged:
+`.notPaired` (`"not permitted: this device is not paired"`, on connecting or when a frame finds
+the device gone), `.notIdentified` (`"not permitted: the server can't identify this device"`),
+`.deviceUnpaired` (`"device unpaired"`), `.ownerChanged` (`"account owner changed"`) and
+`.ownerRemoved` (`"account owner removed"`).
+
 ### Data connection limit refusals (issue 0076)
 
 On a `/v1/connect` data connection a limit refuses an open (`refused{DataError}`, thrown as
@@ -3266,6 +3284,22 @@ revision of https://github.com/brennanMKE/Belfry.
   `DELETE` Project-run routes, which `BelfryClient` has always asked for with
   `.recentSignIn(maxAge: nil)` but the server accepted with any sign-in (see "Account binding").
   Wire unchanged. **Batty changes:** none.
+
+- 2026-12-23 (#0199): **a device's data connection past `connectionsPerDevice` replaces its
+  oldest** instead of being refused with 1008; see "Data connections per device" under "Limits".
+  The oldest closes with 1013 (`BelfryCloseCode.tryAgainLater`) and the new reason
+  `BelfryCloseReason.replacedByNewerConnection` (`"replaced by a newer data connection from this
+  device"`); `BelfryDataConnectionEnd` reports it as `.restarting(reason:)`, `shouldReconnect ==
+  true`. The hand-off refusal is unchanged (1013, `.serverRestarting`). New:
+  `BelfryCloseReason.replacedByNewerConnection`, and `.notPaired` and `.notIdentified` naming the
+  1008 reasons data connections already sent, byte for byte unchanged. 1008 is no longer sent for
+  too many data connections. Wire: no new code; additive. **Batty changes:** none required; a
+  1013 already reconnects. Batty up to 1.6.6 ends all of a server's views on any 1008, so with this
+  server two network drops within the keepalive no longer end them. Batty 1.6.7's list of final
+  1008 reasons (unpaired, owner changed or removed, "not permitted…") stays correct; it may match
+  `BelfryCloseReason` constants instead of literals. A connection closed with
+  `.replacedByNewerConnection` that Batty still uses means Batty had more than two open to one
+  server: reconnect it once, not in a loop.
 
 ## Later: multiplexed connection
 
