@@ -80,21 +80,29 @@ public enum GitPorcelainParser {
             case UInt8(ascii: "1"):
                 guard let fields = fields(token, count: 9), let xy = statusPair(fields[1]) else { continue }
                 let path = text(fields[8])
-                if let kind = kind(xy.0) { add(GitStatusEntry(path: path, kind: kind), to: &result.staged) }
-                if let kind = kind(xy.1) { add(GitStatusEntry(path: path, kind: kind), to: &result.unstaged) }
+                let staged = GitFingerprint.of(fields[6], fields[7]), indexed = GitFingerprint.of(fields[7])
+                if let kind = kind(xy.0) { add(GitStatusEntry(path: path, kind: kind, fingerprint: staged), to: &result.staged) }
+                if let kind = kind(xy.1) { add(GitStatusEntry(path: path, kind: kind, fingerprint: indexed), to: &result.unstaged) }
             case UInt8(ascii: "2"):
                 let origin = index < tokens.count ? text(tokens[index]) : ""
                 index += 1
                 guard let fields = fields(token, count: 10), let xy = statusPair(fields[1]) else { continue }
                 let path = text(fields[9])
-                if let kind = kind(xy.0) { add(GitStatusEntry(path: path, origPath: origin, kind: kind), to: &result.staged) }
-                if let kind = kind(xy.1) { add(GitStatusEntry(path: path, origPath: origin, kind: kind), to: &result.unstaged) }
+                let staged = GitFingerprint.of(fields[6], fields[7]), indexed = GitFingerprint.of(fields[7])
+                if let kind = kind(xy.0) {
+                    add(GitStatusEntry(path: path, origPath: origin, kind: kind, fingerprint: staged), to: &result.staged)
+                }
+                if let kind = kind(xy.1) {
+                    add(GitStatusEntry(path: path, origPath: origin, kind: kind, fingerprint: indexed), to: &result.unstaged)
+                }
             case UInt8(ascii: "u"):
                 guard let fields = fields(token, count: 11) else { continue }
-                add(GitStatusEntry(path: text(fields[10]), kind: .unmerged), to: &result.conflicted)
+                add(GitStatusEntry(path: text(fields[10]), kind: .unmerged, fingerprint: GitFingerprint.of(fields[7], fields[8], fields[9])),
+                    to: &result.conflicted)
             case UInt8(ascii: "?"):
                 guard token.count > 2, token[token.startIndex + 1] == 0x20 else { continue }
-                add(GitStatusEntry(path: text(token.dropFirst(2)), kind: .untracked), to: &result.untracked)
+                add(GitStatusEntry(path: text(token.dropFirst(2)), kind: .untracked, fingerprint: GitFingerprint.of()),
+                    to: &result.untracked)
             default:
                 continue
             }
@@ -152,6 +160,59 @@ public enum GitPorcelainParser {
 
     static func text(_ bytes: Data.SubSequence) -> String {
         String(decoding: bytes, as: UTF8.self)
+    }
+}
+
+/// `GitStatusEntry.fingerprint`: FNV-1a (64 bits, 16 hex digits) over git's object ids for the
+/// entry and, for the lists a working-tree file shows in, that file's `lstat`.
+public enum GitFingerprint {
+    static func of(_ parts: Data.SubSequence...) -> String {
+        var hash = FNV()
+        for part in parts { hash.add(part) }
+        return hash.hex
+    }
+
+    /// Folds the working-tree file of each `unstaged`, `untracked` and `conflicted` entry into its
+    /// fingerprint; `staged` is the index against HEAD and needs no file.
+    public static func addWorkingTree(to status: inout GitPorcelainStatus, toplevel: String) {
+        for keyPath in [\GitPorcelainStatus.unstaged, \.untracked, \.conflicted] {
+            for index in status[keyPath: keyPath].entries.indices {
+                let entry = status[keyPath: keyPath].entries[index]
+                var hash = FNV()
+                hash.add(Data((entry.fingerprint ?? "").utf8))
+                hash.add(Data(fileState(toplevel + "/" + entry.path).utf8))
+                status[keyPath: keyPath].entries[index].fingerprint = hash.hex
+            }
+        }
+    }
+
+    static func fileState(_ path: String) -> String {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return "-" }
+        #if canImport(Darwin)
+        let modified = info.st_mtimespec
+        #else
+        let modified = info.st_mtim
+        #endif
+        return "\(info.st_size) \(modified.tv_sec).\(modified.tv_nsec) \(info.st_ino)"
+    }
+
+    struct FNV {
+        private var value: UInt64 = 0xcbf2_9ce4_8422_2325
+
+        mutating func add<Bytes: Sequence>(_ bytes: Bytes) where Bytes.Element == UInt8 {
+            for byte in bytes {
+                value ^= UInt64(byte)
+                value = value &* 0x0000_0100_0000_01B3
+            }
+            value ^= 0xFF
+            value = value &* 0x0000_0100_0000_01B3
+        }
+
+        var hex: String {
+            let digits = String(value, radix: 16)
+            return String(repeating: "0", count: 16 - digits.count) + digits
+        }
     }
 }
 

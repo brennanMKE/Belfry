@@ -259,7 +259,8 @@ struct GitScanner: Sendable {
         }
 
         var budget = GitListBudget()
-        let parsed = GitPorcelainParser.parse(porcelain, budget: &budget)
+        var parsed = GitPorcelainParser.parse(porcelain, budget: &budget)
+        GitFingerprint.addWorkingTree(to: &parsed, toplevel: toplevel)
         var worktrees = GitWorktreeParser.parse(worktreeList, current: toplevel, budget: &budget)
         if !worktrees.contains(where: \.isCurrent),
            let index = worktrees.firstIndex(where: { !$0.isBare && Self.realPath($0.path) == toplevel }) {

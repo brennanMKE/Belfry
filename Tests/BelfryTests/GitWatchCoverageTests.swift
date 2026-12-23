@@ -173,4 +173,49 @@ final class GitMonitorHarness {
         await harness.stop()
     }
 }
+
+/// #0235: a file already listed that changes again changes its entry's fingerprint, so the scan is
+/// sent; a scan that finds nothing new still sends nothing.
+@Suite(.timeLimit(.minutes(1))) struct GitFingerprintTests {
+    @Test func aListedFileThatChangesAgainIsSentWithANewFingerprint() async throws {
+        let fixture = try GitFixture()
+        try fixture.makeRepository()
+        let toplevel = fixture.real + "/repo"
+        fixture.write("repo/a.txt", "first\n")
+        let harness = await GitMonitorHarness(fixture, toplevel: toplevel)
+        let first = try await harness.start()
+        let before = try #require(first.unstaged.entries.first { $0.path == "a.txt" }?.fingerprint)
+        #expect(before.count == 16)
+
+        // Nothing changed: a scan equals the last one, so the monitor sends nothing.
+        let again = try #require(await fixture.scanner().scan(toplevel)?.update.status)
+        #expect(again == first)
+
+        fixture.write("repo/a.txt", "second, longer\n")
+        let second = try await harness.scanAfter([toplevel + "/a.txt"])
+        #expect(second.unstaged.plain == first.unstaged.plain)
+        let after = try #require(second.unstaged.entries.first { $0.path == "a.txt" }?.fingerprint)
+        #expect(after != before)
+
+        // Staging it again after another edit changes the staged entry's fingerprint too.
+        try fixture.run(["add", "a.txt"])
+        let staged = try await harness.scanAfter([fixture.real + "/repo/.git/index"])
+        let stagedBefore = try #require(staged.staged.entries.first?.fingerprint)
+        fixture.write("repo/a.txt", "third, longer still\n")
+        try fixture.run(["add", "a.txt"])
+        let restaged = try await harness.scanAfter([toplevel + "/a.txt", toplevel + "/.git/index"])
+        #expect(restaged.staged.plain == staged.staged.plain && restaged.unstaged.totalCount == 0)
+        #expect(restaged.staged.entries.first?.fingerprint != stagedBefore)
+        await harness.stop()
+    }
+
+    @Test func theFingerprintIsOptionalOnTheWire() throws {
+        let old = Data(#"{"path":"a.txt","kind":"modified"}"#.utf8)
+        #expect(try BelfryJSON.decoder().decode(GitStatusEntry.self, from: old) == GitStatusEntry(path: "a.txt", kind: .modified))
+        let entry = GitStatusEntry(path: "a.txt", kind: .modified, fingerprint: "00ff00ff00ff00ff")
+        let json = try #require(String(data: try BelfryJSON.encoder().encode(entry), encoding: .utf8))
+        #expect(json.contains(#""fingerprint":"00ff00ff00ff00ff""#))
+        #expect(!(try #require(String(data: try BelfryJSON.encoder().encode(GitStatusEntry(path: "a", kind: .added)), encoding: .utf8))).contains("fingerprint"))
+    }
+}
 #endif

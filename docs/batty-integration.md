@@ -3133,6 +3133,14 @@ revision of https://github.com/brennanMKE/Belfry.
   worktree staged a file or merged, since the shared git folder's `index` and markers counted;
   now only what worktrees share (`HEAD`, refs) and each worktree's `HEAD` (the worktree list shows
   it) count there. Wire: no change. **Batty changes:** none.
+- 2026-12-22 (#0235): every `GitStatusEntry` in a `git/1` snapshot carries `fingerprint`, an
+  opaque 16-hex-digit string that changes when what the entry's diff shows may have changed: git's
+  HEAD and index object ids for the file, and outside `staged` the working-tree file's size,
+  modification time and inode (the stage ids for a conflict). A file that changes again while it
+  is listed now sends a snapshot (before, the unchanged list sent nothing); a scan that finds
+  nothing new still sends nothing. Wire: one optional field, additive; older servers omit it.
+  **Batty changes:** while a diff is open, refetch it when its entry's `fingerprint` differs from
+  the one it was fetched under; with no `fingerprint` (an older server), keep today's behavior.
 
 ## Later: multiplexed connection
 

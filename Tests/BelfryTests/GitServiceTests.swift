@@ -31,6 +31,15 @@ private func list(_ entries: GitStatusEntry...) -> GitStatusList {
     GitStatusList(entries: entries)
 }
 
+extension GitStatusList {
+    /// Without fingerprints, to compare with a list written out.
+    var plain: GitStatusList {
+        var list = self
+        for index in list.entries.indices { list.entries[index].fingerprint = nil }
+        return list
+    }
+}
+
 /// A temporary repository made with the developer folder's git, isolated from the user's and the
 /// system's git config.
 final class GitFixture {
@@ -100,7 +109,7 @@ struct GitPorcelainTests {
         #expect(detached.branch == nil && detached.isDetached && detached.oid == "022b020854b081e9a3380985ae7231628902b0d4")
 
         let initial = parse(nulJoined("# branch.oid (initial)", "# branch.head main", "? f.txt"))
-        #expect(initial.oid == "(initial)" && initial.branch == "main" && initial.untracked == list(.init(path: "f.txt", kind: .untracked)))
+        #expect(initial.oid == "(initial)" && initial.branch == "main" && initial.untracked.plain == list(.init(path: "f.txt", kind: .untracked)))
 
         let upstream = parse(nulJoined("# branch.oid fb38fc8f7cf1d2ae97957456e88d901dc1c128ee", "# branch.head main2",
                                        "# branch.upstream origin/main2", "# branch.ab +2 -1", "# stash 1"))
@@ -113,14 +122,14 @@ struct GitPorcelainTests {
     @Test func entriesSplitIntoStagedUnstagedUntrackedAndConflicted() {
         let sha = "ce013625030ba8dba906f756967f9e9ca394464a"
         let both = parse(nulJoined("# branch.head main", "1 MM N... 100644 100644 100644 \(sha) \(sha) a.txt"))
-        #expect(both.staged == list(.init(path: "a.txt", kind: .modified)) && both.unstaged == list(.init(path: "a.txt", kind: .modified)))
+        #expect(both.staged.plain == list(.init(path: "a.txt", kind: .modified)) && both.unstaged.plain == list(.init(path: "a.txt", kind: .modified)))
 
         let kinds = parse(nulJoined(
             "1 A. N... 000000 100644 100644 \(sha) \(sha) new.txt",
             "1 D. N... 100644 000000 000000 \(sha) \(sha) gone.txt",
             "1 .T N... 100644 120000 120000 \(sha) \(sha) link"))
-        #expect(kinds.staged == list(.init(path: "new.txt", kind: .added), .init(path: "gone.txt", kind: .deleted)))
-        #expect(kinds.unstaged == list(.init(path: "link", kind: .modified)))
+        #expect(kinds.staged.plain == list(.init(path: "new.txt", kind: .added), .init(path: "gone.txt", kind: .deleted)))
+        #expect(kinds.unstaged.plain == list(.init(path: "link", kind: .modified)))
 
         let mixed = parse(nulJoined(
             "# branch.oid 6d130667d3ab53021e0e180671b4abe6fedbffa5", "# branch.head feature", "# stash 1",
@@ -129,10 +138,10 @@ struct GitPorcelainTests {
             "u UU N... 100644 100644 100644 100644 \(sha) \(sha) \(sha) conflict.txt",
             "? d.txt"))
         #expect(mixed.branch == "feature" && mixed.stashCount == 1)
-        #expect(mixed.staged == list(.init(path: "a.txt", kind: .modified), .init(path: "c.txt", origPath: "b.txt", kind: .renamed)))
+        #expect(mixed.staged.plain == list(.init(path: "a.txt", kind: .modified), .init(path: "c.txt", origPath: "b.txt", kind: .renamed)))
         #expect(mixed.unstaged.totalCount == 0)
-        #expect(mixed.conflicted == list(.init(path: "conflict.txt", kind: .unmerged)))
-        #expect(mixed.untracked == list(.init(path: "d.txt", kind: .untracked)))
+        #expect(mixed.conflicted.plain == list(.init(path: "conflict.txt", kind: .unmerged)))
+        #expect(mixed.untracked.plain == list(.init(path: "d.txt", kind: .untracked)))
     }
 
     @Test func pathsAreRawBytesWithSpacesQuotesNewlinesAndBadUTF8() {
@@ -147,13 +156,13 @@ struct GitPorcelainTests {
         output += Data([0]) + Data("? bad".utf8) + Data([0xFF, 0x2E]) + Data([0])
         let result = parse(output)
         #expect(result.unstaged.entries.map(\.path) == ["renamed with space.txt", "café.txt", "quote\"file.txt", "new\nline.txt"])
-        #expect(result.staged == list(.init(path: "new\nline.txt", origPath: "1 old.txt", kind: .renamed)))
+        #expect(result.staged.plain == list(.init(path: "new\nline.txt", origPath: "1 old.txt", kind: .renamed)))
         #expect(result.untracked.entries.map(\.path) == ["# not a header", "two\nlines", "bad\u{FFFD}."])
     }
 
     @Test func malformedRecordsAreSkipped() {
         let result = parse(nulJoined("1 M", "2 R. N...", "u UU", "?", "?x", "zzz", "1 .M N... 1 2 3 a b ok.txt"))
-        #expect(result.unstaged == list(.init(path: "ok.txt", kind: .modified)))
+        #expect(result.unstaged.plain == list(.init(path: "ok.txt", kind: .modified)))
         #expect(result.staged.totalCount == 0 && result.conflicted.totalCount == 0 && result.untracked.totalCount == 0)
     }
 
@@ -292,9 +301,9 @@ final class ScriptedRunner: CommandRunner, @unchecked Sendable {
         #expect(scan.filter == GitWatchFilter(gitDirectory: toplevel + "/.git", commonDirectory: toplevel + "/.git"))
         #expect(status.repoName == "repo" && status.toplevel == toplevel && status.branch == "main" && status.detachedSHA == nil)
         #expect(status.operation == .none && !status.isWorktree && status.submoduleParentName == nil && !status.hasUpstream)
-        #expect(status.staged == list(.init(path: "a.txt", kind: .modified), .init(path: "c d.txt", origPath: "b.txt", kind: .renamed)))
-        #expect(status.unstaged == list(.init(path: "with space.txt", kind: .modified)))
-        #expect(status.untracked == list(.init(path: "new\nline.txt", kind: .untracked), .init(path: "sub/untracked file.txt", kind: .untracked)))
+        #expect(status.staged.plain == list(.init(path: "a.txt", kind: .modified), .init(path: "c d.txt", origPath: "b.txt", kind: .renamed)))
+        #expect(status.unstaged.plain == list(.init(path: "with space.txt", kind: .modified)))
+        #expect(status.untracked.plain == list(.init(path: "new\nline.txt", kind: .untracked), .init(path: "sub/untracked file.txt", kind: .untracked)))
         #expect(status.worktrees == [GitWorktree(path: toplevel, headSHA: status.worktrees.first?.headSHA, branch: "main", isCurrent: true)])
         #expect(status.scannedAt == Date(timeIntervalSince1970: 0))
 
@@ -318,7 +327,7 @@ final class ScriptedRunner: CommandRunner, @unchecked Sendable {
         let toplevel = fixture.real + "/repo"
         let status = try #require(await scanner.scan(toplevel)?.update.status)
         #expect(status.operation == .merge)
-        #expect(status.conflicted == list(.init(path: "a.txt", kind: .unmerged)))
+        #expect(status.conflicted.plain == list(.init(path: "a.txt", kind: .unmerged)))
         #expect(status.worktrees.count == 2 && status.worktrees.first?.path == toplevel)
         #expect(status.worktrees.map(\.isCurrent) == [true, false])
 
@@ -632,8 +641,8 @@ final class ManualWatchers: @unchecked Sendable {
             fixture.write("repo/fresh.txt", "new\n")
             watchers.fire([toplevel + "/a.txt", toplevel + "/fresh.txt"])
             let changed = try await rescan(&subUpdates)
-            #expect(changed.status?.unstaged == list(.init(path: "a.txt", kind: .modified)))
-            #expect(changed.status?.untracked == list(.init(path: "fresh.txt", kind: .untracked)))
+            #expect(changed.status?.unstaged.plain == list(.init(path: "a.txt", kind: .modified)))
+            #expect(changed.status?.untracked.plain == list(.init(path: "fresh.txt", kind: .untracked)))
             _ = await hubClock.sleepers(where: { $0.isEmpty })
             #expect(try await rootUpdates.next()?.value.status?.unstaged.totalCount == 1)
             #expect(service.scansStarted == scans + 1)
@@ -642,7 +651,7 @@ final class ManualWatchers: @unchecked Sendable {
             try fixture.run(["add", "a.txt"])
             watchers.fire([toplevel + "/.git/objects/aa/bb", toplevel + "/.git/index"])
             let staged = try await rescan(&subUpdates)
-            #expect(staged.status?.staged == list(.init(path: "a.txt", kind: .modified)))
+            #expect(staged.status?.staged.plain == list(.init(path: "a.txt", kind: .modified)))
             #expect(staged.status?.unstaged.totalCount == 0)
 
             // The last subscriber leaving stops the monitor and its watcher.

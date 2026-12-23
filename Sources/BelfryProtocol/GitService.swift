@@ -23,7 +23,9 @@ import Foundation
 ///
 /// Lists keep git's order and hold at most `maxListEntries` entries each, and together at most
 /// `maxListBytes` of path text; `totalCount` always counts every entry. Paths are relative to
-/// `GitRepositoryStatus.toplevel`.
+/// `GitRepositoryStatus.toplevel`. Each entry's `fingerprint` changes when its diff may have, so a
+/// file that changes again while listed still sends an update; a client showing its diff fetches
+/// it again when the fingerprint differs.
 ///
 /// A `status` subscription carries two requests. `rescan`, without params, answers `{}` and asks
 /// for a scan now (a toplevel lookup while the path isn't in a repository), still held to the
@@ -308,11 +310,18 @@ public struct GitStatusEntry: Codable, Sendable, Hashable {
     /// The path it was renamed or copied from.
     public var origPath: String?
     public var kind: GitEntryKind
+    /// Changes when what this entry's diff shows may have changed, so a client showing it can
+    /// fetch it again; a rescan that changes only a fingerprint is sent like any other change.
+    /// Made from git's object ids for the file (HEAD and index; the stages for a conflict) and,
+    /// outside `staged`, the working-tree file's size, modification time and inode. Opaque: compare
+    /// it for equality only. Absent from servers before it (#0235).
+    public var fingerprint: String?
 
-    public init(path: String, origPath: String? = nil, kind: GitEntryKind) {
+    public init(path: String, origPath: String? = nil, kind: GitEntryKind, fingerprint: String? = nil) {
         self.path = path
         self.origPath = origPath
         self.kind = kind
+        self.fingerprint = fingerprint
     }
 }
 
