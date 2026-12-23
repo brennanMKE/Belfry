@@ -42,7 +42,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 |---|---|
 | `capabilities` | every verb with a one-line summary; `--json` adds flags. Batty's `capabilities` is the model |
 | `help <verb>`, `<verb> --help` | usage, every flag, two or three examples. Kept short: an agent pays for each line it reads |
-| `list [--label k=v]... [--tag name]... [--client name] [--creator name] [--kind terminal\|pipe]` | processes; filters AND together. Columns add `CLIENT` (the creating app) and `TAGS` (issue 0109), and `DESCRIPTION` after `TITLE` (issue 0110) |
+| `list [--label k=v]... [--tag name]... [--client name] [--creator name] [--parent id] [--kind terminal\|pipe]` | processes; filters AND together. `--parent` keeps the terminals created with `create --as-parent` from that terminal (issue 0216). Columns add `CLIENT` (the creating app) and `TAGS` (issue 0109), and `DESCRIPTION` after `TITLE` (issue 0110) |
 | `info [id]` | one `TerminalInfo`: description, client, labels, tags, creator, controller, kind, attention, status, grid; `last controlled:` once a controller has detached (issue 0111) |
 | `create [--label k=v]... [--tag name]... [--description text] [--display name] [--controller creator-only] [--cwd dir] -- argv...` | local spawn, verbatim argv/cwd, in the host's base environment with `--env K=V`... (or the CLI's own env with `--env-inherit`) on top (issue 0207). Prints the id |
 | `output [id] [--lines N \| --bytes N] [--raw]` | recent output, plain text, through `GET /v1/terminals/{id}/output` (issue 0022): never attaches, works after exit; `--raw` writes the buffer's bytes unaltered |

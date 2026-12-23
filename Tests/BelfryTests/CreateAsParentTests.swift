@@ -319,6 +319,11 @@ import Testing
         #expect(created.parent == parent.id)
         let info = await fixture.run(["info", created.id], env: env)
         #expect(info.stdout.contains("parent: \(parent.id)\n"))
+        let children = await fixture.run(["list", "--parent", parent.id, "--json"], env: env)
+        let listed = try BelfryJSON.decoder().decode([TerminalInfo].self, from: Data(children.stdout.utf8))
+        #expect(listed.map(\.id) == [created.id])
+        let none = await fixture.run(["list", "--parent", created.id, "--json"], env: env)
+        #expect(none.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "[]")
 
         var control = env
         control["BELFRY_STATUS_SECRET"] = nil

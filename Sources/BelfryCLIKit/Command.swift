@@ -156,12 +156,14 @@ struct Command {
             return kind
         }
         let creator = parsed.value("creator")
+        let parent = parsed.value("parent")
         let terminalFilter = TerminalFilter(labels: filter, tags: try tags(parsed.all("tag"), flag: "--tag"),
                                             client: parsed.value("client"))
         let terminals = try await client.terminals(terminalFilter).filter { terminal in
             terminalFilter.matches(terminal)
                 && (kind == nil || terminal.kind == kind)
                 && (creator == nil || Format.creatorName(terminal.creator) == creator)
+                && (parent == nil || terminal.parent == parent)
         }
         if json { return try BelfryCLI.encode(terminals) }
         guard !terminals.isEmpty else { return "" }
