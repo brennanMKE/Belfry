@@ -1,0 +1,916 @@
+// RunStore.swift
+
+import BelfryIdentity
+import BelfryProtocol
+import Foundation
+#if canImport(os)
+import os
+#endif
+
+/// Who asks the run store: a paired device with its permissions, or a local client, which may do
+/// anything but control another creator's `creatorOnly` process.
+public enum RunCaller: Sendable {
+    case device(Caller)
+    case local(ClientIdentity)
+
+    public var identity: ClientIdentity {
+        switch self {
+        case .device(let caller): caller.identity
+        case .local(let client): client
+        }
+    }
+
+    var writer: DocumentWriter {
+        switch self {
+        case .device(let caller): .device(name: caller.device.name, keyHash: caller.device.pin.hex)
+        case .local(let client): .local(client.localClient ?? client.deviceName)
+        }
+    }
+
+    /// Start, end, restart and the arrangement need `controlOwn`; local clients always may.
+    var controlsOwn: Bool {
+        switch self {
+        case .device(let caller): caller.permissions.contains(.controlOwn)
+        case .local: true
+        }
+    }
+
+    func canSee(_ creator: TerminalCreator?) -> Bool {
+        switch self {
+        case .device(let caller): caller.canSee(creator: creator)
+        case .local: true
+        }
+    }
+
+    func controlProblem(_ terminal: TerminalInfo) -> PTYProviderError? {
+        switch self {
+        case .device(let caller):
+            do throws(PTYProviderError) {
+                try caller.check(.control, on: terminal)
+                return nil
+            } catch {
+                return error
+            }
+        case .local(let client):
+            guard terminal.controllerPolicy.restrictsControlToCreator, !client.isCreator(of: terminal) else { return nil }
+            return .notPermitted("only the creator of this process may control it")
+        }
+    }
+
+    func endProblem(_ terminal: TerminalInfo) -> PTYProviderError? {
+        switch self {
+        case .device(let caller):
+            do throws(PTYProviderError) {
+                try caller.check(.terminate, on: terminal)
+                return nil
+            } catch {
+                return error
+            }
+        case .local: return nil
+        }
+    }
+}
+
+/// Why the run store refused a request (issue 0186), answered as a `RunRefusal`.
+public enum RunStoreError: Error, Sendable, Equatable {
+    case invalid(String)
+    case notFound(String)
+    case notPermitted(String, terminals: [String]? = nil)
+    case conflict(String, reason: String, revision: UInt64? = nil, terminals: [String]? = nil)
+    case limit(String)
+    case failed(String)
+    /// Every terminal of a start failed: the first one's answer.
+    case created(status: Int, body: ErrorBody)
+
+    public var refusal: (status: Int, body: RunRefusal) {
+        switch self {
+        case .invalid(let why): (400, RunRefusal(error: why, code: BelfryErrorCode.invalidRequest))
+        case .notFound(let what): (404, RunRefusal(error: what, code: BelfryErrorCode.notFound))
+        case .notPermitted(let why, let terminals):
+            (409, RunRefusal(error: "not permitted: \(why)", code: BelfryErrorCode.notPermitted, terminals: terminals))
+        case .conflict(let why, let reason, let revision, let terminals):
+            (409, RunRefusal(error: why, code: BelfryErrorCode.conflict, reason: reason, revision: revision, terminals: terminals))
+        case .limit(let why): (429, RunRefusal(error: why, code: BelfryErrorCode.limitReached))
+        case .failed(let why): (500, RunRefusal(error: why, code: BelfryErrorCode.internal))
+        case .created(let status, let body):
+            (status, RunRefusal(error: body.error, code: body.code ?? BelfryErrorCode.internal, reason: body.reason))
+        }
+    }
+}
+
+/// Running Projects (issue 0186): at most one run per Project id, shared by the device API and the
+/// local tier so their requests are ordered per Project. Runs live in one JSON file in the data
+/// folder (0600 in a 0700 folder, replaced atomically, nesting checked before decoding), read at
+/// start, so restarts and hand-offs keep them; a member's state is always read live from the
+/// provider and its records, so after a real restart a run reads `lost`, keeping its slots,
+/// snapshot and arrangement.
+///
+/// Never logs commands, arrangements, names or folders: a log line names the Project and run ids,
+/// counts and the outcome.
+public actor RunStore {
+    public static let fileName = "project-runs.json"
+    static let formatVersion = 1
+    static let fileDepth = 16
+
+    public nonisolated let url: URL?
+    let provider: any PTYProvider
+    let limiter: TerminalLimiter
+    let documents: DocumentStore?
+    private let now: @Sendable () -> Date
+    private var runs: [String: StoredRun] = [:]
+    private var busy: Set<String> = []
+    private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// Loads `url` (nil keeps runs in memory). A file that can't be read, nests too deep or is a
+    /// newer format is moved aside (`project-runs.unreadable-<time>.json`) and logged, and the
+    /// store starts empty; it throws only when it can't move it.
+    public init(url: URL?, provider: any PTYProvider, limiter: TerminalLimiter, documents: DocumentStore? = nil,
+                now: @escaping @Sendable () -> Date = { Date() }) throws {
+        self.url = url
+        self.provider = provider
+        self.limiter = limiter
+        self.documents = documents
+        self.now = { Date(timeIntervalSince1970: now().timeIntervalSince1970.rounded(.down)) }
+        guard let url else { return }
+        let data: Data?
+        do {
+            data = try PrivateFile.read(url)
+        } catch {
+            data = Data("unreadable".utf8)
+        }
+        guard let data else { return }
+        if !JSONNesting.exceeds(data, depth: Self.fileDepth),
+           let file = try? BelfryJSON.decoder().decode(StoredRuns.self, from: data), file.version <= Self.formatVersion {
+            runs = Dictionary(file.runs.map { ($0.projectId, $0) }, uniquingKeysWith: { _, new in new })
+            Self.logger.notice("runs: loaded \(file.runs.count, privacy: .public)")
+            return
+        }
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
+        let aside = "project-runs.unreadable-\(stamp).json"
+        try FileManager.default.moveItem(at: url, to: url.deletingLastPathComponent().appending(path: aside))
+        Self.logger.error("runs: unreadable; moved aside to \(aside, privacy: .public), starting with none")
+    }
+
+    static var logger: Logger { BelfryLogging.logger("Runs") }
+
+    // MARK: - Reads
+
+    /// Every run the caller may see: devices with `controlOwn` see every run (the definition is
+    /// shared), others those with a member they may see.
+    public func list(for caller: RunCaller) async -> RunList {
+        let live = await liveTerminals()
+        var summaries: [RunSummary] = []
+        for run in runs.values.sorted(by: { $0.projectId < $1.projectId }) {
+            let view = await view(run, live: live)
+            guard Self.canSee(view, caller) else { continue }
+            var counts = RunMemberCounts(total: view.slots.count)
+            for slot in view.slots {
+                switch slot.live.state {
+                case .running: counts.running += 1
+                case .exited: counts.exited += 1
+                case .lost: counts.lost += 1
+                default: counts.empty += 1
+                }
+            }
+            summaries.append(RunSummary(id: run.id, projectId: run.projectId, name: run.snapshot.name, color: run.snapshot.color,
+                                        icon: run.snapshot.icon, state: view.state, members: counts,
+                                        membersRevision: run.membersRevision, arrangementRevision: run.arrangementRevision))
+        }
+        return RunList(runs: summaries)
+    }
+
+    public func status(_ projectId: String, for caller: RunCaller) async throws(RunStoreError) -> RunStatus {
+        guard let run = runs[projectId] else { throw .notFound("no run of Project \(projectId)") }
+        let view = await view(run, live: await liveTerminals())
+        guard Self.canSee(view, caller) else { throw .notFound("no run of Project \(projectId)") }
+        return Self.status(run, view, caller)
+    }
+
+    // MARK: - Start
+
+    public func start(_ projectId: String, _ request: RunStartRequest, for caller: RunCaller) async throws -> RunStartResponse {
+        try Self.checkProjectID(projectId)
+        guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not start terminals") }
+        let fromArrangement = request.from != nil
+        if let from = request.from, from != ProjectRuns.fromArrangement {
+            throw RunStoreError.invalid("from is \"\(ProjectRuns.fromArrangement)\" or absent")
+        }
+        if fromArrangement, request.adopt == true { throw RunStoreError.invalid("adopt and from can't be combined") }
+        if let definition = request.definition, (definition.revision == nil) == (definition.inline == nil) {
+            throw RunStoreError.invalid("a definition names exactly one of revision and inline")
+        }
+        if request.definition == nil, !fromArrangement { throw RunStoreError.invalid("a start names a definition") }
+        if let hash = request.commandsHash, hash.utf8.count != 64 { throw RunStoreError.invalid("commandsHash is 64 hex digits") }
+
+        await acquire(projectId)
+        defer { release(projectId) }
+        let live = await liveTerminals()
+        let existing = runs[projectId]
+        if let existing {
+            let view = await view(existing, live: live)
+            if view.state.isLive {
+                Self.logger.notice("runs: start \(projectId, privacy: .public): already running as \(existing.id, privacy: .public)")
+                return RunStartResponse(started: false, run: Self.status(existing, view, caller))
+            }
+            if fromArrangement, view.state != .lost {
+                throw RunStoreError.conflict("the run isn't lost; start it from its definition", reason: RunRefusal.Reason.notLost)
+            }
+        } else if fromArrangement {
+            throw RunStoreError.conflict("there is no lost run to rebuild", reason: RunRefusal.Reason.notLost)
+        }
+        let resolved = try await resolve(request.definition, projectId)
+        let labelled = live.values.filter { terminal in
+            terminal.state == .running
+                && (ProjectRuns.isLabelled(terminal.labels, for: projectId)
+                    || (existing.map { terminal.labels[ProjectRuns.runLabel] == $0.id } ?? false))
+        }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        if !labelled.isEmpty {
+            guard request.adopt == true, let resolved else {
+                throw RunStoreError.conflict("the Project's terminals are running without a run; adopt them or end them",
+                                             reason: RunRefusal.Reason.running, terminals: labelled.map(\.id))
+            }
+            return try await adopt(labelled, projectId, resolved, existing: existing, for: caller)
+        }
+
+        let snapshot = resolved.map { StoredSnapshot($0.project, revision: $0.revision) } ?? existing!.snapshot
+        let runID = UUID().uuidString.lowercased()
+        var plan: [PlannedSlot] = []
+        if fromArrangement, let existing {
+            let records = await provider.terminalRecords(existing.slots.compactMap(\.terminal))
+            for slot in existing.slots {
+                let tab = snapshot.tabs.first { $0.id == slot.slot }
+                let named = slot.terminal.flatMap { records[$0]?.description } ?? slot.title ?? tab?.title
+                plan.append(PlannedSlot(slot: slot.slot, folder: tab.map { snapshot.folder(of: $0) } ?? slot.folder ?? snapshot.folder,
+                                        title: named, command: tab?.command))
+            }
+        } else {
+            plan = snapshot.tabs.map { PlannedSlot(slot: $0.id, folder: snapshot.folder(of: $0), title: $0.title, command: $0.command) }
+        }
+        let typing = request.commands != false
+        try Self.approve(plan.compactMap { item in item.command.map { (item.slot, $0) } }, typing: typing, hash: request.commandsHash)
+        try makeRoom(for: projectId)
+
+        let (slots, results) = try await create(plan, runID: runID, projectId: projectId, typing: typing, request: request, for: caller)
+        guard slots.contains(where: { $0.terminal != nil }) else {
+            let first = results.first
+            throw RunStoreError.created(status: first?.status ?? 500,
+                                        body: first?.error ?? ErrorBody(error: "no terminal could be started", code: BelfryErrorCode.internal))
+        }
+        var run = StoredRun(id: runID, projectId: projectId, snapshot: snapshot, slots: slots, membersRevision: 1,
+                            startedAt: now(), startedBy: caller.writer)
+        if fromArrangement, let existing {
+            run.arrangement = existing.arrangement
+            run.arrangementRevision = existing.arrangementRevision
+            run.arrangementWriteId = existing.arrangementWriteId
+        }
+        try commit(run)
+        Self.logger.notice("runs: started \(projectId, privacy: .public) as \(runID, privacy: .public): \(slots.count(where: { $0.terminal != nil }), privacy: .public) of \(slots.count, privacy: .public) terminals\(fromArrangement ? " from the arrangement" : "", privacy: .public)\(typing ? "" : ", no commands", privacy: .public)")
+        let view = await view(run, live: await liveTerminals())
+        return RunStartResponse(started: true, run: Self.status(run, view, caller), results: results)
+    }
+
+    private func adopt(_ terminals: [TerminalInfo], _ projectId: String, _ resolved: Resolved, existing: StoredRun?,
+                       for caller: RunCaller) async throws -> RunStartResponse {
+        let refused = terminals.filter { caller.controlProblem($0) != nil }
+        guard refused.isEmpty else {
+            throw RunStoreError.notPermitted("this device may not control every terminal it would adopt", terminals: refused.map(\.id))
+        }
+        try makeRoom(for: projectId)
+        let snapshot = StoredSnapshot(resolved.project, revision: resolved.revision)
+        let runID = UUID().uuidString.lowercased()
+        var taken: [String: StoredSlot] = [:]
+        var extra: [StoredSlot] = []
+        for terminal in terminals {
+            if let slot = ProjectRuns.slot(in: terminal.labels), Self.isValidSlot(slot), taken[slot] == nil {
+                taken[slot] = StoredSlot(slot: slot, terminal: terminal.id, folder: terminal.workingDirectory)
+            } else {
+                extra.append(StoredSlot(slot: UUID().uuidString, terminal: terminal.id, folder: terminal.workingDirectory))
+            }
+        }
+        var slots = snapshot.tabs.map { tab in taken.removeValue(forKey: tab.id) ?? StoredSlot(slot: tab.id, title: tab.title) }
+        let order = Dictionary(terminals.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        slots += (Array(taken.values) + extra).sorted { (order[$0.terminal ?? ""] ?? 0) < (order[$1.terminal ?? ""] ?? 0) }
+        for slot in slots {
+            guard let id = slot.terminal, let terminal = terminals.first(where: { $0.id == id }) else { continue }
+            await label(terminal, runID: runID, projectId: projectId, slot: slot.slot)
+        }
+        var run = StoredRun(id: runID, projectId: projectId, snapshot: snapshot, slots: slots, membersRevision: 1,
+                            startedAt: now(), startedBy: caller.writer)
+        if let existing {
+            run.arrangement = existing.arrangement
+            run.arrangementRevision = existing.arrangementRevision
+            run.arrangementWriteId = existing.arrangementWriteId
+        }
+        try commit(run)
+        Self.logger.notice("runs: adopted \(terminals.count, privacy: .public) terminals into \(projectId, privacy: .public) as \(runID, privacy: .public)")
+        let view = await view(run, live: await liveTerminals())
+        return RunStartResponse(started: true, adopted: true, run: Self.status(run, view, caller))
+    }
+
+    // MARK: - Members
+
+    /// Adds running terminals labelled for the Project that the caller may control.
+    public func addMembers(_ projectId: String, _ request: RunMembersRequest, for caller: RunCaller) async throws -> RunStatus {
+        try Self.checkProjectID(projectId)
+        guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not change runs") }
+        guard (1...ProjectRuns.maxMembersPerRequest).contains(request.terminals.count) else {
+            throw RunStoreError.invalid("name 1 to \(ProjectRuns.maxMembersPerRequest) terminals")
+        }
+        await acquire(projectId)
+        defer { release(projectId) }
+        guard var run = runs[projectId] else { throw RunStoreError.notFound("no run of Project \(projectId)") }
+        let live = await liveTerminals()
+        try requireRunning(run, live: live)
+        var hidden: [String] = [], unlabelled: [String] = [], refused: [String] = []
+        var adding: [TerminalInfo] = []
+        for id in Set(request.terminals).sorted() where !run.slots.contains(where: { $0.terminal == id }) {
+            guard let terminal = live[id], caller.canSee(terminal.creator) else { hidden.append(id); continue }
+            guard terminal.state == .running,
+                  ProjectRuns.isLabelled(terminal.labels, for: projectId) || terminal.labels[ProjectRuns.runLabel] == run.id else {
+                unlabelled.append(id)
+                continue
+            }
+            if caller.controlProblem(terminal) != nil { refused.append(id) } else { adding.append(terminal) }
+        }
+        if !hidden.isEmpty { throw RunStoreError.notFound("no terminal \(hidden.joined(separator: ", "))") }
+        if !unlabelled.isEmpty {
+            throw RunStoreError.conflict("only running terminals labelled for this Project may join",
+                                         reason: RunRefusal.Reason.notRunning, terminals: unlabelled)
+        }
+        if !refused.isEmpty { throw RunStoreError.notPermitted("this device may not control every terminal named", terminals: refused) }
+        guard !adding.isEmpty else { return Self.status(run, await view(run, live: live), caller) }
+        for terminal in adding.sorted(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) {
+            let wanted = ProjectRuns.slot(in: terminal.labels)
+            let slot = wanted.flatMap { candidate in
+                Self.isValidSlot(candidate) && !run.slots.contains(where: { $0.slot == candidate && $0.terminal != nil }) ? candidate : nil
+            } ?? UUID().uuidString
+            if let index = run.slots.firstIndex(where: { $0.slot == slot }) {
+                run.slots[index].terminal = terminal.id
+                run.slots[index].folder = terminal.workingDirectory
+            } else {
+                run.slots.append(StoredSlot(slot: slot, terminal: terminal.id, folder: terminal.workingDirectory))
+            }
+            await label(terminal, runID: run.id, projectId: projectId, slot: slot)
+        }
+        run.membersRevision += 1
+        try commit(run)
+        Self.logger.notice("runs: \(adding.count, privacy: .public) joined \(projectId, privacy: .public)")
+        return Self.status(run, await view(run, live: await liveTerminals()), caller)
+    }
+
+    /// Before a create that carries `belfry.run`: refuses one naming a run that isn't live.
+    public func admit(_ request: CreateTerminalRequest) throws(RunStoreError) {
+        guard let runID = request.labels[ProjectRuns.runLabel] else { return }
+        guard let run = runs.values.first(where: { $0.id == runID }) else {
+            throw .conflict("no run \(runID)", reason: RunRefusal.Reason.notRunning)
+        }
+        guard run.phase == .active else { throw .conflict("the run is ending", reason: RunRefusal.Reason.notRunning) }
+    }
+
+    /// After a create that carried `belfry.run`: the terminal joins that run, in its `belfry.slot`
+    /// when free, else a new slot. A run that stopped taking members meanwhile gets it ended, and
+    /// the create is refused.
+    public func joined(_ created: CreatedTerminal, by client: ClientIdentity) async throws {
+        guard let runID = created.terminal.labels[ProjectRuns.runLabel] else { return }
+        guard var run = runs.values.first(where: { $0.id == runID }), run.phase == .active else {
+            try? await provider.terminate(created.terminal.id, by: client)
+            throw RunStoreError.conflict("the run ended before the terminal could join", reason: RunRefusal.Reason.notRunning)
+        }
+        let terminal = created.terminal
+        let wanted = ProjectRuns.slot(in: terminal.labels)
+        let slot = wanted.flatMap { candidate in
+            Self.isValidSlot(candidate) && !run.slots.contains(where: { $0.slot == candidate && $0.terminal != nil }) ? candidate : nil
+        } ?? UUID().uuidString
+        if let index = run.slots.firstIndex(where: { $0.slot == slot }) {
+            run.slots[index].terminal = terminal.id
+            run.slots[index].folder = terminal.workingDirectory
+        } else {
+            run.slots.append(StoredSlot(slot: slot, terminal: terminal.id, folder: terminal.workingDirectory))
+        }
+        run.membersRevision += 1
+        try commit(run)
+        Self.logger.notice("runs: a new terminal joined \(run.projectId, privacy: .public)")
+        if terminal.labels[ProjectRuns.slotLabel] != slot || terminal.labels[ProjectRuns.projectLabel] != run.projectId {
+            await label(terminal, runID: run.id, projectId: run.projectId, slot: slot)
+        }
+    }
+
+    // MARK: - Slots
+
+    /// Starts an exited, lost or empty slot again, under the approval rule for its command alone.
+    public func restart(_ projectId: String, slot: String, _ request: RunRestartRequest, for caller: RunCaller) async throws -> RunStatus {
+        try Self.checkProjectID(projectId)
+        guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not start terminals") }
+        await acquire(projectId)
+        defer { release(projectId) }
+        guard var run = runs[projectId] else { throw RunStoreError.notFound("no run of Project \(projectId)") }
+        let live = await liveTerminals()
+        try requireRunning(run, live: live)
+        guard let index = run.slots.firstIndex(where: { $0.slot == slot }) else { throw RunStoreError.notFound("no slot \(slot)") }
+        let view = await view(run, live: live)
+        guard view.slots[index].live.state != .running else {
+            throw RunStoreError.conflict("the slot's terminal is running", reason: RunRefusal.Reason.slotRunning)
+        }
+        let stored = run.slots[index]
+        let tab = run.snapshot.tabs.first { $0.id == slot }
+        let records = await provider.terminalRecords(stored.terminal.map { [$0] } ?? [])
+        let title = stored.terminal.flatMap { live[$0]?.description ?? records[$0]?.description } ?? stored.title ?? tab?.title
+        let item = PlannedSlot(slot: slot, folder: tab.map { run.snapshot.folder(of: $0) } ?? stored.folder ?? run.snapshot.folder,
+                               title: title, command: tab?.command)
+        let typing = request.commands != false
+        try Self.approve(item.command.map { [(slot, $0)] } ?? [], typing: typing, hash: request.commandsHash)
+        let (slots, results) = try await create([item], runID: run.id, projectId: projectId, typing: typing,
+                                                request: RunStartRequest(), for: caller)
+        guard let made = slots.first, made.terminal != nil else {
+            let first = results.first
+            throw RunStoreError.created(status: first?.status ?? 500,
+                                        body: first?.error ?? ErrorBody(error: "the terminal couldn't be started", code: BelfryErrorCode.internal))
+        }
+        guard var current = runs[projectId], current.id == run.id else { throw RunStoreError.notFound("no run of Project \(projectId)") }
+        if let at = current.slots.firstIndex(where: { $0.slot == slot }) { current.slots[at] = made } else { current.slots.append(made) }
+        current.membersRevision += 1
+        run = current
+        try commit(run)
+        Self.logger.notice("runs: restarted a slot of \(projectId, privacy: .public)\(typing ? "" : ", no command", privacy: .public)")
+        return Self.status(run, await self.view(run, live: await liveTerminals()), caller)
+    }
+
+    /// Drops a slot whose terminal isn't running.
+    public func removeSlot(_ projectId: String, slot: String, for caller: RunCaller) async throws -> RunStatus {
+        try Self.checkProjectID(projectId)
+        guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not change runs") }
+        await acquire(projectId)
+        defer { release(projectId) }
+        guard var run = runs[projectId] else { throw RunStoreError.notFound("no run of Project \(projectId)") }
+        guard let index = run.slots.firstIndex(where: { $0.slot == slot }) else { throw RunStoreError.notFound("no slot \(slot)") }
+        let view = await view(run, live: await liveTerminals())
+        guard view.slots[index].live.state != .running else {
+            throw RunStoreError.conflict("the slot's terminal is running; end it first", reason: RunRefusal.Reason.slotRunning)
+        }
+        run.slots.remove(at: index)
+        run.membersRevision += 1
+        try commit(run)
+        Self.logger.notice("runs: removed a slot of \(projectId, privacy: .public)")
+        return Self.status(run, await self.view(run, live: await liveTerminals()), caller)
+    }
+
+    // MARK: - Arrangement
+
+    /// Writes the arrangement when `ifRevision` is its revision; a retry with the last `writeId`
+    /// answers the first result. A device needs to be able to control a running member.
+    public func putArrangement(_ projectId: String, _ put: RunArrangementPut, for caller: RunCaller) async throws(RunStoreError)
+        -> RunArrangementResult {
+        try Self.checkProjectID(projectId)
+        guard DocumentsService.isValidID(put.writeId) else {
+            throw .invalid("a writeId is 1 to \(DocumentsService.maxNameBytes) of A-Z a-z 0-9 - _")
+        }
+        guard put.arrangement.utf8.count <= ProjectRuns.maxArrangementBytes else {
+            throw .limit("an arrangement is at most \(ProjectRuns.maxArrangementBytes) bytes")
+        }
+        if let problem = DocumentsService.jsonProblem(put.arrangement, depth: ProjectRuns.arrangementDepth) {
+            throw .invalid("the arrangement \(problem)")
+        }
+        guard caller.controlsOwn else { throw .notPermitted("this device may not change runs") }
+        guard var run = runs[projectId] else { throw .notFound("no run of Project \(projectId)") }
+        if run.arrangementWriteId == put.writeId {
+            return RunArrangementResult(run: run.id, arrangementRevision: run.arrangementRevision)
+        }
+        let live = await liveTerminals()
+        let view = await view(run, live: live)
+        guard view.state != .ended else { throw .conflict("the run has ended", reason: RunRefusal.Reason.notRunning) }
+        if case .device = caller {
+            let members = view.slots.compactMap { $0.live.info }.filter { $0.state == .running }
+            guard members.contains(where: { caller.controlProblem($0) == nil }) else {
+                throw .notPermitted("this device may not control any of the run's terminals")
+            }
+        }
+        guard let latest = runs[projectId], latest.id == run.id else { throw .notFound("no run of Project \(projectId)") }
+        run = latest
+        guard run.arrangementRevision == put.ifRevision else {
+            throw .conflict("the arrangement changed; it is at revision \(run.arrangementRevision)",
+                            reason: RunRefusal.Reason.arrangement, revision: run.arrangementRevision)
+        }
+        run.arrangement = put.arrangement
+        run.arrangementRevision += 1
+        run.arrangementWriteId = put.writeId
+        try commit(run)
+        Self.logger.notice("runs: arrangement of \(projectId, privacy: .public) at \(run.arrangementRevision, privacy: .public), \(put.arrangement.utf8.count, privacy: .public) bytes")
+        return RunArrangementResult(run: run.id, arrangementRevision: run.arrangementRevision)
+    }
+
+    // MARK: - End
+
+    /// Ends every member this caller may end, after checking `membersRevision`. The run is
+    /// `ending` meanwhile (it takes no members); it is `ended` only when none remains.
+    public func end(_ projectId: String, membersRevision: UInt64, for caller: RunCaller) async throws -> RunEndResponse {
+        try Self.checkProjectID(projectId)
+        guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not end terminals") }
+        await acquire(projectId)
+        defer { release(projectId) }
+        guard var run = runs[projectId] else { throw RunStoreError.notFound("no run of Project \(projectId)") }
+        let live = await liveTerminals()
+        let before = await view(run, live: live)
+        guard Self.canSee(before, caller) else { throw RunStoreError.notFound("no run of Project \(projectId)") }
+        if before.state == .ended || before.state == .lost {
+            if run.phase != .ended {
+                run.phase = .ended
+                run.endedAt = now()
+                run.arrangement = nil
+                try commit(run)
+            }
+            return RunEndResponse(state: .ended, membersRevision: run.membersRevision, results: [], remaining: [])
+        }
+        guard run.membersRevision == membersRevision else {
+            throw RunStoreError.conflict("the run's members changed; it is at revision \(run.membersRevision)",
+                                         reason: RunRefusal.Reason.members, revision: run.membersRevision)
+        }
+        run.phase = .ending
+        try commit(run)
+        var results: [RunEndResult] = []
+        var remaining: [String] = []
+        for slot in before.slots {
+            guard let info = slot.live.info, info.state == .running else {
+                results.append(RunEndResult(slot: slot.stored.slot, terminal: slot.stored.terminal, outcome: RunEndResult.notRunning))
+                continue
+            }
+            if let problem = caller.endProblem(info) {
+                results.append(RunEndResult(slot: slot.stored.slot, terminal: info.id, outcome: RunEndResult.refused,
+                                            error: Self.body(problem)))
+                remaining.append(slot.stored.slot)
+                continue
+            }
+            do {
+                try await provider.terminate(info.id, by: caller.identity)
+                results.append(RunEndResult(slot: slot.stored.slot, terminal: info.id, outcome: RunEndResult.ended))
+            } catch {
+                results.append(RunEndResult(slot: slot.stored.slot, terminal: info.id, outcome: RunEndResult.refused,
+                                            error: Self.body(error)))
+                remaining.append(slot.stored.slot)
+            }
+        }
+        let members = Set(run.slots.compactMap(\.terminal))
+        for stray in await provider.terminals() where stray.state == .running && stray.labels[ProjectRuns.runLabel] == run.id
+            && !members.contains(stray.id) && caller.endProblem(stray) == nil {
+            try? await provider.terminate(stray.id, by: caller.identity)
+        }
+        run = runs[projectId] ?? run
+        if remaining.isEmpty {
+            run.phase = .ended
+            run.endedAt = now()
+            run.arrangement = nil
+        } else {
+            run.phase = .active
+        }
+        try commit(run)
+        Self.logger.notice("runs: end \(projectId, privacy: .public): \(results.count(where: { $0.outcome == RunEndResult.ended }), privacy: .public) ended, \(remaining.count, privacy: .public) remain")
+        return RunEndResponse(state: remaining.isEmpty ? .ended : .running, membersRevision: run.membersRevision, results: results,
+                              remaining: remaining)
+    }
+
+    // MARK: - Views
+
+    struct SlotLive {
+        var state: RunSlotState
+        var exitCode: Int32?
+        var info: TerminalInfo?
+        var record: TerminalRecord?
+    }
+
+    struct SlotView {
+        var stored: StoredSlot
+        var live: SlotLive
+    }
+
+    struct RunView {
+        var state: RunState
+        var slots: [SlotView]
+    }
+
+    private func liveTerminals() async -> [String: TerminalInfo] {
+        Dictionary(await provider.terminals().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func view(_ run: StoredRun, live: [String: TerminalInfo]) async -> RunView {
+        let missing = run.slots.compactMap(\.terminal).filter { live[$0] == nil }
+        let records = missing.isEmpty ? [:] : await provider.terminalRecords(missing)
+        let slots = run.slots.map { stored -> SlotView in
+            guard let id = stored.terminal else { return SlotView(stored: stored, live: SlotLive(state: .empty)) }
+            if let info = live[id] {
+                switch info.state {
+                case .running: return SlotView(stored: stored, live: SlotLive(state: .running, info: info))
+                case .exited(let code): return SlotView(stored: stored, live: SlotLive(state: .exited, exitCode: code, info: info))
+                case .unknown: return SlotView(stored: stored, live: SlotLive(state: .lost, info: info))
+                }
+            }
+            if let record = records[id], record.state == .exited {
+                return SlotView(stored: stored, live: SlotLive(state: .exited, exitCode: record.exitCode, record: record))
+            }
+            return SlotView(stored: stored, live: SlotLive(state: .lost, record: records[id]))
+        }
+        let state: RunState = switch run.phase {
+        case .ended: .ended
+        case .ending: .ending
+        case .active:
+            if slots.contains(where: { $0.live.state == .running }) { .running }
+            else if slots.contains(where: { $0.live.state == .lost }) { .lost }
+            else { .ended }
+        }
+        return RunView(state: state, slots: slots)
+    }
+
+    static func canSee(_ view: RunView, _ caller: RunCaller) -> Bool {
+        caller.controlsOwn || view.slots.contains { slot in
+            guard slot.stored.terminal != nil else { return false }
+            return caller.canSee(slot.live.info?.creator ?? slot.live.record?.creator)
+        }
+    }
+
+    static func status(_ run: StoredRun, _ view: RunView, _ caller: RunCaller) -> RunStatus {
+        var slots: [RunSlot] = []
+        var connections: [String: RunConnection] = [:]
+        var order: [String] = []
+        var lastControlledAt: Date?
+        for slot in view.slots {
+            let info = slot.live.info, record = slot.live.record
+            let tabTitle = run.snapshot.tabs.first { $0.id == slot.stored.slot }?.title
+            guard slot.stored.terminal == nil || caller.canSee(info?.creator ?? record?.creator) else {
+                slots.append(RunSlot(slot: slot.stored.slot, state: slot.live.state, exitCode: slot.live.exitCode, visible: false))
+                continue
+            }
+            let title = info?.description ?? record?.description ?? slot.stored.title ?? tabTitle ?? info.map(\.title)
+            slots.append(RunSlot(slot: slot.stored.slot, terminal: slot.stored.terminal, state: slot.live.state,
+                                 exitCode: slot.live.exitCode, title: title, controller: info?.controller,
+                                 controlledBy: info?.controlledBy, lastControlledAt: info?.lastControlledAt ?? record?.lastControlledAt,
+                                 lastControlledBy: info?.lastControlledBy ?? record?.lastControlledBy,
+                                 creator: info?.creator ?? record?.creator))
+            if let info, info.state == .running, let name = info.controller {
+                let key = info.controlledBy.map { "\($0)" } ?? "name:\(name)"
+                if connections[key] == nil {
+                    connections[key] = RunConnection(controlledBy: info.controlledBy, name: name, slots: [])
+                    order.append(key)
+                }
+                connections[key]?.slots.append(slot.stored.slot)
+            }
+            if let at = info?.lastControlledAt ?? record?.lastControlledAt, at > (lastControlledAt ?? .distantPast) { lastControlledAt = at }
+        }
+        let connected = order.compactMap { connections[$0] }
+        return RunStatus(id: run.id, projectId: run.projectId, state: view.state, membersRevision: run.membersRevision,
+                         snapshot: run.snapshot.summary, slots: slots, connected: connected,
+                         lastConnectedAt: connected.isEmpty ? lastControlledAt : nil, arrangement: run.arrangement,
+                         arrangementRevision: run.arrangementRevision, startedAt: run.startedAt, startedBy: run.startedBy,
+                         endedAt: run.endedAt)
+    }
+
+    // MARK: - Helpers
+
+    struct Resolved {
+        var project: BelfryProject
+        var revision: UInt64?
+    }
+
+    struct PlannedSlot {
+        var slot: String
+        var folder: String
+        var title: String?
+        var command: String?
+    }
+
+    private func resolve(_ definition: RunDefinition?, _ projectId: String) async throws -> Resolved? {
+        guard let definition else { return nil }
+        if let inline = definition.inline {
+            let project: BelfryProject
+            do {
+                project = try BelfryProject(json: inline)
+            } catch {
+                throw RunStoreError.invalid("not a valid Project: \(error)")
+            }
+            if let problem = project.problems().first { throw RunStoreError.invalid("not a valid Project: \(problem)") }
+            guard project.id == projectId else { throw RunStoreError.invalid("not a valid Project: id: must be the run's Project id") }
+            return Resolved(project: project)
+        }
+        guard let documents else { throw RunStoreError.conflict("this server keeps no Projects", reason: RunRefusal.Reason.changed) }
+        let document: Document
+        do {
+            document = try await documents.get(BelfryProject.collection, projectId)
+        } catch .notFound {
+            throw RunStoreError.conflict("the Project isn't stored on this server", reason: RunRefusal.Reason.changed)
+        } catch {
+            throw RunStoreError.invalid(error.message)
+        }
+        guard document.revision == definition.revision else {
+            throw RunStoreError.conflict("the Project changed; it is at revision \(document.revision)",
+                                         reason: RunRefusal.Reason.changed, revision: document.revision)
+        }
+        do {
+            return Resolved(project: try BelfryProject(json: document.body), revision: document.revision)
+        } catch {
+            throw RunStoreError.invalid("the stored Project can't be read: \(error)")
+        }
+    }
+
+    static func approve(_ commands: [(slot: String, command: String)], typing: Bool, hash: String?) throws {
+        guard typing, !commands.isEmpty || hash != nil else { return }
+        guard hash?.lowercased() == ProjectRuns.commandsHash(commands) else {
+            throw RunStoreError.conflict(hash == nil ? "commandsHash is required to run commands; show them and send their hash"
+                                                     : "the commands changed since they were approved",
+                                         reason: RunRefusal.Reason.commands)
+        }
+    }
+
+    private func create(_ plan: [PlannedSlot], runID: String, projectId: String, typing: Bool, request: RunStartRequest,
+                        for caller: RunCaller) async throws -> ([StoredSlot], [RunSlotResult]) {
+        var slots: [StoredSlot] = []
+        var results: [RunSlotResult] = []
+        var index = 0
+        while index < plan.count {
+            let chunk = Array(plan[index..<min(index + BatchCreateTerminalsRequest.maxTerminals, plan.count)])
+            index += chunk.count
+            let creates = chunk.map { item in
+                CreateTerminalRequest(workingDirectory: item.folder, columns: request.columns ?? 80, rows: request.rows ?? 24,
+                                      labels: [ProjectRuns.runLabel: runID, ProjectRuns.projectLabel: projectId,
+                                               ProjectRuns.slotLabel: item.slot],
+                                      purpose: .interactive, client: request.client,
+                                      description: item.title.flatMap { TerminalDescription.problem(with: $0) == nil ? $0 : nil },
+                                      input: typing ? item.command.map { $0 + "\n" } : nil)
+            }
+            let outcomes: [BatchCreateResult]
+            do {
+                outcomes = try await TerminalBatch.create(BatchCreateTerminalsRequest(terminals: creates), defaultPurpose: .interactive,
+                                                          for: caller.identity, provider: provider, limiter: limiter).results
+            } catch {
+                if results.isEmpty { throw error }
+                outcomes = chunk.indices.map { TerminalBatch.result(for: error, index: $0) }
+            }
+            for (item, outcome) in zip(chunk, outcomes) {
+                slots.append(StoredSlot(slot: item.slot, terminal: outcome.terminal?.terminal.id,
+                                        folder: outcome.terminal?.terminal.workingDirectory ?? item.folder, title: item.title))
+                results.append(RunSlotResult(slot: item.slot, status: outcome.status, terminal: outcome.terminal, error: outcome.error))
+            }
+        }
+        return (slots, results)
+    }
+
+    /// Puts the run's labels on a terminal it took in; one with no room for them is left as is.
+    private func label(_ terminal: TerminalInfo, runID: String, projectId: String, slot: String) async {
+        var labels = terminal.labels
+        labels[ProjectRuns.runLabel] = runID
+        labels[ProjectRuns.projectLabel] = projectId
+        labels[ProjectRuns.slotLabel] = slot
+        guard labels != terminal.labels, TerminalLabels.problem(with: labels) == nil else { return }
+        do {
+            try await provider.annotate(terminal.id, .labels(labels))
+        } catch {
+            Self.logger.error("runs: can't label terminal \(terminal.id, privacy: .public): \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    private func requireRunning(_ run: StoredRun, live: [String: TerminalInfo]) throws {
+        guard run.phase == .active, run.slots.contains(where: { $0.terminal.map { live[$0]?.state == .running } ?? false }) else {
+            throw RunStoreError.conflict("the run isn't running", reason: RunRefusal.Reason.notRunning)
+        }
+    }
+
+    /// Keeps at most `maxRuns`, dropping the oldest runs that aren't live to make room for one more.
+    private func makeRoom(for projectId: String) throws {
+        guard runs[projectId] == nil, runs.count >= ProjectRuns.maxRuns else { return }
+        let candidates = runs.values.filter { $0.phase != .active || $0.endedAt != nil }.sorted { $0.startedAt < $1.startedAt }
+        guard let oldest = candidates.first ?? runs.values.min(by: { $0.startedAt < $1.startedAt }), oldest.phase != .active else {
+            throw RunStoreError.limit("the server keeps at most \(ProjectRuns.maxRuns) runs")
+        }
+        runs[oldest.projectId] = nil
+    }
+
+    private func commit(_ run: StoredRun) throws(RunStoreError) {
+        var next = runs
+        next[run.projectId] = run
+        if let url {
+            do {
+                let file = StoredRuns(version: Self.formatVersion, runs: next.values.sorted { $0.projectId < $1.projectId })
+                try PrivateFile.write(try BelfryJSON.encoder().encode(file), to: url)
+            } catch {
+                Self.logger.error("runs: can't save: \(String(describing: error), privacy: .public)")
+                throw .failed("the runs couldn't be saved")
+            }
+        }
+        runs = next
+    }
+
+    private func acquire(_ projectId: String) async {
+        guard busy.contains(projectId) else {
+            busy.insert(projectId)
+            return
+        }
+        await withCheckedContinuation { waiting[projectId, default: []].append($0) }
+    }
+
+    private func release(_ projectId: String) {
+        if var queue = waiting[projectId], !queue.isEmpty {
+            let next = queue.removeFirst()
+            waiting[projectId] = queue.isEmpty ? nil : queue
+            next.resume()
+        } else {
+            busy.remove(projectId)
+        }
+    }
+
+    static func checkProjectID(_ id: String) throws(RunStoreError) {
+        guard DocumentsService.isValidID(id) else { throw .invalid("a Project id is 1 to \(DocumentsService.maxNameBytes) of A-Z a-z 0-9 - _") }
+    }
+
+    static func isValidSlot(_ slot: String) -> Bool {
+        DocumentsService.isValidID(slot) && TerminalLabels.problem(with: [ProjectRuns.slotLabel: slot]) == nil
+    }
+
+    static func body(_ error: any Error) -> ErrorBody {
+        guard let error = error as? PTYProviderError else { return ErrorBody(error: "\(error)", code: BelfryErrorCode.internal) }
+        return ErrorBody(error: BelfryServer.message(for: error), code: BelfryServer.code(for: error))
+    }
+}
+
+// MARK: - Stored form
+
+struct StoredRuns: Codable {
+    var version: Int
+    var runs: [StoredRun]
+}
+
+struct StoredRun: Codable, Sendable {
+    enum Phase: String, Codable, Sendable {
+        case active, ending, ended
+    }
+
+    var id: String
+    var projectId: String
+    var snapshot: StoredSnapshot
+    var phase: Phase = .active
+    var slots: [StoredSlot]
+    var membersRevision: UInt64
+    var arrangement: String?
+    var arrangementRevision: UInt64 = 0
+    var arrangementWriteId: String?
+    var startedAt: Date
+    var startedBy: DocumentWriter
+    var endedAt: Date?
+
+    init(id: String, projectId: String, snapshot: StoredSnapshot, slots: [StoredSlot], membersRevision: UInt64, startedAt: Date,
+         startedBy: DocumentWriter) {
+        self.id = id
+        self.projectId = projectId
+        self.snapshot = snapshot
+        self.slots = slots
+        self.membersRevision = membersRevision
+        self.startedAt = startedAt
+        self.startedBy = startedBy
+    }
+}
+
+struct StoredSnapshot: Codable, Sendable {
+    struct Tab: Codable, Sendable {
+        var id: String
+        var title: String?
+        var folder: String?
+        var command: String?
+    }
+
+    var name: String
+    var color: String?
+    var icon: RunIcon?
+    var folder: String
+    var revision: UInt64?
+    var tabs: [Tab]
+
+    init(_ project: BelfryProject, revision: UInt64?) {
+        name = project.name
+        color = project.color
+        icon = project.icon.map { RunIcon(symbol: $0.symbol, fallback: $0.fallback) }
+        folder = project.folder
+        self.revision = revision
+        tabs = project.tabs.map { Tab(id: $0.id, title: $0.title, folder: $0.folder, command: $0.command) }
+    }
+
+    var summary: RunSnapshotSummary {
+        RunSnapshotSummary(name: name, color: color, icon: icon, folder: folder, tabs: tabs.count, revision: revision)
+    }
+
+    /// The Tab's working directory: the Project's folder, plus the Tab's own when it has one.
+    func folder(of tab: Tab) -> String {
+        guard let relative = tab.folder else { return folder }
+        return folder.hasSuffix("/") ? folder + relative : folder + "/" + relative
+    }
+}
+
+struct StoredSlot: Codable, Sendable {
+    var slot: String
+    var terminal: String?
+    /// Where its terminal started, for a rebuild of a slot that isn't a Tab.
+    var folder: String?
+    /// The name it was started with.
+    var title: String?
+
+    init(slot: String, terminal: String? = nil, folder: String? = nil, title: String? = nil) {
+        self.slot = slot
+        self.terminal = terminal
+        self.folder = folder
+        self.title = title
+    }
+}

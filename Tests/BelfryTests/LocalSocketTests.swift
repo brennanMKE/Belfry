@@ -48,14 +48,14 @@ final class LocalSocketServer: Sendable {
                       webSetupCode: (@Sendable (Bool) async -> LocalWebSetupCode)? = nil,
                       clientRequests: ClientRequests? = nil,
                       saveLimits: (@Sendable (TerminalLimits) throws -> Void)? = nil,
-                      documents: DocumentStore? = nil) async throws -> LocalSocketServer {
+                      documents: DocumentStore? = nil, runs: RunStore? = nil) async throws -> LocalSocketServer {
         let folder = try folder ?? makeFolder()
         let path = folder + "/b.sock"
         let server = BelfryLocalServer(configuration: .init(socketPath: path, info: ServerInfo(name: "test", serverVersion: "0", keyHash: ""),
                                                             limits: limits, status: status, webSetupCode: webSetupCode,
                                                             saveLimits: saveLimits),
                                        provider: provider, allowedUID: allowedUID, api: api, clientRequests: clientRequests,
-                                       documents: documents)
+                                       documents: documents, runs: runs)
         let (listening, ready) = AsyncStream<Void>.makeStream()
         let (stopped, stopSink) = AsyncStream<Void>.makeStream()
         let task = Task {

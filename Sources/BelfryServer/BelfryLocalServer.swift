@@ -76,16 +76,19 @@ public struct BelfryLocalServer: Sendable {
     /// `documents` serves the document routes (issue 0182); pass the store the device API's
     /// `DocumentsDataService` uses, so both see the same documents in the same order.
     public init(configuration: Configuration, provider: any PTYProvider, limiter: TerminalLimiter? = nil,
-                api: BelfryServer? = nil, clientRequests: ClientRequests? = nil, documents: DocumentStore? = nil) {
+                api: BelfryServer? = nil, clientRequests: ClientRequests? = nil, documents: DocumentStore? = nil,
+                runs: RunStore? = nil) {
         self.init(configuration: configuration, provider: provider, allowedUID: getuid(), limiter: limiter, api: api,
-                  clientRequests: clientRequests, documents: documents)
+                  clientRequests: clientRequests, documents: documents, runs: runs)
     }
 
     init(configuration: Configuration, provider: any PTYProvider, allowedUID: uid_t, limiter: TerminalLimiter? = nil,
-         api: BelfryServer? = nil, clientRequests: ClientRequests? = nil, documents: DocumentStore? = nil) {
+         api: BelfryServer? = nil, clientRequests: ClientRequests? = nil, documents: DocumentStore? = nil,
+         runs: RunStore? = nil) {
         self.configuration = configuration
         self.tier = LocalTier(provider: provider, limiter: limiter ?? TerminalLimiter(limits: configuration.limits),
-                              clientRequests: clientRequests ?? api?.clientRequests ?? ClientRequests(), documents: documents)
+                              clientRequests: clientRequests ?? api?.clientRequests ?? ClientRequests(), documents: documents,
+                              runs: runs ?? api?.runs)
         self.api = api
         self.allowedUID = allowedUID
     }
@@ -171,6 +174,7 @@ public struct BelfryLocalServer: Sendable {
                 info.capabilities = (info.capabilities ?? []) + [ServerCapability.documents]
                 info.documentLimits = documents.limits
             }
+            if tier.runs != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.projectsRuns] }
             return info
         }()
         let status = configuration.status
@@ -185,6 +189,13 @@ public struct BelfryLocalServer: Sendable {
             try await LocalAdmin.check(client: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) },
                                        secret: Self.secret(request), peerPID: context.connection.peerCredentials?.pid,
                                        provider: provider, agentCreated: agentCreated)
+        }
+        @Sendable func runRoute(_ request: HTTPRequest, _ context: RouteContext,
+                                _ body: (RunStore, RunCaller, String) async throws -> HTTPResponse) async throws -> HTTPResponse {
+            try await Self.respond {
+                guard let runs = tier.runs else { return try BelfryServer.json(ErrorBody(error: "no such route"), status: .notFound) }
+                return try await body(runs, .local(try Self.client(request)), context.params["projectId"] ?? "")
+            }
         }
         @Sendable func admin(_ request: HTTPRequest, _ context: RouteContext) async throws -> PairingCoordinator {
             try await checkAdmin(request, context)
@@ -482,6 +493,47 @@ public struct BelfryLocalServer: Sendable {
                     let params = DocumentDeleteParams(collection: context.params["collection"] ?? "", id: context.params["id"] ?? "",
                                                       ifRevision: revision, writeId: writeId)
                     return try BelfryServer.json(try await store.delete(params, by: .local(client.localClient ?? "")))
+                }
+            }
+            GET(BelfryLocalPaths.runs) { request, context in
+                try await runRoute(request, context) { runs, caller, _ in try BelfryServer.json(await runs.list(for: caller)) }
+            }
+            GET("/v1/local/projects/:projectId/run") { request, context in
+                try await runRoute(request, context) { runs, caller, project in
+                    try BelfryServer.json(try await runs.status(project, for: caller))
+                }
+            }
+            POST("/v1/local/projects/:projectId/run") { request, context in
+                try await runRoute(request, context) { runs, caller, project in
+                    let start: RunStartRequest = try await BelfryServer.runBody(request)
+                    let response = try await runs.start(project, start, for: caller)
+                    return try BelfryServer.json(response, status: response.started ? .created : .ok)
+                }
+            }
+            DELETE("/v1/local/projects/:projectId/run") { request, context in
+                try await runRoute(request, context) { runs, caller, project in
+                    try BelfryServer.json(try await runs.end(project, membersRevision: try BelfryServer.membersRevision(request), for: caller))
+                }
+            }
+            POST("/v1/local/projects/:projectId/run/members") { request, context in
+                try await runRoute(request, context) { runs, caller, project in
+                    try BelfryServer.json(try await runs.addMembers(project, try await BelfryServer.runBody(request), for: caller))
+                }
+            }
+            PUT("/v1/local/projects/:projectId/run/arrangement") { request, context in
+                try await runRoute(request, context) { runs, caller, project in
+                    try BelfryServer.json(try await runs.putArrangement(project, try await BelfryServer.runBody(request), for: caller))
+                }
+            }
+            POST("/v1/local/projects/:projectId/run/slots/:slot/restart") { request, context in
+                try await runRoute(request, context) { runs, caller, project in
+                    try BelfryServer.json(try await runs.restart(project, slot: context.params["slot"] ?? "",
+                                                                 try await BelfryServer.runBody(request), for: caller))
+                }
+            }
+            DELETE("/v1/local/projects/:projectId/run/slots/:slot") { request, context in
+                try await runRoute(request, context) { runs, caller, project in
+                    try BelfryServer.json(try await runs.removeSlot(project, slot: context.params["slot"] ?? "", for: caller))
                 }
             }
             POST(BelfryLocalPaths.restoreComplete) { request, _ in

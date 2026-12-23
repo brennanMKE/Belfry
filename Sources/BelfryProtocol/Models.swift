@@ -358,6 +358,11 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// When the last controller detached (issue 0111): nil while a client controls it, when none
     /// ever has, or from older servers. Observers coming and going don't change it.
     public var lastControlledAt: Date?
+    /// Who that last controller was (issue 0186), in the form `controlledBy` takes: set when a
+    /// controller detaches (a hand-off included) and kept while another controls it, in records
+    /// and across hand-offs. Nil when none ever has, for the server's own user, and from older
+    /// servers.
+    public var lastControlledBy: TerminalCreator?
     /// A small number the server gave it at create (issue 0143), the lowest one no terminal it
     /// still lists holds, so people can say `belfry control 2`. Fixed for the terminal's life;
     /// freed once it is forgotten or evicted. Nil from servers without
@@ -371,8 +376,10 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 description: String? = nil, kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
-                foregroundPid: Int32? = nil, lastControlledAt: Date? = nil, number: Int? = nil) {
+                foregroundPid: Int32? = nil, lastControlledAt: Date? = nil, number: Int? = nil,
+                lastControlledBy: TerminalCreator? = nil) {
         self.lastControlledAt = lastControlledAt
+        self.lastControlledBy = lastControlledBy
         self.number = number
         self.id = id
         self.title = title
@@ -432,7 +439,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
-        case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt, number
+        case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt, number, lastControlledBy
     }
 
     public init(from decoder: any Decoder) throws {
@@ -470,6 +477,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         lastAttentionAt = try c.decodeIfPresent(Date.self, forKey: .lastAttentionAt)
         foregroundPid = try c.decodeIfPresent(Int32.self, forKey: .foregroundPid)
         lastControlledAt = try c.decodeIfPresent(Date.self, forKey: .lastControlledAt)
+        lastControlledBy = try c.decodeIfPresent(TerminalCreator.self, forKey: .lastControlledBy)
         number = try c.decodeIfPresent(Int.self, forKey: .number)
     }
 
@@ -506,6 +514,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(lastAttentionAt, forKey: .lastAttentionAt)
         try c.encodeIfPresent(foregroundPid, forKey: .foregroundPid)
         try c.encodeIfPresent(lastControlledAt, forKey: .lastControlledAt)
+        try c.encodeIfPresent(lastControlledBy, forKey: .lastControlledBy)
         try c.encodeIfPresent(number, forKey: .number)
     }
 }

@@ -254,6 +254,57 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         }
     }
 
+    // MARK: - Running Projects
+
+    public func runs() async throws -> RunList { try await runCall(.get, BelfryLocalPaths.runs) }
+
+    public func run(_ projectId: String) async throws -> RunStatus {
+        try await runCall(.get, BelfryLocalPaths.projectRun(Self.escape(projectId)))
+    }
+
+    public func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse {
+        try await runCall(.post, BelfryLocalPaths.projectRun(Self.escape(projectId)), body: try BelfryJSON.encoder().encode(request))
+    }
+
+    public func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
+        try await runCall(.delete, BelfryLocalPaths.projectRun(Self.escape(projectId)) + "?membersRevision=\(membersRevision)")
+    }
+
+    public func addRunMembers(_ projectId: String, terminals: [String]) async throws -> RunStatus {
+        try await runCall(.post, BelfryLocalPaths.runMembers(Self.escape(projectId)),
+                          body: try BelfryJSON.encoder().encode(RunMembersRequest(terminals: terminals)))
+    }
+
+    public func putRunArrangement(_ projectId: String, _ put: RunArrangementPut) async throws -> RunArrangementResult {
+        try await runCall(.put, BelfryLocalPaths.runArrangement(Self.escape(projectId)), body: try BelfryJSON.encoder().encode(put))
+    }
+
+    public func restartRunSlot(_ projectId: String, slot: String, _ request: RunRestartRequest) async throws -> RunStatus {
+        try await runCall(.post, BelfryLocalPaths.runSlotRestart(Self.escape(projectId), Self.escape(slot)),
+                          body: try BelfryJSON.encoder().encode(request))
+    }
+
+    public func removeRunSlot(_ projectId: String, slot: String) async throws -> RunStatus {
+        try await runCall(.delete, BelfryLocalPaths.runSlot(Self.escape(projectId), Self.escape(slot)))
+    }
+
+    /// A run route's answer; a refusal with a code as `RunRefusal`, a 404 without one (a server
+    /// that predates the routes) as unsupported.
+    private func runCall<T: Decodable>(_ method: HTTPMethod, _ path: String, body: Data? = nil) async throws -> T {
+        let request = HTTPClientRequest(method: method, path: path, headers: headers(secret: nil, json: body != nil),
+                                        body: body.map { .bytes(ByteBuffer(bytes: $0)) } ?? .empty)
+        let (code, data, _) = try await rawExchange(request)
+        if (200..<300).contains(code) { return try Self.decode(data) }
+        if code != 429, code != 503, let refusal = try? BelfryJSON.decoder().decode(RunRefusal.self, from: data) { throw refusal }
+        if code == 404 { throw LocalTierError.unsupported(ServerCapability.projectsRuns) }
+        let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? "HTTP \(code)"
+        switch code {
+        case 409, 429, 503: throw LocalTierError.refused(message)
+        case 400, 413: throw LocalTierError.invalid(message)
+        default: throw LocalTierError.failed(message)
+        }
+    }
+
     /// With `replay`, the stream's first frame is a `.replayPosition` (`StreamReplayRequest`).
     /// With an `advertisement` (a controller), the server sends this stream the client requests
     /// it lists (issue 0168) as `.clientRequest` frames; answer each with a `.clientReply`.

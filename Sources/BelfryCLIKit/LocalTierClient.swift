@@ -68,6 +68,16 @@ public protocol LocalTierClient: Sendable {
     func document(_ collection: String, _ id: String) async throws -> Document
     func putDocument(_ collection: String, _ id: String, _ put: LocalDocumentPut) async throws -> DocumentWriteResult
     func deleteDocument(_ collection: String, _ id: String, ifRevision: UInt64, writeId: String) async throws -> DocumentWriteResult
+    /// Running Projects (issue 0186). A refusal with a code throws `RunRefusal`; a server without
+    /// runs throws `LocalTierError.unsupported("projects.runs")` (defaults do the same).
+    func runs() async throws -> RunList
+    func run(_ projectId: String) async throws -> RunStatus
+    func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse
+    func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse
+    func addRunMembers(_ projectId: String, terminals: [String]) async throws -> RunStatus
+    func putRunArrangement(_ projectId: String, _ put: RunArrangementPut) async throws -> RunArrangementResult
+    func restartRunSlot(_ projectId: String, slot: String, _ request: RunRestartRequest) async throws -> RunStatus
+    func removeRunSlot(_ projectId: String, slot: String) async throws -> RunStatus
 }
 
 /// Clients that predate a route answer it as unsupported.
@@ -114,6 +124,26 @@ extension LocalTierClient {
     }
     public func updateDescription(_ id: String, to description: String?, secret: String?) async throws -> String? {
         throw Self.unsupported
+    }
+    public func runs() async throws -> RunList { throw LocalTierError.unsupported(ServerCapability.projectsRuns) }
+    public func run(_ projectId: String) async throws -> RunStatus { throw LocalTierError.unsupported(ServerCapability.projectsRuns) }
+    public func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse {
+        throw LocalTierError.unsupported(ServerCapability.projectsRuns)
+    }
+    public func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
+        throw LocalTierError.unsupported(ServerCapability.projectsRuns)
+    }
+    public func addRunMembers(_ projectId: String, terminals: [String]) async throws -> RunStatus {
+        throw LocalTierError.unsupported(ServerCapability.projectsRuns)
+    }
+    public func putRunArrangement(_ projectId: String, _ put: RunArrangementPut) async throws -> RunArrangementResult {
+        throw LocalTierError.unsupported(ServerCapability.projectsRuns)
+    }
+    public func restartRunSlot(_ projectId: String, slot: String, _ request: RunRestartRequest) async throws -> RunStatus {
+        throw LocalTierError.unsupported(ServerCapability.projectsRuns)
+    }
+    public func removeRunSlot(_ projectId: String, slot: String) async throws -> RunStatus {
+        throw LocalTierError.unsupported(ServerCapability.projectsRuns)
     }
 
     /// Filters by labels on the server, the rest here.

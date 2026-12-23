@@ -323,6 +323,60 @@ public final class BelfryClient: Sendable {
         return BelfryDataConnection(hello: hello, core: core, owner: self)
     }
 
+    // MARK: - Running Projects (issue 0186)
+
+    /// Every run this device may see (`ServerCapability.projectsRuns`). Refusals of the run
+    /// calls throw `RunRefusal` (with `code`, `reason`, `revision` and `terminals`); a server
+    /// without runs answers 404 with no code, thrown as `BelfryClientError.http`.
+    public func runs() async throws -> RunList {
+        try await runCall(BelfryPaths.runs, method: "GET")
+    }
+
+    public func run(_ projectId: String) async throws -> RunStatus {
+        try await runCall(BelfryPaths.projectRun(projectId), method: "GET")
+    }
+
+    /// Starts the Project's run, or returns the live one with `started: false`.
+    public func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse {
+        try await runCall(BelfryPaths.projectRun(projectId), method: "POST", body: request)
+    }
+
+    public func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
+        try await runCall(BelfryPaths.projectRun(projectId) + "?membersRevision=\(membersRevision)", method: "DELETE")
+    }
+
+    public func addRunMembers(_ projectId: String, terminals: [String]) async throws -> RunStatus {
+        try await runCall(BelfryPaths.runMembers(projectId), method: "POST", body: RunMembersRequest(terminals: terminals))
+    }
+
+    public func putRunArrangement(_ projectId: String, _ put: RunArrangementPut) async throws -> RunArrangementResult {
+        try await runCall(BelfryPaths.runArrangement(projectId), method: "PUT", body: put)
+    }
+
+    public func restartRunSlot(_ projectId: String, slot: String, _ request: RunRestartRequest = RunRestartRequest()) async throws
+        -> RunStatus {
+        try await runCall(BelfryPaths.runSlotRestart(projectId, slot), method: "POST", body: request)
+    }
+
+    public func removeRunSlot(_ projectId: String, slot: String) async throws -> RunStatus {
+        try await runCall(BelfryPaths.runSlot(projectId, slot), method: "DELETE")
+    }
+
+    private struct NoBody: Encodable {}
+
+    private func runCall<T: Decodable>(_ path: String, method: String, body: (some Encodable)? = NoBody?.none) async throws -> T {
+        var components = URLComponents(url: url(path.components(separatedBy: "?")[0]), resolvingAgainstBaseURL: false)!
+        if let query = path.split(separator: "?", maxSplits: 1).dropFirst().first { components.percentEncodedQuery = String(query) }
+        var urlRequest = URLRequest(url: components.url!)
+        urlRequest.httpMethod = method
+        if let body {
+            urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            urlRequest.httpBody = try BelfryJSON.encoder().encode(body)
+        }
+        let need: BelfryTokenNeed = method == "GET" ? .signedIn : .recentSignIn(maxAge: nil)
+        return try BelfryJSON.decoder().decode(T.self, from: try await exchange(urlRequest, need: need, runRefusals: true).0)
+    }
+
     // MARK: - Helpers
 
     private func url(_ path: String) -> URL {
@@ -356,7 +410,7 @@ public final class BelfryClient: Sendable {
         try await exchange(request, need: need).0
     }
 
-    private func exchange(_ request: URLRequest, need: BelfryTokenNeed?) async throws -> (Data, HTTPURLResponse) {
+    private func exchange(_ request: URLRequest, need: BelfryTokenNeed?, runRefusals: Bool = false) async throws -> (Data, HTTPURLResponse) {
         try requireSecure()
         var request = request
         if let token, let need {
@@ -368,6 +422,10 @@ public final class BelfryClient: Sendable {
             request.setValue("Bearer \(try await token(.recentSignIn(maxAge: challenge.maxAge)))",
                              forHTTPHeaderField: "Authorization")
             (data, response) = try await session.data(for: request)
+        }
+        if runRefusals, let http = response as? HTTPURLResponse, ![200, 201, 204, 401, 429, 503].contains(http.statusCode), http.statusCode >= 400,
+           let refusal = try? BelfryJSON.decoder().decode(RunRefusal.self, from: data) {
+            throw refusal
         }
         try Self.check(data, response)
         guard let http = response as? HTTPURLResponse else { throw BelfryClientError.invalidResponse }

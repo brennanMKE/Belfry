@@ -108,13 +108,16 @@ public struct BelfryServer: Sendable {
     /// Client requests (issue 0168) to the controllers of this server's streams; share one with
     /// the local tier, where the requests come from.
     public let clientRequests: ClientRequests
+    /// Running Projects (issue 0186), shared with the local tier; nil serves no run routes.
+    public let runs: RunStore?
 
     /// `limiter` defaults to a new one for `configuration.limits`; pass one to share rate buckets
     /// with another server or to inject a clock. `dataHub` defaults to one with no services.
     public init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
                 pairing: PairingCoordinator? = nil, account: AccountBinding? = nil, limiter: TerminalLimiter? = nil,
-                dataHub: DataHub? = nil, clientRequests: ClientRequests = ClientRequests()) {
+                dataHub: DataHub? = nil, clientRequests: ClientRequests = ClientRequests(), runs: RunStore? = nil) {
         self.clientRequests = clientRequests
+        self.runs = runs
         self.configuration = configuration
         self.provider = provider
         self.devices = devices
@@ -372,7 +375,7 @@ public struct BelfryServer: Sendable {
     func served(_ info: ServerInfo) -> ServerInfo {
         var info = info
         if let account { info.account = account.configuration.requirements }
-        let capabilities = Self.features(of: provider) + dataHub.capabilities
+        let capabilities = Self.features(of: provider) + dataHub.capabilities + (runs != nil ? [ServerCapability.projectsRuns] : [])
         if !capabilities.isEmpty { info.capabilities = capabilities }
         if info.instanceID != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstanceID) {
             info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID]
@@ -411,8 +414,18 @@ public struct BelfryServer: Sendable {
         let pairing = self.pairing
         let devices = self.devices
         let limiter = self.limiter
+        let runs = self.runs
         @Sendable func caller(_ context: RouteContext) throws(PTYProviderError) -> Caller {
             try Caller.resolve(Self.connectionPin(context.connection), in: devices)
+        }
+        @Sendable func runRoute(_ context: RouteContext, _ body: (RunStore, RunCaller, String) async throws -> HTTPResponse) async throws
+            -> HTTPResponse {
+            guard let runs else { return try Self.json(ErrorBody(error: "no such route"), status: .notFound) }
+            do {
+                return try await body(runs, .device(try caller(context)), context.params["projectId"] ?? "")
+            } catch {
+                return try Self.failure(error)
+            }
         }
         return try Router {
             GET(BelfryPaths.info) { _, _ in
@@ -457,9 +470,11 @@ public struct BelfryServer: Sendable {
                     let purpose = create.purpose ?? .interactive
                     create.purpose = purpose
                     let identity = caller.identity, request = create
+                    try await runs?.admit(request)
                     let created = try await limiter.create(purpose, for: identity, in: provider) {
                         try await provider.create(request, for: identity)
                     }
+                    try await runs?.joined(created, by: identity)
                     return try Self.json(created, status: .created)
                 } catch {
                     return try Self.failure(error)
@@ -479,8 +494,10 @@ public struct BelfryServer: Sendable {
                 do {
                     let caller = try caller(context)
                     try caller.checkCreate()
+                    for item in batch.terminals { try await runs?.admit(item) }
                     let response = try await TerminalBatch.create(batch, defaultPurpose: .interactive, for: caller.identity,
                                                                   provider: provider, limiter: limiter)
+                    for created in response.created { try? await runs?.joined(created, by: caller.identity) }
                     return try Self.json(response, status: .created)
                 } catch {
                     return try Self.failure(error)
@@ -615,6 +632,45 @@ public struct BelfryServer: Sendable {
                 }
                 await pairing.cancelPIN(id, connectionKey: Self.connectionPublicKey(context.connection))
                 return HTTPResponse(status: .noContent)
+            }
+            GET(BelfryPaths.runs) { _, context in
+                try await runRoute(context) { runs, caller, _ in try Self.json(await runs.list(for: caller)) }
+            }
+            GET("/v1/projects/:projectId/run") { _, context in
+                try await runRoute(context) { runs, caller, project in try Self.json(try await runs.status(project, for: caller)) }
+            }
+            POST("/v1/projects/:projectId/run") { request, context in
+                try await runRoute(context) { runs, caller, project in
+                    let start: RunStartRequest = try await Self.runBody(request)
+                    let response = try await runs.start(project, start, for: caller)
+                    return try Self.json(response, status: response.started ? .created : .ok)
+                }
+            }
+            DELETE("/v1/projects/:projectId/run") { request, context in
+                try await runRoute(context) { runs, caller, project in
+                    try Self.json(try await runs.end(project, membersRevision: try Self.membersRevision(request), for: caller))
+                }
+            }
+            POST("/v1/projects/:projectId/run/members") { request, context in
+                try await runRoute(context) { runs, caller, project in
+                    try Self.json(try await runs.addMembers(project, try await Self.runBody(request), for: caller))
+                }
+            }
+            PUT("/v1/projects/:projectId/run/arrangement") { request, context in
+                try await runRoute(context) { runs, caller, project in
+                    try Self.json(try await runs.putArrangement(project, try await Self.runBody(request), for: caller))
+                }
+            }
+            POST("/v1/projects/:projectId/run/slots/:slot/restart") { request, context in
+                try await runRoute(context) { runs, caller, project in
+                    try Self.json(try await runs.restart(project, slot: context.params["slot"] ?? "", try await Self.runBody(request),
+                                                         for: caller))
+                }
+            }
+            DELETE("/v1/projects/:projectId/run/slots/:slot") { _, context in
+                try await runRoute(context) { runs, caller, project in
+                    try Self.json(try await runs.removeSlot(project, slot: context.params["slot"] ?? "", for: caller))
+                }
             }
             DELETE("\(BelfryPaths.terminals)/:id") { _, context in
                 guard let id = context.params["id"] else {
@@ -963,6 +1019,10 @@ public struct BelfryServer: Sendable {
     /// The HTTP response for a provider error or a limit refusal. Never 403 (see the comment inside).
     public static func failure(_ error: any Error) throws -> HTTPResponse {
         if let refusal = error as? BelfryLimitRefusal { return try limitFailure(refusal) }
+        if let error = error as? RunStoreError {
+            let (status, body) = error.refusal
+            return try json(body, status: HTTPStatus(code: status))
+        }
         if let error = error as? DocumentStoreError {
             let (status, body) = error.refusal
             return try json(body, status: HTTPStatus(code: status))
@@ -1103,6 +1163,33 @@ public struct BelfryServer: Sendable {
     }
 
     static var logger: Logger { BelfryLogging.logger("Server") }
+
+    /// The largest run request: an inline Project or an arrangement, 64 KiB escaped, plus the rest.
+    static let maxRunBodyBytes = 6 * ProjectRuns.maxArrangementBytes + 4096
+
+    /// A run request's body, refused unread when it nests deeper than its envelope needs (the
+    /// Project and arrangement are strings in it).
+    static func runBody<T: Decodable>(_ request: HTTPRequest) async throws -> T {
+        let bytes: [UInt8]
+        do {
+            let body = try await request.body.collect(upTo: maxRunBodyBytes)
+            bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
+        } catch {
+            throw RunStoreError.invalid("request body too large")
+        }
+        guard !JSONNesting.exceeds(bytes, depth: 3), let decoded = try? BelfryJSON.decoder().decode(T.self, from: Data(bytes)) else {
+            throw RunStoreError.invalid("invalid request body")
+        }
+        return decoded
+    }
+
+    /// An end's `membersRevision` query item.
+    static func membersRevision(_ request: HTTPRequest) throws -> UInt64 {
+        guard let revision = queryItems(request.string(of: request.query))["membersRevision"].flatMap(UInt64.init) else {
+            throw RunStoreError.invalid("an end names membersRevision in its query")
+        }
+        return revision
+    }
 
     static func queryItems(_ query: String) -> [String: String] {
         var items: [String: String] = [:]

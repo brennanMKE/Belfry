@@ -398,6 +398,7 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
 | `GET /v1/terminals/{id}/output[?lines=N\|bytes=N][&format=text\|raw]` | recent output without attaching (see "Output reads"); gated like an observer attach (`404` when hidden) |
 | `GET /v1/terminals/{id}` | `200 TerminalRecordStatus`, always: `running`, `exited`, `lost` or `unknown` (hidden reads as `unknown`); see "Terminal status and records" |
+| `GET /v1/runs`, `/v1/projects/{id}/run[...]` | running Projects (issue 0186); see "Running Projects" |
 | `POST /v1/terminals/status` with `{"ids": [...]}` | `200 {"terminals": [TerminalRecordStatus]}`, one per id in order; `400` past 256 ids |
 
 An exited terminal stays listed (state `exited(code)`) until it is forgotten or evicted: providers keep a bounded number of ended records and evict the oldest (see "Limits"). The list lives in the serving process: a restart of the server loses it, so a client that finds an id gone from the list (`404`, including on `forget`) should treat it as forgotten. A server with `ServerCapability.terminalRecords` (belfry-host since issue 0097) also keeps a record of each terminal on disk, which `GET /v1/terminals/{id}` reads after a restart: see "Terminal status and records".
@@ -449,7 +450,8 @@ the spawn environment (see "Local tier").
 `status`, `purpose`, `lastInputAt` (when any client, local or remote, last sent input), `lastAttentionAt`
 (when `attention` last changed), `lastControlledAt` (when the last controller detached, issue 0111:
 nil while a client controls it, when none ever has, and from older servers; observers don't
-change it; a hand-off, which ends every stream, sets it), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
+change it; a hand-off, which ends every stream, sets it), `lastControlledBy` (who that was, in
+`controlledBy`'s form, issue 0186; see "Running Projects"), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
 missing, so older servers still decode.
 
 `creator` (`TerminalCreator`) replaces `owner`. JSON is flat: `{"type":"device","deviceName",
@@ -508,7 +510,7 @@ TLS API and the local tier (where every terminal is visible).
 - **Gating:** the same as `GET /v1/terminals` (`Caller.canSee`, by the record's creator). A hidden
   terminal is `unknown`, byte for byte the same as one that never existed, and both answer `200`,
   so neither route leaks existence.
-- `record` (`TerminalRecord`): id, title (the live title while the server still lists the terminal, empty after: records never store titles, issue 0126), labels, creator, `client`, `tags`, `description`, `lastControlledAt`, `lastOutputAt`, `lastInputAt` (issue 0113: written with the record and at most every 5 minutes while it is active, so a `lost` record's times can be that far behind), kind, purpose, `createdAt`, state,
+- `record` (`TerminalRecord`): id, title (the live title while the server still lists the terminal, empty after: records never store titles, issue 0126), labels, creator, `client`, `tags`, `description`, `lastControlledAt`, `lastControlledBy` (issue 0186), `lastOutputAt`, `lastInputAt` (issue 0113: written with the record and at most every 5 minutes while it is active, so a `lost` record's times can be that far behind), kind, purpose, `createdAt`, state,
   `endedAt`, `exitCode`, `signal`, `outputOffset` (bytes of output so far, issue 0086: live for a
   running terminal, as of its exit otherwise). Omitted for `unknown`. `terminal` is the full
   `TerminalInfo` while the server still lists it.
@@ -1303,6 +1305,261 @@ the create with `409 conflict`, so the text is never silently dropped.
   folder as `workingDirectory` (the Project's `folder` plus the Tab's relative `folder`; `~`
   expands on the host), `purpose: interactive`, and the Tab's command plus `\n` as `input`.
 
+## Running Projects (issue 0186)
+
+Built. A **run** is a Project whose terminals Belfry keeps together, so any paired Mac (or a local
+client on the host) can open, reconnect to, arrange and end it, and nothing reruns a startup
+command while anything of it runs. At most one run per Project id; one `RunStore` per server
+process, shared by the device API and the local tier, so their requests are ordered per Project.
+Needs `ServerCapability.projectsRuns` (`projects.runs`) in `ServerInfo.capabilities` (both
+tiers); an older server answers the routes 404 with no `code`.
+
+### Routes
+
+The device API's routes; the local tier serves the same under `/v1/local`
+(`/v1/local/runs`, `/v1/local/projects/{projectId}/run`, ...), for any local client, with the
+writer named by `Belfry-Client`.
+
+| Route | Body → answer |
+|---|---|
+| `GET /v1/runs` | → `RunList {runs: [RunSummary]}` |
+| `GET /v1/projects/{projectId}/run` | → `RunStatus` |
+| `POST /v1/projects/{projectId}/run` | `RunStartRequest` → `201 RunStartResponse` (started), `200` with `started: false` (a live run was there) |
+| `DELETE /v1/projects/{projectId}/run?membersRevision=N` | → `RunEndResponse` |
+| `POST /v1/projects/{projectId}/run/members` | `RunMembersRequest {terminals: [id]}` → `RunStatus` |
+| `PUT /v1/projects/{projectId}/run/arrangement` | `RunArrangementPut {arrangement, ifRevision, writeId}` → `RunArrangementResult {run, arrangementRevision}` |
+| `POST /v1/projects/{projectId}/run/slots/{slot}/restart` | `RunRestartRequest {commandsHash?, commands?}` → `RunStatus` |
+| `DELETE /v1/projects/{projectId}/run/slots/{slot}` | → `RunStatus` (drops a slot that isn't running) |
+
+Bodies are at most 6 × 64 KiB + 4 KiB and may nest at most 3 levels (the Project and the
+arrangement are JSON strings in them).
+
+**`RunStartRequest`:** `definition` (exactly one of `{"revision": N}`, the `belfry.projects`
+document's revision the client read and showed, or `{"inline": "<Project JSON text>"}` in 0184's
+format, checked by `BelfryProject`, whose `id` must be the route's), `commandsHash`, `commands`
+(default true; false opens the shells without typing anything and needs no hash), `adopt`,
+`from` (`"arrangement"`), `client` (`CreateTerminalRequest.client` for its terminals), `columns`,
+`rows`.
+
+**`RunStartResponse`:** `started`, `adopted`, `run` (`RunStatus`), `results` (one
+`RunSlotResult {slot, status, terminal?, error?}` per terminal it created, in slot order; each
+`terminal` is the `CreatedTerminal`, secrets included, as a create answers its creator).
+
+**`RunStatus`:** `id` (the run's id, a new UUID per start), `projectId`, `state`,
+`membersRevision`, `snapshot` (`RunSnapshotSummary {name, color?, icon?, folder, tabs, revision?}`:
+the definition as it was at start), `slots` (in order), `connected` (`[RunConnection
+{controlledBy, name, slots}]`: who controls its terminals now, from each running member's
+`controller` and `controlledBy`), `lastConnectedAt` (with nobody connected, the latest
+`lastControlledAt` of its members), `arrangement` (the client's JSON text, nil until written and
+after an end), `arrangementRevision`, `startedAt`, `startedBy` (a `DocumentWriter` label),
+`endedAt`. Each `RunSlot`: `slot`, `terminal`, `state` (`running`, `exited` with `exitCode`,
+`lost`, `empty`), `title` (the terminal's description, else the name it was started with, else the
+Tab's title, else its title), `controller`, `controlledBy`, `lastControlledAt`, `lastControlledBy`,
+`creator`, and `visible` (false for a terminal this device may not see: only `slot`, `state` and
+`exitCode` are given).
+
+**`RunSummary`** (`GET /v1/runs`): `id`, `projectId`, `name`, `color`, `icon`, `state`, `members`
+(`{total, running, exited, lost, empty}`), `membersRevision`, `arrangementRevision`. Every kept run
+is listed, live or not; a client shows "Running" for `running` and `ending`.
+
+### `commandsHash`
+
+`ProjectRuns.commandsHash` (BelfryProtocol) computes it; clients use the same function or this
+definition. Lowercase hex SHA-256 of the UTF-8 text
+
+```
+belfry.commands/1\n
+<bytes of slot>:<slot>\n<bytes of command>:<command>\n      (for each command that will run, in slot order)
+```
+
+with byte counts in decimal. Slots without a command are left out; no commands hash the first
+line alone. For a start, the commands are each Tab's (`ProjectRuns.commandsHash(for: project)`);
+for `from: "arrangement"`, each kept slot that is a Tab with a command, in the run's slot order;
+for a restart, that slot's command alone (`commandsHash([(slot, command)])`). The server types
+each command plus `\n` as the terminal's `input` (issue 0185), into a login shell, never in its
+place. A start or restart that would type anything needs the hash: missing or different is
+`conflict` with reason `commands`, so the client shows the commands and asks again.
+
+### Start
+
+In order, holding the Project's lock (two concurrent starts can't both create; the second gets
+the first's run with `started: false`):
+
+1. A live run (`running` or `ending`) is returned with `started: false`; nothing runs.
+2. `from: "arrangement"` needs a `lost` run (else `conflict`, reason `notLost`).
+3. The definition is resolved: `revision` must be the stored document's (else `conflict`, reason
+   `changed`, with the current `revision`; a Project not stored is `changed` without one); `inline`
+   must be a valid Project with the route's id (`400`).
+4. Running terminals labelled for the Project (`belfry.project=<id>`, `batty.project=<id>`, or
+   the previous run's `belfry.run`) with no live run: `conflict`, reason `running`, with their ids
+   in `terminals`, unless the start says `adopt: true`.
+5. **Adopt** (`adopt: true`, needs a definition): takes every one of those terminals and **never
+   runs a command**. Each must be one the caller may control (`Caller.check(.control)` on the
+   device API; on the local tier only another creator's `creatorOnly` process is refused), else
+   `409 not_permitted` listing those it may not. A terminal keeps its `belfry.slot` (or
+   `batty.slot`) as its slot when the slot is free; when several share one, the oldest keeps it;
+   the rest, and terminals without a slot, get a new one (a UUID). Slots are the definition's Tabs
+   in order (a Tab with no terminal is `empty` until restarted), then the others by creation. Each
+   adopted terminal is labelled with the run (below).
+6. Otherwise the hash is checked, and the terminals are made with `TerminalBatch.create` (16 per
+   batch, one create-rate token per batch): per slot, `purpose: interactive`, `workingDirectory`
+   the Project's `folder` plus the Tab's (`~` expands on the host), the Tab's title as
+   `description`, `input` the command plus `\n` (unless `commands: false`), and the run's labels.
+   Per-item failures come back in `results` and leave that slot `empty`; when none could be
+   made, the start answers the first failure's status and body and keeps no run. `from:
+   "arrangement"` makes the lost run's slots, in order, named as last seen (the description in the
+   old terminal's record), with the definition's commands (or the snapshot's when the start names
+   none), and carries the arrangement and its revision into the new run.
+
+**Labels.** Every member carries `belfry.run=<run id>`, `belfry.project=<project id>` and
+`belfry.slot=<slot>`; the server sets them (adopted and joined terminals are relabelled; one with
+no room for three more labels keeps its own).
+
+### Membership, slots and states
+
+- **Joining.** A Tab added later joins by being created with the `belfry.run=<run id>` label
+  (`POST /v1/terminals`, the batch, or the local tier's create with the provider's shell): it
+  takes its `belfry.slot` when that slot is free, else a new one, and gets the other labels. A
+  create naming a run that isn't running (unknown, ending, ended) is refused `conflict`, reason
+  `notRunning`; one that loses the race with an end is ended and refused the same way. A
+  terminal started without the label (an older Batty) joins with `POST .../run/members`: running,
+  labelled for the Project, visible and controllable by the caller (`404`, `conflict` with
+  `terminals`, `409 not_permitted` with `terminals`); it keeps its slot when free.
+- **`membersRevision`** starts at 1 and goes up whenever a member joins or leaves: a join, a
+  restart (the slot's terminal changes) or a removed slot. Exiting doesn't change it.
+- **Slot states** are read live from the provider and its records: `running`, `exited` (with
+  `exitCode`), `lost` (gone with a restart, or no longer known), `empty` (no terminal).
+- **Restart** (`POST .../slots/{slot}/restart`, `controlOwn`) starts an `exited`, `lost` or
+  `empty` slot of a running run again, under the approval rule for that slot's command (from the
+  snapshot), in its Tab's folder (or where its terminal started), named as before. `conflict`
+  `slotRunning` for a running slot, `notRunning` when the run isn't running.
+- **Remove** (`DELETE .../slots/{slot}`) drops a slot that isn't running (`slotRunning` otherwise).
+
+### States
+
+```
+            start / adopt
+  (none) ─────────────────▶ running ──── DELETE: ending ──▶ ended   (nothing remains)
+                              │  ▲                 │
+     every member exited ─────┤  └── some remain ──┘          start ─▶ running (fresh run)
+                              ▼
+                            ended
+     restart without hand-off: members gone ─▶ lost ── start (fresh, or from: arrangement) ─▶ running
+```
+
+- `running`: the run is active and a member runs. `ending`: an end is under way; it takes no
+  members. `ended`: ended, or every member exited (Batty's "the last program ends"); the next
+  start begins a fresh run. `lost`: a member was lost (the server restarted without a hand-off)
+  and none runs; slots, snapshot and arrangement are kept for `from: "arrangement"`. A hand-off
+  keeps the run running: runs are on disk and the terminals are adopted.
+- A live run is `running` or `ending`; a start returns it instead of starting.
+
+### Arrangement
+
+`PUT .../run/arrangement` with `{arrangement, ifRevision, writeId}`: the arrangement is a JSON
+string the client defines (Panes, splits, sizes, Tab order and names), at most 64 KiB
+(`ProjectRuns.maxArrangementBytes`, else `429 limit_reached`), nesting at most 32 levels and one
+JSON value (else `400`). As 0182's writes: `ifRevision` is the revision last read (0 before the
+first write); a stale one changes nothing and is `conflict`, reason `arrangement`, with the
+current `revision`; a write whose `writeId` equals the last write's answers that result again
+without writing (only the last id is kept). Allowed for any local client, and for a device with
+`controlOwn` that may control at least one running member. Refused `notRunning` once the run has
+ended. Kept while the run is `lost`; discarded by an end.
+
+### End
+
+`DELETE .../run?membersRevision=N` (`controlOwn`): `N` must be the run's `membersRevision`, else
+`conflict`, reason `members`, with the current one, so a client asks again when a Tab joined
+after the confirmation was shown. Then the run is `ending` (no joins), and each running member the
+caller may end is ended (`Caller.check(.terminate)`: its own with `controlOwn`, others' with
+`controlOthers`, another creator's `creatorOnly` never; the local tier may end any). Terminals
+carrying the run's label that slipped in are ended too. `RunEndResponse {state, membersRevision,
+results: [{slot, terminal, outcome: ended|refused|notRunning, error?}], remaining: [slot]}`:
+when anything remains the run is `running` again and `remaining` lists it; only when nothing
+remains is it `ended` (arrangement discarded). Ending a run that is `ended` or `lost` answers
+`ended` and marks it so.
+
+### Permissions and visibility
+
+- Start, end, arrangement, members, restart and remove need `controlOwn` (`409 not_permitted`).
+- Acting on other creators' members needs `controlOthers` (0016); `creatorOnly` members stay
+  their creator's.
+- **Visibility:** a device with `controlOwn` sees every run in `GET /v1/runs` and its status, even
+  when it can see none of its members, because the definition is shared (its slots then have
+  `visible: false`). A device without `controlOwn` sees a run when it can see a member
+  (`Caller.canSee`); otherwise `404`.
+
+### Errors
+
+Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `terminals`:
+
+| Status, `code` | `reason` | When |
+|---|---|---|
+| 400 `invalid_request` | | a bad body, id, definition, hash format or `writeId` |
+| 404 `not_found` | | no run of that Project, no such slot, a hidden terminal |
+| 409 `not_permitted` | | no `controlOwn`; adopting or adding terminals the caller may not control (`terminals`) |
+| 409 `conflict` | `running` | the Project's terminals run without a run (`terminals`) |
+| 409 `conflict` | `changed` | the stored definition's revision isn't the one named (`revision`) |
+| 409 `conflict` | `commands` | `commandsHash` is missing or doesn't match |
+| 409 `conflict` | `members` | a stale `membersRevision` (`revision`) |
+| 409 `conflict` | `arrangement` | a stale arrangement `ifRevision` (`revision`) |
+| 409 `conflict` | `notRunning` | the run isn't running (members, restart, a labelled create), or has ended (arrangement) |
+| 409 `conflict` | `notLost` | `from: "arrangement"` without a lost run |
+| 409 `conflict` | `slotRunning` | restarting or removing a running slot |
+| 429 `limit_reached` | | an arrangement over 64 KiB; 256 runs kept, all live |
+| 429 / 503 | | the create rate or a terminal limit refused the start's first batch (`BelfryLimitRefusal`) |
+
+### Storage
+
+`<data>/project-runs.json` (`RunStore.fileName`), `{"version": 1, "runs": [...]}`, 0600 in a 0700
+folder, replaced atomically after every change, nesting checked before decoding, read at start.
+Each run keeps its id, Project id, the snapshot (name, look, folder, Tabs with their commands),
+its slots (slot, terminal id, folder, name), phase, `membersRevision`, arrangement and its
+revision and last `writeId`. At most 256 runs (`ProjectRuns.maxRuns`); a new one drops the oldest
+that isn't active. A file that can't be read is moved aside (`project-runs.unreadable-<time>.json`)
+and logged, and the store starts empty. Logs name Project and run ids, counts and outcomes; never
+commands, names, folders or arrangements.
+
+### Events
+
+**None in this version: poll `GET /v1/runs`** (one request for every run) while a list is open,
+and `GET .../run` for an open Project. A run's state also changes when its terminals exit, which
+the store learns only by reading the provider, so a pushed `runs/1` service would need to watch
+every terminal; it is left for later.
+
+### Standalone remote terminals
+
+- **`lastControlledBy`** (`TerminalInfo`, `TerminalRecord`): who last controlled the terminal, in
+  `controlledBy`'s form (`{"type":"device","deviceName","keyHash"}` or `{"type":"local","client"}`).
+  Set when a controller detaches (a hand-off included), kept while another controls it, written
+  to records and carried across hand-offs, so a `lost` terminal still says who had it. Nil when
+  none ever has, for the server's own user, and from older servers. Additive.
+- **The `reattach` tag** is a client convention; Belfry stores the tag and never interprets it. A
+  client that wants a standalone remote Tab restored sets the tag `reattach` and its `client`
+  name; at launch it lists `GET /v1/terminals?tag=reattach&client=batty` that it may control and
+  reconnects those whose `lastControlledBy` is itself, offering the others instead (with
+  `ifUncontrolled=1` so two clients can't both take control). Disconnecting keeps the tag;
+  closing the Tab on purpose removes it. A terminal in a run is restored through the run.
+
+### Clients
+
+`BelfryClient`: `runs()`, `run(_:)`, `startRun(_:_:)`, `endRun(_:membersRevision:)`,
+`addRunMembers(_:terminals:)`, `putRunArrangement(_:_:)`, `restartRunSlot(_:slot:_:)`,
+`removeRunSlot(_:slot:)`; refusals throw `RunRefusal`, limit refusals `BelfryClientError.limit`.
+`LocalTierClient` has the same (defaults throw `LocalTierError.unsupported("projects.runs")`);
+`UnixSocketLocalTierClient` implements them. In process: `RunStore` (BelfryServer) with
+`RunCaller.device(Caller)` or `.local(ClientIdentity)`; `BelfryServer(runs:)`,
+`BelfryLocalServer(runs:)` (defaults to the API's), `LocalTier(runs:)`, `BelfryHost.runs`.
+
+**On the Batty side:** check `projects.runs`. Open: `startRun` with the definition and the hash
+of the commands you showed; `started: false` is a reconnect (attach to each slot's terminal,
+never type anything). On `conflict` `running`, offer to adopt (`adopt: true`, which runs nothing).
+On `commands` or `changed`, read the Project again and ask. Poll `runs()` for the Running list.
+Write the arrangement with `ifRevision` and a fresh `writeId` per change; on `arrangement`, read
+the run, apply your change to its arrangement and write again. End with the `membersRevision`
+the confirmation showed. Add Tabs by creating them with the `belfry.run` and `belfry.slot` labels.
+After a host restart (`lost`), Start Again is `from: "arrangement"`.
+
 ## Agent processes
 
 Built and tested (issue 0010), from `../Batty/docs/design/agent-ptys-agora-belfry.md` and
@@ -1503,6 +1760,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `PATCH /v1/local/terminals/{id}/description` | `TerminalDescriptionRequest` → `TerminalDescriptionResponse` | as tags; running processes only (409 once ended) |
 | `GET`/`PUT /v1/local/terminals/{id}/metadata` | `LocalMetadataRequest` (≤ 64 KiB) | the creator (by client name) |
 | `GET /v1/local/usage` | → `TerminalUsage` for the caller's `Belfry-Client` name | |
+| `/v1/local/runs`, `/v1/local/projects/{id}/run[...]` | as the device API's | any local client; see "Running Projects" |
 | `POST /v1/local/restore-complete` | `LocalRestoreCompleteRequest` → `LocalRestoreCompleteResponse` | ends only the caller's own unclaimed running processes |
 | `GET /v1/local/status` | → `BelfryStatusReport` (404 when the server keeps none) | version, variant, pid, uptime, ports, key-pin prefix and full server `key.keyHash` (the pairing `serverKeyHash`, optional: older servers omit it), terminal counts, limits, paired devices, account binding; no secrets |
 | `GET /v1/stream?terminal=&role=` | WebSocket, frames as on TCP | controller attach on `creatorOnly` needs the creator and control secret |
@@ -2599,6 +2857,25 @@ revision of https://github.com/brennanMKE/Belfry.
   **Batty changes:** to reconnect a running host Project from another Mac, that Mac needs
   `controlOthers` on the host (`belfry devices permissions <pin> +controlOthers`); check
   `device().permissions` and tell the person, rather than failing, when it is missing.
+
+- 2026-12-22 (#0186): running Projects, see "Running Projects". New: `GET /v1/runs`,
+  `POST`/`GET`/`DELETE /v1/projects/{id}/run`, `.../run/members`, `.../run/arrangement`,
+  `.../run/slots/{slot}` and `.../restart`, and the same under `/v1/local`;
+  `ServerCapability.projectsRuns` (`projects.runs`); `ProjectRuns` (labels `belfry.run`,
+  `belfry.project`, `belfry.slot`, `commandsHash`), `RunDefinition`, `RunStartRequest`,
+  `RunStartResponse`, `RunStatus`, `RunSlot`, `RunState`, `RunSlotState`, `RunConnection`,
+  `RunSnapshotSummary`, `RunIcon`, `RunSummary`, `RunMemberCounts`, `RunList`,
+  `RunMembersRequest`, `RunRestartRequest`, `RunArrangementPut`, `RunArrangementResult`,
+  `RunEndResponse`, `RunEndResult`, `RunRefusal`, `BelfryPaths`/`BelfryLocalPaths` run paths
+  (BelfryProtocol); `RunStore`, `RunCaller`, `RunStoreError`, `BelfryServer(runs:)`,
+  `BelfryLocalServer(runs:)`, `LocalTier(runs:)` (BelfryServer); `BelfryHost.runs` and
+  `<data>/project-runs.json`; client calls on `BelfryClient` and `LocalTierClient` (defaults throw
+  `unsupported`). `TerminalInfo.lastControlledBy` and `TerminalRecord.lastControlledBy`. Changed:
+  a create carrying `belfry.run` joins that run, and is refused `conflict` when the run isn't
+  running. Events: none; poll `GET /v1/runs`. Wire: additive (new routes, a capability, optional
+  fields); older servers answer the routes 404 and leave `lastControlledBy` out. Source:
+  additive. **Batty changes:** follow "On the Batty side" under "Running Projects"; keep the
+  `reattach` convention there.
 
 ## Later: multiplexed connection
 

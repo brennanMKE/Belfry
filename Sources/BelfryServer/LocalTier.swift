@@ -43,12 +43,15 @@ public struct LocalTier: Sendable {
     /// The document store (issue 0182), shared with the device API's `documents/1`; nil answers
     /// the document routes as a server without them.
     public let documents: DocumentStore?
+    /// Running Projects (issue 0186), shared with the device API; nil answers the run routes 404.
+    public let runs: RunStore?
     public var access: ProcessAccess { ProcessAccess(provider: provider) }
 
     public init(provider: any PTYProvider, limiter: TerminalLimiter = TerminalLimiter(),
                 clientRequests: ClientRequests = ClientRequests(),
                 processFacts: @escaping @Sendable (Int32) -> ProcessFacts? = { ProcessAncestry.facts(of: $0) },
-                documents: DocumentStore? = nil) {
+                documents: DocumentStore? = nil, runs: RunStore? = nil) {
+        self.runs = runs
         self.provider = provider
         self.limiter = limiter
         self.clientRequests = clientRequests
@@ -87,9 +90,12 @@ public struct LocalTier: Sendable {
         let purpose = request.purpose ?? .agent
         request.purpose = purpose
         let create = request
-        return try await limiter.create(purpose, for: client, in: provider) { [provider] in
+        try await runs?.admit(create)
+        let created = try await limiter.create(purpose, for: client, in: provider) { [provider] in
             try await provider.create(create, for: client)
         }
+        try await runs?.joined(created, by: client)
+        return created
     }
 
     /// A batch of creates with the provider's shell for one token of the create rate (issue
@@ -97,7 +103,10 @@ public struct LocalTier: Sendable {
     /// a client opening a person's shells (a Project's Tabs) sends `interactive`.
     public func createBatch(_ request: BatchCreateTerminalsRequest, for client: ClientIdentity) async throws
         -> BatchCreateTerminalsResponse {
-        try await TerminalBatch.create(request, defaultPurpose: .agent, for: client, provider: provider, limiter: limiter)
+        for item in request.terminals { try await runs?.admit(item) }
+        let response = try await TerminalBatch.create(request, defaultPurpose: .agent, for: client, provider: provider, limiter: limiter)
+        for created in response.created { try? await runs?.joined(created, by: client) }
+        return response
     }
 
     /// `client`'s usage of its limits.

@@ -996,6 +996,7 @@ public actor ShellProvider: LocalPTYProvider {
         guard session.controller != nil else { return }
         session.controller = nil
         session.info.controller = nil
+        if let controller = session.info.controlledBy { session.info.lastControlledBy = controller }
         session.info.controlledBy = nil
         session.info.lastControlledAt = Date()
     }

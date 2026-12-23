@@ -26,19 +26,22 @@ struct LoopbackServer {
                       permissions: DevicePermissions = .standard,
                       account: AccountBinding? = nil, limits: TerminalLimits = TerminalLimits(),
                       limiter: TerminalLimiter? = nil, host: String = "127.0.0.1", port: UInt16 = 0,
-                      dataHub: DataHub? = nil, provider: EchoProvider? = nil) async throws -> LoopbackServer {
+                      dataHub: DataHub? = nil, provider: EchoProvider? = nil, runs: Bool = false) async throws -> LoopbackServer {
         let serverIdentity = try serverIdentity ?? DeviceIdentity.ephemeral(name: "server")
         let devices = InMemoryPairedDeviceStore(pairedClients.enumerated().map { index, client in
             PairedDevice(pin: client.pin, name: index == 0 ? "client" : "client \(index + 1)", pairedAt: Date(),
                          permissions: permissions)
         })
         let provider = provider ?? EchoProvider()
+        let limiter = limiter ?? (runs ? TerminalLimiter(limits: limits) : nil)
+        let runStore = try limiter.flatMap { runs ? try RunStore(url: nil, provider: provider, limiter: $0) : nil }
         let server = BelfryServer(
             configuration: try .init(host: host, port: port,
                                  identity: serverIdentity,
                                  info: ServerInfo(name: "loopback", serverVersion: "test", keyHash: serverIdentity.pin.hex),
                                  limits: limits),
-            provider: provider, devices: devices, pairing: nil, account: account, limiter: limiter, dataHub: dataHub)
+            provider: provider, devices: devices, pairing: nil, account: account, limiter: limiter, dataHub: dataHub,
+            runs: runStore)
         let (listening, listeningContinuation) = AsyncStream<[String]>.makeStream()
         let (stopSignal, stop) = AsyncStream<Void>.makeStream()
         let task = Task {
@@ -65,11 +68,11 @@ struct LoopbackServer {
     static func with(pairedClients: [DeviceIdentity], serverIdentity: DeviceIdentity? = nil,
                      permissions: DevicePermissions = .standard, account: AccountBinding? = nil,
                      limits: TerminalLimits = TerminalLimits(), limiter: TerminalLimiter? = nil,
-                     host: String = "127.0.0.1", dataHub: DataHub? = nil, provider: EchoProvider? = nil,
+                     host: String = "127.0.0.1", dataHub: DataHub? = nil, provider: EchoProvider? = nil, runs: Bool = false,
                      _ body: (LoopbackServer) async throws -> Void) async throws {
         let server = try await start(pairedClients: pairedClients, serverIdentity: serverIdentity, permissions: permissions,
                                      account: account, limits: limits, limiter: limiter, host: host, dataHub: dataHub,
-                                     provider: provider)
+                                     provider: provider, runs: runs)
         do {
             try await body(server)
             try await server.shutdown()

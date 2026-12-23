@@ -185,7 +185,8 @@ import Testing
             #expect(info.keyHash == serverPin.hex)
             #expect(info.platform == ServerPlatform.current() && info.platform?.os == .macOS)
             #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRecords, ServerCapability.terminalNumbers, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsInput]
-                + Self.hostCapabilities + [ServerCapability.serverInstanceID, ServerCapability.serverInstance, ServerCapability.pairingPIN])
+                + Self.hostCapabilities + [ServerCapability.projectsRuns, ServerCapability.serverInstanceID, ServerCapability.serverInstance,
+                                           ServerCapability.pairingPIN])
             #expect(info.instance == "prod")
             let created = try await client.create(CreateTerminalRequest(command: "cat"))
             #expect(created.creator == .device(name: "Batty on book", keyHash: book.pin.hex))

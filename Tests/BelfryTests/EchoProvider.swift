@@ -23,6 +23,8 @@ actor EchoProvider: LocalPTYProvider {
     private var terminals: [String: Terminal] = [:]
     private var nextID = 1
     private(set) var localRequests: [LocalCreateRequest] = []
+    /// Every create's `input`, in order: what a real shell would have run.
+    private(set) var typed: [String] = []
     private(set) var signals: [(id: String, signal: Int32)] = []
     private var metadata: [String: String] = [:]
     private let scrollbackLimit: Int
@@ -109,6 +111,7 @@ actor EchoProvider: LocalPTYProvider {
                                 tags: TerminalTags.normalized(request.tags), description: request.description, kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .interactive)
         let secrets = ProcessSecrets.generate()
+        if let input = request.input { typed.append(input) }
         terminals[id] = Terminal(info: info, secrets: secrets, pendingInput: request.input.map { Data($0.utf8) })
         return CreatedTerminal(terminal: info, secrets: secrets)
     }

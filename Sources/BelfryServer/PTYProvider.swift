@@ -259,6 +259,7 @@ public enum TerminalStatusLookup {
                 record.tags = info.tags
                 record.description = info.description
                 record.lastControlledAt = info.lastControlledAt
+                record.lastControlledBy = info.lastControlledBy
                 record.lastOutputAt = info.lastOutputAt
                 record.lastInputAt = info.lastInputAt
                 switch info.state {

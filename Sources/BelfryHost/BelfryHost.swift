@@ -159,6 +159,8 @@ public final class BelfryHost: Sendable {
     public let records: TerminalRecordStore
     /// The document store (issue 0182) in `<data>/documents`, served on both tiers.
     public let documents: DocumentStore
+    /// Running Projects (issue 0186) in `<data>/project-runs.json`, served on both tiers.
+    public let runs: RunStore
     public let startedAt = Date()
     /// What a hand-off execs when the request names no binary.
     public let executablePath: String
@@ -301,6 +303,9 @@ public final class BelfryHost: Sendable {
         let limitsURL = HostLimitSettings.url(in: data)
         let limiter = TerminalLimiter(limits: limits)
         self.limiter = limiter
+        let runs = try RunStore(url: data.appendingPathComponent(RunStore.fileName), provider: provider, limiter: limiter,
+                                documents: documents)
+        self.runs = runs
         let clientRequests = ClientRequests()
         self.clientRequests = clientRequests
         web = configuration.servesWeb
@@ -329,7 +334,7 @@ public final class BelfryHost: Sendable {
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
                                dataHub: DataHub(services: Self.dataServices(terminals: provider, home: shell.homeDirectory,
                                                                             commandRunner: commandRunner, documents: documents)),
-                               clientRequests: clientRequests)
+                               clientRequests: clientRequests, runs: runs)
             self.identity = identity
             self.keyProtection = key.protection
             self.devices = devices
@@ -355,7 +360,7 @@ public final class BelfryHost: Sendable {
                                      renew ? await authenticator.renewSetupCode() : await authenticator.setupCodeStatus()
                                  },
                                  saveLimits: { try HostLimitSettings($0).save(to: limitsURL) }),
-            provider: provider, limiter: limiter, api: api, clientRequests: clientRequests, documents: documents)
+            provider: provider, limiter: limiter, api: api, clientRequests: clientRequests, documents: documents, runs: runs)
         executablePath = configuration.executablePath ?? Self.ownExecutablePath()
         relay.host.withLock { $0.host = self }
     }

@@ -82,6 +82,42 @@ import Testing
         #expect(status.first?.record?.lastControlledAt == ended)
     }
 
+    @Test func lastControlledByNamesTheLastControllerInRecordsAndAcrossAHandoff() async throws {
+        let store = TerminalRecordStore()
+        let provider = makeProvider(records: store)
+        let batty = ClientIdentity.local("batty")
+        let book = ClientIdentity(deviceName: "book", keyHash: String(repeating: "a", count: 64))
+        let created = try await provider.createLocal(LocalCreateRequest(arguments: ["/bin/cat"]), for: batty)
+        let id = created.terminal.id
+        #expect(await info(provider, id)?.lastControlledBy == nil)
+        let first = try await provider.attach(id, role: .controller, for: batty)
+        await first.detach()
+        #expect(await info(provider, id)?.lastControlledBy == .local(client: "batty"))
+        #expect(store.record(id)?.lastControlledBy == .local(client: "batty"))
+
+        // Kept while another controls it; the hand-off's detach names that one.
+        let second = try await provider.attach(id, role: .controller, for: book)
+        #expect(await info(provider, id)?.lastControlledBy == .local(client: "batty"))
+        let state = await provider.prepareHandoff()
+        let carried = try #require(state.terminals.first?.info)
+        #expect(carried.lastControlledBy == book.creator)
+        let decoded = try PropertyListDecoder().decode(ShellProvider.HandoffState.self, from: try PropertyListEncoder().encode(state))
+        #expect(decoded.terminals.first?.info.lastControlledBy == book.creator)
+        #expect(store.record(id)?.lastControlledBy == book.creator)
+        let status = await TerminalStatusLookup.statuses([id], in: provider) { _ in true }
+        #expect(status.first?.record?.lastControlledBy == book.creator)
+        await second.detach()
+        await provider.cancelHandoff()
+        let observer = try await provider.attach(id, role: .observer, for: batty)
+        try await provider.terminate(id, by: batty)
+        for await frame in observer.frames { if case .exited = frame { break } }
+
+        let json = try BelfryJSON.encoder().encode(carried)
+        #expect(try BelfryJSON.decoder().decode(TerminalInfo.self, from: json).lastControlledBy == book.creator)
+        let record = TerminalRecord(carried)
+        #expect(try BelfryJSON.decoder().decode(TerminalRecord.self, from: BelfryJSON.encoder().encode(record)).lastControlledBy == book.creator)
+    }
+
     @Test func aHandoffEndsControlAndCarriesTheTime() async throws {
         let provider = makeProvider()
         let batty = ClientIdentity.local("batty")
