@@ -81,6 +81,17 @@ struct ShellProviderTests {
         #expect(await provider.terminals().isEmpty)
     }
 
+    @Test func backspaceErasesAWholeUTF8Character() async throws {
+        let provider = makeProvider()
+        let info = try await provider.create(CreateTerminalRequest(command: "stty -a; echo stty-done"), for: client)
+        let attachment = try await provider.attach(info.id, role: .controller, for: client)
+        let text = String(decoding: attachment.replay, as: UTF8.self)
+            + (try await read(attachment) { _, text in text.contains("stty-done") })
+        let flags = text.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";")))
+        #expect(flags.contains("iutf8"))
+        #expect(!flags.contains("-iutf8"))
+    }
+
     @Test func reportsTheExitCode() async throws {
         let provider = makeProvider()
         let info = try await provider.create(CreateTerminalRequest(command: "read line; exit 3"), for: client)

@@ -14,6 +14,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -165,6 +166,13 @@ int belfry_pty_spawn(const char *path, char *const argv[], char *const envp[], c
         do {
             got = read(handshake[1], &go, 1);
         } while (got < 0 && errno == EINTR);
+        // Without IUTF8 (off by default on macOS), the kernel's line editing erases one byte of a
+        // multibyte character on Backspace.
+        struct termios mode;
+        if (tcgetattr(STDIN_FILENO, &mode) == 0) {
+            mode.c_iflag |= IUTF8;
+            tcsetattr(STDIN_FILENO, TCSANOW, &mode);
+        }
         if (cwd == NULL || chdir(cwd) != 0) {
             if (chdir("/") != 0) report_and_exit(handshake[1], errno);
         }
