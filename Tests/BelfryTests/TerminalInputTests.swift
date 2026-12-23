@@ -223,6 +223,24 @@ struct TerminalInputTests {
         await provider.cancelHandoff()
     }
 
+    /// Issue 0211: input that reaches the provider after its stream was demoted (the server checked
+    /// the role just before) is refused out loud, so a `sequencedInput` sender isn't left waiting.
+    @Test func inputFromADemotedControllerIsRefusedWithAnError() async throws {
+        let provider = makeProvider()
+        let id = try await echoTerminal(provider)
+        let first = try await provider.attach(id, role: .controller, for: client)
+        try await ready(first)
+        let second = try await provider.attach(id, role: .controller, for: .local("other"))
+        await first.receive(.sequencedInput(seq: 9, Data("late".utf8)))
+        let echo = Echo()
+        try await read(first, into: echo) { echo in echo.frames.contains { if case .error = $0 { true } else { false } } }
+        #expect(echo.frames.contains(.error("observers can't send input or resize")))
+        #expect(!echo.frames.contains(.inputAck(seq: 9)))
+        await second.receive(.input(Data("x".utf8)))
+        try await expectEcho(second, "x")
+        try await provider.terminate(id, by: client)
+    }
+
     @Test func anOlderImagesStateWithoutInputStillDecodes() throws {
         let terminal = ShellProvider.HandoffState.Terminal(
             info: TerminalInfo(id: "t1", title: "sh", createdAt: Date(timeIntervalSince1970: 0), columns: 80, rows: 24), masterFD: nil,

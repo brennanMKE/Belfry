@@ -836,7 +836,14 @@ public actor ShellProvider: LocalPTYProvider {
     // MARK: - Internal
 
     func receive(_ frame: StreamFrame, from attachment: UUID, terminal id: String) {
-        guard var session = sessions[id], session.controller == attachment, session.info.state == .running else { return }
+        guard var session = sessions[id], session.info.state == .running else { return }
+        guard session.controller == attachment else {
+            // Demoted after the server checked its role (issue 0211): refused as `StreamGate` does.
+            if frame.requiresController {
+                session.attachments[attachment]?.outlet.yield(.error("observers can't send input or resize"))
+            }
+            return
+        }
         switch frame {
         case .input(let bytes):
             let outcome = session.inputGate.admit(bytes, waiting: session.process?.unwrittenCount ?? 0)
