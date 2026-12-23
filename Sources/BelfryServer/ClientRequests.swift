@@ -197,7 +197,8 @@ public final class ClientRequests: Sendable {
     }
 
     /// Registers a terminal stream. `role` is read when a request comes, so a demoted controller
-    /// is passed over; `deliver` sends a frame on the stream.
+    /// is passed over; `deliver` queues a frame on the stream. It is called under the hub's lock,
+    /// to keep `proceed` and `cancelled` in order, so it must only queue and never call back in.
     public func register(terminal: String, advertisement: ClientAdvertisement, clientName: String,
                          role: @escaping @Sendable () async -> TerminalRole,
                          deliver: @escaping @Sendable (StreamFrame) -> Void) -> Registration {
@@ -423,8 +424,7 @@ public final class ClientRequests: Sendable {
 
     /// Ends a call early; the controller is told `cancelled` with `reason`.
     func cancel(_ requestID: String, reason: ClientRequestCancelReason) {
-        guard let (call, deliver) = take(requestID, if: { _ in true }) else { return }
-        deliver?(.clientRequest(ClientRequest(id: requestID, token: call.call.kind, cancelled: true, reason: reason)))
+        guard let call = take(requestID, cancelling: reason, if: { _ in true }) else { return }
         finish(call, ClientKindResponse(answer: call.received ? .pending : .noAnswer, kind: call.call.kind, received: call.received),
                note: reason.rawValue)
     }
@@ -432,18 +432,42 @@ public final class ClientRequests: Sendable {
     /// A timer ran out: before `received`, `noAnswer`; after, `pending` (`timedOut`). Either way
     /// the controller is told `cancelled` (`timedOut`).
     private func expire(_ requestID: String, received: Bool) {
-        guard let (call, deliver) = take(requestID, if: { $0.received == received }) else { return }
-        deliver?(.clientRequest(ClientRequest(id: requestID, token: call.call.kind, cancelled: true, reason: .timedOut)))
+        guard let call = take(requestID, cancelling: .timedOut, if: { $0.received == received }) else { return }
         finish(call, received ? ClientKindResponse(answer: .pending, kind: call.call.kind, received: true, reason: .timedOut)
                               : ClientKindResponse(answer: .noAnswer, kind: call.call.kind))
     }
 
-    /// Removes the call when `condition` holds, with its stream's `deliver`.
-    private func take(_ requestID: String, if condition: (KindCall) -> Bool) -> (KindCall, (@Sendable (StreamFrame) -> Void)?)? {
+    /// Removes the call when `condition` holds and tells its stream `cancelled` with `reason`. The
+    /// frame is queued under the lock, as `proceed` is, so a client never sees `proceed` after
+    /// `cancelled`.
+    private func take(_ requestID: String, cancelling reason: ClientRequestCancelReason,
+                      if condition: (KindCall) -> Bool) -> KindCall? {
         state.withLock { state in
             guard let call = state.calls[requestID], condition(call) else { return nil }
             state.calls.removeValue(forKey: requestID)
-            return (call, call.stream.flatMap { state.streams[$0]?.deliver })
+            if let stream = call.stream, let deliver = state.streams[stream]?.deliver {
+                deliver(.clientRequest(ClientRequest(id: requestID, token: call.call.kind, cancelled: true, reason: reason)))
+            }
+            return call
+        }
+    }
+
+    /// The stream is no longer the controller (another client took control): its calls end now,
+    /// `noAnswer` before `received` and `pending` (`detached`) after, and it is told `cancelled`
+    /// (`controlMoved`).
+    public func demoted(_ registration: Registration) {
+        let ended: [KindCall] = state.withLock { state in
+            let ended = state.calls.values.filter { $0.stream == registration.id }
+            let deliver = state.streams[registration.id]?.deliver
+            for call in ended {
+                state.calls.removeValue(forKey: call.call.id)
+                deliver?(.clientRequest(ClientRequest(id: call.call.id, token: call.call.kind, cancelled: true, reason: .controlMoved)))
+            }
+            return ended
+        }
+        for call in ended {
+            finish(call, call.received ? ClientKindResponse(answer: .pending, kind: call.call.kind, received: true, reason: .detached)
+                                       : ClientKindResponse(answer: .noAnswer, kind: call.call.kind), note: "controlMoved")
         }
     }
 
@@ -457,7 +481,7 @@ public final class ClientRequests: Sendable {
     private func kindReply(_ reply: ClientRequestReply, from registration: Registration) -> Bool {
         enum Step {
             case ignore
-            case proceed(KindCall, @Sendable (StreamFrame) -> Void)
+            case proceeded
             case end(KindCall, ClientKindResponse)
         }
         let time = now()
@@ -477,7 +501,8 @@ public final class ClientRequests: Sendable {
                         self.expire(reply.id, received: true)
                     }
                     state.calls[reply.id] = call
-                    return .proceed(call, deliver)
+                    deliver(.clientRequest(ClientRequest(id: reply.id, token: kind, proceed: true)))
+                    return .proceeded
                 case .unsupported:
                     state.calls.removeValue(forKey: reply.id)
                     let stream = state.streams[registration.id]
@@ -504,8 +529,8 @@ public final class ClientRequests: Sendable {
         switch step {
         case nil: return false
         case .ignore?: return true
-        case .proceed(let call, let deliver)?:
-            deliver(.clientRequest(ClientRequest(id: reply.id, token: call.call.kind, proceed: true)))
+        case .proceeded?:
+            break
         case .end(let call, let response)?:
             finish(call, response)
         }

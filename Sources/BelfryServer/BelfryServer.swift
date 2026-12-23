@@ -845,6 +845,7 @@ public struct BelfryServer: Sendable {
                 }
                 var last: StreamFrame?
                 for await frame in attachment.frames where StreamGate.isLiveServerFrame(frame) {
+                    if case .role(.observer) = frame, let registration { clientRequests?.demoted(registration) }
                     try await socket.send(binary: ByteBuffer(bytes: frame.encoded()))
                     last = frame
                 }

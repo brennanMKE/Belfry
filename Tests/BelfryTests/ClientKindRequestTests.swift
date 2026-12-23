@@ -39,6 +39,14 @@ final class FakeKindController: Sendable {
                                         deliver: { [self] frame in
             guard case .clientRequest(let request) = frame else { return }
             self.sink.yield(request)
+            // A real stream only queues the frame (the hub delivers under its lock), so answer later.
+            Task { self.answer(request, hub: hub) }
+        })
+        self.registration.withLock { $0 = registration }
+        return registration
+    }
+
+    private func answer(_ request: ClientRequest, hub: ClientRequests) {
             guard let registration = self.registration.withLock({ $0 }) else { return }
             if request.proceed == true {
                 if case .complete(let answer) = self.script {
@@ -53,9 +61,6 @@ final class FakeKindController: Sendable {
             case .unsupported: hub.reply(ClientRequestReply(id: request.id, answer: .unsupported), from: registration)
             case .decline: hub.reply(ClientRequestReply(id: request.id, answer: .declined), from: registration)
             }
-        })
-        self.registration.withLock { $0 = registration }
-        return registration
     }
 
     func next() async -> ClientRequest? {
@@ -268,6 +273,27 @@ let requester = ClientRequester(pid: 4242, name: "claude", secret: .status)
         #expect(try await early == ClientKindResponse(answer: .noAnswer, kind: "batty/1", received: false))
     }
 
+    @Test func losingControlEndsTheStreamsRequests() async throws {
+        let hub = ClientRequests(wait: ManualTimer().wait)
+        let received = FakeKindController(.receive)
+        let first = received.register(on: hub, terminal: "t1")
+        async let acknowledged = hub.request("batty/1", body: body, wait: .seconds(30), requester: requester, in: "t1")
+        let request = try #require(await received.next())
+        #expect(await received.next()?.proceed == true)
+        hub.demoted(first)
+        #expect(try await acknowledged == ClientKindResponse(answer: .pending, kind: "batty/1", received: true, reason: .detached))
+        #expect(await received.next() == ClientRequest(id: request.id, token: "batty/1", cancelled: true, reason: .controlMoved))
+
+        let silent = FakeKindController()
+        let second = silent.register(on: hub, terminal: "t2")
+        async let early = hub.request("batty/1", body: body, wait: .seconds(30), requester: requester, in: "t2")
+        let unanswered = try #require(await silent.next())
+        hub.demoted(second)
+        #expect(try await early == ClientKindResponse(answer: .noAnswer, kind: "batty/1", received: false))
+        #expect(await silent.next() == ClientRequest(id: unanswered.id, token: "batty/1", cancelled: true, reason: .controlMoved))
+        #expect(hub.kindCalls("t1") == 0 && hub.kindCalls("t2") == 0)
+    }
+
     @Test func aCancelledCallerWithdrawsTheRequest() async throws {
         let hub = ClientRequests(wait: ManualTimer().wait)
         let controller = FakeKindController(.receive)
@@ -386,6 +412,8 @@ let requester = ClientRequester(pid: 4242, name: "claude", secret: .status)
         guard case .sent(let call) = try await hub.begin("batty/1", body: "{}", wait: .seconds(5), requester: requester, in: "t2") else {
             Issue.record("not sent"); return
         }
+        _ = await controller.next()
+        #expect(await controller.next()?.proceed == true)
         controller.reply(.done, to: call.id, body: String(repeating: "x", count: ClientKindRequests.maxBodyBytes + 1), on: hub)
         #expect(hub.kindCalls("t2") == 1)
         controller.reply(.done, to: call.id, body: "{}", on: hub)

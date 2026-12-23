@@ -55,14 +55,17 @@ public enum ClientRequestCancelReason: BelfryOpenEnum {
     case callerGone
     /// No `received` within `ClientRequestLimits.answerTimeout`, or no `done` within `wait`.
     case timedOut
+    /// Another client took control of the terminal, or this stream was demoted.
+    case controlMoved
     case unknown(String)
 
-    public static let allCases: [ClientRequestCancelReason] = [.callerGone, .timedOut]
+    public static let allCases: [ClientRequestCancelReason] = [.callerGone, .timedOut, .controlMoved]
 
     public var rawValue: String {
         switch self {
         case .callerGone: "callerGone"
         case .timedOut: "timedOut"
+        case .controlMoved: "controlMoved"
         case .unknown(let value): value
         }
     }

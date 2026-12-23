@@ -372,7 +372,10 @@ public struct BelfryLocalServer: Sendable {
                 return try await Self.respond {
                     let body: ClientKindRequest = try await Self.envelope(request)
                     switch try await tier.beginRequest(try Self.id(context), body, secret: Self.secret(request), caller: caller) {
-                    case .answered(let response): return try BelfryServer.json(response)
+                    case .answered(let response):
+                        var answered = try BelfryServer.json(response)
+                        answered.headers.append(name: "Connection", value: "close")
+                        return answered
                     case .sent(let call): return Self.awaiting(call)
                     }
                 }

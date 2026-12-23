@@ -857,13 +857,20 @@ the client in control and the client's answer back. Batty's `batty/1` (Batty
 
   A `received` after the deadline, a reply from another stream or with another id, and any other
   answer are ignored. When the caller's connection closes before the end (Ctrl-C, a cancelled MCP
-  call), the server sends `cancelled: true, reason: "callerGone"` at once, so the client can
-  withdraw its question. When the controller detaches before `received` the caller gets
-  `noAnswer`; after it, `pending` with `reason: "detached"`.
+  call), or is half-closed (the caller shuts down its writing side), the server sends
+  `cancelled: true, reason: "callerGone"` at once, so the client can withdraw its question. When
+  the controller detaches, or loses control to another client, before `received` the caller gets
+  `noAnswer`; after it, `pending` with `reason: "detached"`. On a loss of control the old stream
+  is also sent `cancelled: true, reason: "controlMoved"` at once; the server doesn't wait for
+  `wait` to run out. `proceed` and `cancelled` for one request are queued in the order the server
+  decided them, so a client never sees `proceed` after `cancelled` (ignore one if it ever does).
+  Treat an unknown `reason` as a cancel.
 - **The answer.** The route answers 200 at once with `Connection: close` and no `Content-Length`,
   then writes `ClientKindResponse` when the request ends and closes the connection: read the body
   to the end of the stream, and keep the connection open meanwhile, since closing it withdraws the
-  request. Refusals (400, 404, 409, 429) are ordinary responses, sent before any 200.
+  request. Refusals (400, 404, 409, 429) are ordinary responses, sent before any 200. A 200 that
+  is answered at once (`noClient`, `unsupported`) also carries `Connection: close` and closes, so
+  reading to the end of the stream works for every 200.
 
   ```json
   {"answer": "done", "kind": "batty/1", "received": true, "body": "{\"status\":\"ok\"}"}
@@ -923,7 +930,7 @@ connection open until then.
 | Token | First Belfry | First Batty |
 |---|---|---|
 | `open/1` | 0.3.0 (issue 0168) | 1.6.3 |
-| `batty/1` and other client kinds | 0.4.0 (issue 0187) | to be decided |
+| `batty/1` and other client kinds | 0.4.0 (issue 0187; unreleased, so main still reports 0.3.0) | to be decided |
 
 ## Close codes
 
