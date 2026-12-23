@@ -123,6 +123,7 @@ import Testing
     /// What belfry-host serves; `logs/1` only when this user may read the log.
     static let hostCapabilities = ["host/1", ServerCapability.hostThermalSensors, "processes/1", ServerCapability.processesWorkingDirectory, "files/1", "git/1", ServerCapability.gitRescan]
         + (BelfryHost.userReadsSystemLog() ? ["logs/1+macos", ServerCapability.logsShowUntil] : [])
+        + ["documents/1", ServerCapability.documents]
 
     @Test func theDeviceKeyAndPairingsLiveInTheDataFolder() throws {
         let folder = try RunningHost.makeFolder()
@@ -135,6 +136,8 @@ import Testing
         #expect(first.api?.limiter === first.limiter && first.web?.limiter === first.limiter)
         #expect(first.api?.dataHub.capabilities == Self.hostCapabilities)
         #expect(FileManager.default.fileExists(atPath: folder + "/device.key"))
+        let documents = try FileManager.default.attributesOfItem(atPath: folder + "/documents")
+        #expect((documents[.posixPermissions] as? Int) == 0o700)
 
         var off = RunningHost.configuration(folder: folder)
         off.api = nil

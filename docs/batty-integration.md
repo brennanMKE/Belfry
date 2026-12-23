@@ -932,6 +932,149 @@ connection open until then.
 | `open/1` | 0.3.0 (issue 0168) | 1.6.3 |
 | `batty/1` and other client kinds | 0.4.0 (issue 0187; unreleased, so main still reports 0.3.0) | to be decided |
 
+## Documents (issue 0182)
+
+Built. A store of JSON documents in named collections that a host keeps for its clients, so a
+client can keep its Projects on a host and reach them when the host's Batty isn't running, on
+macOS and Linux. Belfry checks a document only for being JSON and for size; it never reads,
+interprets or logs its contents. One store per server process (`DocumentStore`), shared by the
+device API and the local tier, so writes from either are ordered and every change reaches both.
+
+- **Support check.** `ServerCapability.documents` (`"documents"`) in `ServerInfo.capabilities` on
+  both tiers, with `ServerInfo.documentLimits` (`DocumentLimits`); the device API also lists
+  `documents/1`, which `hello` offers to controlOwn devices. An older server lists neither and
+  answers the local routes 404 with no `code`.
+- **Names.** A collection is reverse-DNS: two or more dot-separated segments of `a-z`, `0-9` and
+  `-`, each starting and ending with a letter or digit, at most 64 bytes (`belfry.projects`). A
+  document id and a `writeId` are 1 to 64 of `A-Z a-z 0-9 - _`.
+- **Bodies and summaries** are JSON **strings** holding the original UTF-8, as for client kinds:
+  `"body": "{\"name\":\"Belfry\"}"`. Belfry never decodes them into a value: it checks the nesting
+  (at most 32 levels, on the bytes, before anything parses them), then that the text is one JSON
+  value (no trailing commas, no byte order mark). A summary is optional and is what `list` shows
+  (Batty: name, color, icon, folder).
+- **Revisions** count up per collection: each write takes the next number, which becomes the
+  document's `revision` (a deletion's too), so the collection's revision is the highest. Each
+  document records `modifiedAt` (whole seconds) and `modifiedBy` (`DocumentWriter`):
+  `{"kind": "device", "name": "<device name>", "keyHash": "<hex>"}` or
+  `{"kind": "local", "name": "<Belfry-Client>"}`. A label, never trust.
+- **Writes are conditional.** A put names exactly one of `ifAbsent: true` (create) and
+  `ifRevision` (the revision last read); a delete names `ifRevision`. A stale write changes nothing
+  and is refused `conflict` with the document's current `revision` (absent when it doesn't exist)
+  and a reason: `exists` (ifAbsent, it exists), `changed` (another revision), `absent` (ifRevision,
+  it doesn't exist).
+- **Retries.** Every write carries a client `writeId`, kept with the document (for a delete, with
+  its deletion). A write whose `writeId` equals the kept one answers the original result again
+  without writing, so a write whose answer was lost is safe to send again. Only the last write's id
+  is kept: once someone else wrote, the retry gets `conflict`.
+
+### Device API: `documents/1` on `/v1/connect`
+
+Needs controlOwn, for reading and writing. Topics:
+
+| Open | Params | Sends |
+|---|---|---|
+| `store` | none | nothing; carries requests |
+| `collection` | `{"collection": "belfry.projects"}` | `DocumentChanges` snapshots (pushed); carries requests |
+
+Requests, on either topic:
+
+| Request | Params | Answer |
+|---|---|---|
+| `list` | `{collection}` | `DocumentList {collection, collectionRevision, documents: [{id, revision, modifiedAt, modifiedBy, summary?, bytes}]}`, by id, never bodies. A collection never written lists empty at revision 0 |
+| `get` | `{collection, id}` | `Document {collection, id, revision, collectionRevision, modifiedAt, modifiedBy, summary?, body}`; `notFound` when missing |
+| `put` | `{collection, id, body, summary?, ifRevision? \| ifAbsent?, writeId}` | `DocumentWriteResult {collection, id, revision, collectionRevision, deleted: false, modifiedAt}` |
+| `delete` | `{collection, id, ifRevision, writeId}` | `DocumentWriteResult` with `deleted: true` |
+
+```json
+{"name": "put", "params": {"collection": "belfry.projects", "id": "p1", "body": "{\"name\":\"Belfry\"}",
+ "summary": "{\"name\":\"Belfry\"}", "ifAbsent": true, "writeId": "3f2c9a"}}
+```
+
+**Change events.** The `collection` topic uses the pushed (`updates`) plan: a snapshot at once with
+the current state, then one after each change, newest wins, at most one a second per subscriber:
+
+```json
+{"collection": "belfry.projects", "collectionRevision": 7,
+ "changes": [{"id": "p1", "revision": 7, "deleted": false}, {"id": "p2", "revision": 5, "deleted": true}]}
+```
+
+`changes` holds every document's current revision and the last 256 deletions, by id: a state, not
+a delta, so a snapshot that replaces an unsent one loses nothing, and the first one tells a client
+what it missed while away. Get each document whose revision differs from the one you hold; drop
+the deleted ones and any you hold that aren't listed.
+
+**Errors** (`DataError`): `badParams` (names, a missing or doubled condition, a body or summary that
+isn't JSON or nests too deep, a summary over 512 bytes), `notFound`, `conflict` (new, with
+`DataError.revision` and `reason`), `limit` with the cap as `reason`, `failed` (the file couldn't be
+written; nothing changed). `conflict` is `DataErrorCode.conflict`, an `.other("conflict")` value
+like `needsPermissionOnServer`, so a client built against an older Belfry decodes it as `.other`
+and exhaustive switches still build. `DataError.revision` is new and optional.
+
+### Limits
+
+| Cap | Value | Refusal `reason` |
+|---|---|---|
+| a document's body plus summary | 64 KiB (`documentBytes`) | `documentSize` |
+| a summary | 512 bytes (`summaryBytes`); over it is `badParams` | |
+| documents per collection | 256 (`documentsPerCollection`) | `documentCount` |
+| bodies plus summaries per collection | 4 MiB (`collectionBytes`) | `collectionSize` |
+| collections per server, empty ones included | 32 (`collections`) | `collectionCount` |
+| nesting of a body or summary | 32 levels (`depth`); deeper is `badParams` | |
+
+The longest `get` (a 64 KiB body escaped as a string) and the longest `list` (256 summaries) fit
+in the 2 MiB message limit. A collection whose documents are all deleted stays (and counts), so
+its revision never goes back.
+
+### Local tier
+
+Any local client; the writer is its `Belfry-Client` name (required on PUT and DELETE). There is no
+events route yet: poll `list` and compare `collectionRevision`.
+
+| Route | Body → answer |
+|---|---|
+| `GET /v1/local/documents/{collection}` | → `DocumentList` |
+| `GET /v1/local/documents/{collection}/{id}` | → `Document` |
+| `PUT /v1/local/documents/{collection}/{id}` | `LocalDocumentPut {body, summary?, ifRevision? \| ifAbsent?, writeId}` → `DocumentWriteResult` |
+| `DELETE /v1/local/documents/{collection}/{id}?ifRevision=N&writeId=W` | → `DocumentWriteResult` |
+
+Refusals are `DocumentRefusal`, an `ErrorBody` with `revision`: 409 `conflict` (with `revision`
+and `reason`), 413 `too_large` (`documentSize`), 429 `limit_reached` (`documentCount`,
+`collectionSize`, `collectionCount`), 400 `invalid_request`, 404 `not_found` for a missing
+document. The PUT envelope is refused (400) when it nests deeper than 2 levels: the document is a
+string in it. `LocalTierClient` gains `documents(_:)`, `document(_:_:)`,
+`putDocument(_:_:_:)` and `deleteDocument(_:_:ifRevision:writeId:)`, which throw
+`DocumentRefusal` for a coded refusal and `LocalTierError.unsupported("documents")` for an older
+server (defaults do the same). `belfry documents` uses them (docs/agent-cli.md).
+
+### Storage
+
+One JSON file per collection, `<data>/documents/<collection>.json` (belfry-host's data folder;
+`DocumentStore(folder:)` elsewhere), mode 0600 in a 0700 folder, written to a new file and renamed
+over the old after every write, so a crash leaves the old or the new. A write that can't be saved
+changes nothing and fails (`failed`, 500). The files are read at start, so restarts and exec
+hand-offs keep everything, write ids and recent deletions included. A file that can't be read,
+nests too deep or names another collection is moved aside (`<collection>.unreadable-<time>`) and
+logged, and the server starts without it. Logs carry the collection, id, revision, sizes and
+outcome, never a body or summary.
+
+**API.** `DocumentsService`, `DocumentLimits`, `DocumentCollectionParams`, `DocumentParams`,
+`DocumentPutParams`, `DocumentDeleteParams`, `DocumentWriter`, `DocumentMetadata`,
+`DocumentList`, `Document`, `DocumentWriteResult`, `DocumentChange`, `DocumentChanges`,
+`DocumentRefusal`, `LocalDocumentPut`, `DataServiceName.documents`, `DataErrorCode.conflict`,
+`DataError.revision`, `DataErrorReason.documentSize`/`documentCount`/`collectionSize`/
+`collectionCount`/`exists`/`changed`/`absent`, `ServerCapability.documents`,
+`ServerInfo.documentLimits`, `BelfryLocalPaths.documents` (BelfryProtocol). `DocumentStore`,
+`DocumentStoreError`, `DocumentCheck` (a per-collection check of a put beyond JSON and size,
+`DocumentStore(checks:)`, for 0184), `DocumentsDataService`, `LocalTier.documents`,
+`BelfryLocalServer(documents:)` (BelfryServer). `BelfryHost.documents` and
+`BelfryHost.dataServices(documents:)` (BelfryHost).
+
+**On the Batty side:** keep Projects in `belfry.projects` (0184 will have the server check their
+core fields). Open the `collection` topic while the Projects list is visible; on each snapshot,
+`get` what changed. Write with `ifRevision` from the last read (or `ifAbsent` to create) and a new
+`writeId` per change, reused only to retry that change; on `conflict`, get the document again and
+ask the user or merge. Show `limit` refusals by their `reason`.
+
 ## Close codes
 
 Built (issues 0072, 0074). `/v1/stream` and `/v1/connect` end with these WebSocket close codes. Match on
@@ -2264,6 +2407,19 @@ revision of https://github.com/brennanMKE/Belfry.
   list it when attaching as controller and follow "On the Batty side" under "Client kinds": answer
   `received` within 10 s, act only after `proceed`, answer `done` within `wait`, withdraw on
   `cancelled`.
+
+- 2026-12-22 (#0182): the document store, see "Documents". New: the data service `documents/1`
+  (topics `store` and `collection`; requests `list`, `get`, `put`, `delete`), the local routes
+  `GET /v1/local/documents/{collection}` and `GET`/`PUT`/`DELETE
+  /v1/local/documents/{collection}/{id}`, `ServerCapability.documents` (`documents`),
+  `ServerInfo.documentLimits`, `belfry documents`. belfry-host keeps the store in
+  `<data>/documents`. Wire: additive. `DataError` gains an optional `revision`, and a refusal may
+  carry the code `conflict`, which older clients decode as `.other("conflict")`; new
+  `DataErrorReason` values name the caps and conflicts. Source: `DataErrorCode.conflict` is a
+  static `.other` value, not a case, so switches are unchanged; `DataError.init` gains a defaulted
+  `revision`; `LocalTier`, `BelfryLocalServer` and `BelfryHost.dataServices` gain defaulted
+  `documents` parameters; `LocalTierClient` gains four methods with defaults. **Batty changes:** to
+  keep Projects on a host, follow "On the Batty side" under "Documents".
 
 ## Later: multiplexed connection
 

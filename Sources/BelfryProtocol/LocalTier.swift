@@ -14,6 +14,14 @@ public enum BelfryLocalPaths {
     public static let usage = "/v1/local/usage"
     /// GET: the host's `BelfryStatusReport` (issue 0029); 404 on a server that doesn't keep one.
     public static let serverStatus = "/v1/local/status"
+    /// The document store (issue 0182, `DocumentsService`). `GET documents/{collection}` answers
+    /// `DocumentList`; `GET`, `PUT` (`LocalDocumentPut`) and `DELETE` (query `ifRevision` and
+    /// `writeId`) on `documents/{collection}/{id}` answer `Document` and `DocumentWriteResult`.
+    /// Refusals are `DocumentRefusal`s. Any local client; the writer is its `Belfry-Client` name.
+    public static let documents = "/v1/local/documents"
+
+    public static func documents(_ collection: String) -> String { "\(documents)/\(collection)" }
+    public static func document(_ collection: String, _ id: String) -> String { "\(documents)/\(collection)/\(id)" }
 
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
     /// POST `LocalSignalRequest`; the control secret on a `creatorOnly` process.

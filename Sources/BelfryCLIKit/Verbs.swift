@@ -207,6 +207,17 @@ public enum Verbs {
                  flags: [],
                  examples: ["belfry limits", "belfry limits per-device 96", "belfry limits per-device default", "belfry limits --json"],
                  changes: true, needsServer: true),
+        VerbSpec(name: "documents", summary: "the server's document store: list a collection, or get, put (stdin) or delete a document",
+                 usage: "belfry documents list <collection> | belfry documents get <collection> <id> | belfry documents put <collection> <id> (--if-absent | --if-revision N) [--summary json] < doc.json | belfry documents delete <collection> <id> --if-revision N",
+                 flags: [FlagSpec("if-absent", "put: create it; refused when it exists"),
+                         FlagSpec("if-revision", value: "N", "put, delete: only if the document is at this revision"),
+                         FlagSpec("summary", value: "json", "put: at most 512 bytes of JSON that list shows"),
+                         FlagSpec("write-id", value: "id", "put, delete: this write's id, to retry one whose answer was lost (default: a new one)")],
+                 examples: ["belfry documents list belfry.projects",
+                            "belfry documents get belfry.projects p1",
+                            #"echo '{"name":"Belfry"}' | belfry documents put belfry.projects p1 --if-absent --summary '{"name":"Belfry"}'"#,
+                            "belfry documents delete belfry.projects p1 --if-revision 4 --json"],
+                 changes: false, needsServer: true),
         VerbSpec(name: "handoff", summary: "restart the server in place (same pid), keeping every process; after an update, runs the new build",
                  usage: "belfry handoff [--executable path] [--timeout s]",
                  flags: [FlagSpec("executable", value: "path", "the server binary to run (default: the server's own path)"),
@@ -286,7 +297,8 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, !["list", "create", "request", "diagnostics", "pair", "devices", "limits", "handoff", "server", "web"].contains(verb.name) {
+        if verb.needsServer, !["list", "create", "request", "diagnostics", "pair", "devices", "limits", "handoff", "server", "web",
+                                  "documents"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
         }
         if verb.name == "pair" || verb.name == "devices" {
@@ -337,6 +349,15 @@ public enum Verbs {
                 "`belfry hosts pair 127.0.0.1`); with no server here, the default paired host. A refused open",
                 "exits 1 naming the permission it needs; the connection ending exits 1 (run it again).",
             ].map { renamed($0, cli: cli) }
+        }
+        if verb.name == "documents" {
+            lines += [
+                "Documents are JSON kept by this machine's server for its clients and paired devices (Belfry never reads",
+                "them). A collection is reverse-DNS (belfry.projects); an id is 1 to 64 of A-Z a-z 0-9 - _. Writes are",
+                "conditional: --if-absent creates, --if-revision N changes or deletes only what you last read; a stale",
+                "write is refused (exit 1) with the current revision and changes nothing. Caps: 64 KiB a document, 256",
+                "documents and 4 MiB a collection, 32 collections. get prints the body; --json prints the whole answer.",
+            ]
         }
         if verb.name == "status" {
             lines.append("With no id, no $BELFRY_TERMINAL_ID and no --set/--clear it reports the server, as diagnostics.")

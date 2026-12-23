@@ -57,6 +57,12 @@ public protocol LocalTierClient: Sendable {
     func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode
     /// `POST /v1/terminals/status` (issue 0097): each id's status, in order.
     func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus]
+    /// The document store (issue 0182). A refusal with a code throws `DocumentRefusal`; a server
+    /// without the routes, `LocalTierError.unsupported(ServerCapability.documents)`.
+    func documents(_ collection: String) async throws -> DocumentList
+    func document(_ collection: String, _ id: String) async throws -> Document
+    func putDocument(_ collection: String, _ id: String, _ put: LocalDocumentPut) async throws -> DocumentWriteResult
+    func deleteDocument(_ collection: String, _ id: String, ifRevision: UInt64, writeId: String) async throws -> DocumentWriteResult
 }
 
 /// Clients that predate a route answer it as unsupported.
@@ -85,6 +91,18 @@ extension LocalTierClient {
     }
     public func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
         throw Self.unsupported
+    }
+    public func documents(_ collection: String) async throws -> DocumentList {
+        throw LocalTierError.unsupported(ServerCapability.documents)
+    }
+    public func document(_ collection: String, _ id: String) async throws -> Document {
+        throw LocalTierError.unsupported(ServerCapability.documents)
+    }
+    public func putDocument(_ collection: String, _ id: String, _ put: LocalDocumentPut) async throws -> DocumentWriteResult {
+        throw LocalTierError.unsupported(ServerCapability.documents)
+    }
+    public func deleteDocument(_ collection: String, _ id: String, ifRevision: UInt64, writeId: String) async throws -> DocumentWriteResult {
+        throw LocalTierError.unsupported(ServerCapability.documents)
     }
     public func updateDescription(_ id: String, to description: String?, secret: String?) async throws -> String? {
         throw Self.unsupported

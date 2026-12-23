@@ -210,6 +210,43 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try await attach(id, role: role, replay: nil, secret: secret)
     }
 
+    // MARK: - Documents
+
+    public func documents(_ collection: String) async throws -> DocumentList {
+        try await document(.get, BelfryLocalPaths.documents(Self.escape(collection)))
+    }
+
+    public func document(_ collection: String, _ id: String) async throws -> Document {
+        try await document(.get, BelfryLocalPaths.document(Self.escape(collection), Self.escape(id)))
+    }
+
+    public func putDocument(_ collection: String, _ id: String, _ put: LocalDocumentPut) async throws -> DocumentWriteResult {
+        try await document(.put, BelfryLocalPaths.document(Self.escape(collection), Self.escape(id)),
+                           body: try BelfryJSON.encoder().encode(put))
+    }
+
+    public func deleteDocument(_ collection: String, _ id: String, ifRevision: UInt64, writeId: String) async throws -> DocumentWriteResult {
+        try await document(.delete, BelfryLocalPaths.document(Self.escape(collection), Self.escape(id))
+                           + "?ifRevision=\(ifRevision)&writeId=\(Self.escape(writeId))")
+    }
+
+    /// A document route's answer; a refusal with a code as `DocumentRefusal`, a 404 without one
+    /// (a server that predates the routes) as unsupported.
+    private func document<T: Decodable>(_ method: HTTPMethod, _ path: String, body: Data? = nil) async throws -> T {
+        let request = HTTPClientRequest(method: method, path: path, headers: headers(secret: nil, json: body != nil),
+                                        body: body.map { .bytes(ByteBuffer(bytes: $0)) } ?? .empty)
+        let (code, data, _) = try await rawExchange(request)
+        if (200..<300).contains(code) { return try Self.decode(data) }
+        if let refusal = try? BelfryJSON.decoder().decode(DocumentRefusal.self, from: data) { throw refusal }
+        if code == 404 { throw LocalTierError.unsupported(ServerCapability.documents) }
+        let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? "HTTP \(code)"
+        switch code {
+        case 409, 429, 503: throw LocalTierError.refused(message)
+        case 400, 413: throw LocalTierError.invalid(message)
+        default: throw LocalTierError.failed(message)
+        }
+    }
+
     /// With `replay`, the stream's first frame is a `.replayPosition` (`StreamReplayRequest`).
     /// With an `advertisement` (a controller), the server sends this stream the client requests
     /// it lists (issue 0168) as `.clientRequest` frames; answer each with a `.clientReply`.
@@ -252,6 +289,23 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
     /// this server doesn't have.
     private func exchangeResponse(_ request: HTTPClientRequest, id: String?, missingRoute: LocalTierError? = nil,
                                   configuration: HTTPClientConfiguration = Self.httpConfiguration) async throws -> (Data, HTTPFields) {
+        let (code, data, headers) = try await rawExchange(request, configuration: configuration)
+        if (200..<300).contains(code) { return (data, headers) }
+        let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? "HTTP \(code)"
+        if code == 404, let missingRoute, (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.code == nil {
+            throw missingRoute
+        }
+        switch code {
+        case 404: throw id.map { LocalTierError.notFound($0) } ?? LocalTierError.failed(message)
+        case 409, 429, 503: throw LocalTierError.refused(Self.refusal(message, data))
+        case 400, 413: throw LocalTierError.invalid(message)
+        default: throw LocalTierError.failed(message)
+        }
+    }
+
+    /// The status, body and headers of `request`, whatever the status.
+    private func rawExchange(_ request: HTTPClientRequest, configuration: HTTPClientConfiguration = Self.httpConfiguration)
+        async throws -> (Int, Data, HTTPFields) {
         try checkFolder()
         let connection: HTTPClientConnection
         do {
@@ -271,19 +325,7 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
             throw LocalTierError.unavailable("\(socketPath): \(Self.describe(error))")
         }
         await connection.close()
-        let data = response.body.withUnsafeReadableBytes { Data($0) }
-        let code = response.status.code
-        if (200..<300).contains(code) { return (data, response.headers) }
-        let message = (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.error ?? "HTTP \(code)"
-        if code == 404, let missingRoute, (try? BelfryJSON.decoder().decode(ErrorBody.self, from: data))?.code == nil {
-            throw missingRoute
-        }
-        switch code {
-        case 404: throw id.map { LocalTierError.notFound($0) } ?? LocalTierError.failed(message)
-        case 409, 429, 503: throw LocalTierError.refused(Self.refusal(message, data))
-        case 400, 413: throw LocalTierError.invalid(message)
-        default: throw LocalTierError.failed(message)
-        }
+        return (Int(response.status.code), response.body.withUnsafeReadableBytes { Data($0) }, response.headers)
     }
 
     /// A limit refusal as one line (`terminal limit reached (agent: 16 of 16)`), else `message`.

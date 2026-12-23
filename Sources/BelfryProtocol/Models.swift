@@ -128,6 +128,10 @@ public enum ServerCapability {
     /// control of its terminal, and ask what that client accepts (`BelfryLocalPaths.request`,
     /// `BelfryLocalPaths.controller`, issue 0187). A server without it answers both 404.
     public static let clientRequests = "client.requests"
+    /// The document store (issue 0182): `documents/1` on `/v1/connect` and
+    /// `BelfryLocalPaths.documents` on the local tier, within `ServerInfo.documentLimits`. A
+    /// server without it answers the local routes 404 with no `code`.
+    public static let documents = "documents"
 }
 
 extension ServerInfo {
@@ -164,6 +168,8 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     /// never trust: the `KeyPin` is the server's identity. Nil from older servers
     /// (`ServerCapability.serverInstance`). Not `instanceID`, which is one start's id.
     public var instance: String?
+    /// The caps of the document store (issue 0182), when the server keeps one.
+    public var documentLimits: DocumentLimits?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,
                 keyHash: String, account: AccountRequirements? = nil, platform: ServerPlatform? = nil, capabilities: [String]? = nil,

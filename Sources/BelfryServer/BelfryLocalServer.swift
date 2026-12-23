@@ -73,17 +73,19 @@ public struct BelfryLocalServer: Sendable {
 
     /// `limiter` defaults to a new one for `configuration.limits`.
     /// `clientRequests` defaults to `api`'s, so `open` reaches controllers on either server.
+    /// `documents` serves the document routes (issue 0182); pass the store the device API's
+    /// `DocumentsDataService` uses, so both see the same documents in the same order.
     public init(configuration: Configuration, provider: any PTYProvider, limiter: TerminalLimiter? = nil,
-                api: BelfryServer? = nil, clientRequests: ClientRequests? = nil) {
+                api: BelfryServer? = nil, clientRequests: ClientRequests? = nil, documents: DocumentStore? = nil) {
         self.init(configuration: configuration, provider: provider, allowedUID: getuid(), limiter: limiter, api: api,
-                  clientRequests: clientRequests)
+                  clientRequests: clientRequests, documents: documents)
     }
 
     init(configuration: Configuration, provider: any PTYProvider, allowedUID: uid_t, limiter: TerminalLimiter? = nil,
-         api: BelfryServer? = nil, clientRequests: ClientRequests? = nil) {
+         api: BelfryServer? = nil, clientRequests: ClientRequests? = nil, documents: DocumentStore? = nil) {
         self.configuration = configuration
         self.tier = LocalTier(provider: provider, limiter: limiter ?? TerminalLimiter(limits: configuration.limits),
-                              clientRequests: clientRequests ?? api?.clientRequests ?? ClientRequests())
+                              clientRequests: clientRequests ?? api?.clientRequests ?? ClientRequests(), documents: documents)
         self.api = api
         self.allowedUID = allowedUID
     }
@@ -165,6 +167,10 @@ public struct BelfryLocalServer: Sendable {
             if !features.isEmpty { info.capabilities = features + (info.capabilities ?? []) }
             if info.instanceID != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID] }
             if info.instance != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstance] }
+            if let documents = tier.documents {
+                info.capabilities = (info.capabilities ?? []) + [ServerCapability.documents]
+                info.documentLimits = documents.limits
+            }
             return info
         }()
         let status = configuration.status
@@ -433,6 +439,40 @@ public struct BelfryLocalServer: Sendable {
                     try BelfryServer.json(await tier.usage(for: try Self.client(request)))
                 }
             }
+            GET("\(BelfryLocalPaths.documents)/:collection") { _, context in
+                try await Self.respond {
+                    guard let store = tier.documents else { return try Self.noDocuments() }
+                    return try BelfryServer.json(try await store.list(context.params["collection"] ?? ""))
+                }
+            }
+            GET("\(BelfryLocalPaths.documents)/:collection/:id") { _, context in
+                try await Self.respond {
+                    guard let store = tier.documents else { return try Self.noDocuments() }
+                    return try BelfryServer.json(try await store.get(context.params["collection"] ?? "", context.params["id"] ?? ""))
+                }
+            }
+            PUT("\(BelfryLocalPaths.documents)/:collection/:id") { request, context in
+                try await Self.respond {
+                    guard let store = tier.documents else { return try Self.noDocuments() }
+                    let client = try Self.client(request)
+                    let body = try await Self.documentPut(request, limits: store.limits)
+                    let params = body.params(collection: context.params["collection"] ?? "", id: context.params["id"] ?? "")
+                    return try BelfryServer.json(try await store.put(params, by: .local(client.localClient ?? "")))
+                }
+            }
+            DELETE("\(BelfryLocalPaths.documents)/:collection/:id") { request, context in
+                try await Self.respond {
+                    guard let store = tier.documents else { return try Self.noDocuments() }
+                    let client = try Self.client(request)
+                    let query = BelfryServer.queryItems(request.string(of: request.query))
+                    guard let revision = query["ifRevision"].flatMap(UInt64.init), let writeId = query["writeId"] else {
+                        throw DocumentStoreError.invalid("a delete names ifRevision and writeId in its query")
+                    }
+                    let params = DocumentDeleteParams(collection: context.params["collection"] ?? "", id: context.params["id"] ?? "",
+                                                      ifRevision: revision, writeId: writeId)
+                    return try BelfryServer.json(try await store.delete(params, by: .local(client.localClient ?? "")))
+                }
+            }
             POST(BelfryLocalPaths.restoreComplete) { request, _ in
                 try await Self.respond {
                     let body: LocalRestoreCompleteRequest = try await Self.body(request)
@@ -519,6 +559,23 @@ public struct BelfryLocalServer: Sendable {
         guard !JSONNesting.exceeds(bytes, depth: ClientKindRequests.maxRequestDepth),
               let decoded = try? BelfryJSON.decoder().decode(ClientKindRequest.self, from: Data(bytes)) else {
             throw PTYProviderError.invalidRequest("invalid request body")
+        }
+        return decoded
+    }
+
+    /// A server without a document store answers its routes as one that predates them: 404, no `code`.
+    static func noDocuments() throws -> HTTPResponse {
+        try BelfryServer.json(ErrorBody(error: "this server keeps no documents"), status: .notFound)
+    }
+
+    /// A `LocalDocumentPut`: a body and summary at their largest, escaped, plus the rest. Refused
+    /// unread when it nests deeper than the envelope needs (the document is a string in it).
+    static func documentPut(_ request: HTTPRequest, limits: DocumentLimits) async throws -> LocalDocumentPut {
+        let body = try await request.body.collect(upTo: 6 * limits.documentBytes + 4096)
+        let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
+        guard !JSONNesting.exceeds(bytes, depth: 2),
+              let decoded = try? BelfryJSON.decoder().decode(LocalDocumentPut.self, from: Data(bytes)) else {
+            throw DocumentStoreError.invalid("invalid request body")
         }
         return decoded
     }

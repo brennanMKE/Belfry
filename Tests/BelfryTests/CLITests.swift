@@ -33,26 +33,31 @@ final class CLIFixture: Sendable {
     let provider: EchoProvider
     let server: LocalSocketServer?
     let clientRequests: ClientRequests
-    var tier: LocalTier { LocalTier(provider: provider, clientRequests: clientRequests) }
+    let documents: DocumentStore?
+    var tier: LocalTier { LocalTier(provider: provider, clientRequests: clientRequests, documents: documents) }
     let written = Mutex<[String: Data]>([:])
     let attached: AsyncStream<String>
     let attachedSink: AsyncStream<String>.Continuation
 
     init(provider: EchoProvider = EchoProvider(), server: LocalSocketServer? = nil,
-         clientRequests: ClientRequests = ClientRequests()) {
+         clientRequests: ClientRequests = ClientRequests(), documents: DocumentStore? = nil) {
         self.provider = provider
         self.server = server
         self.clientRequests = clientRequests
+        self.documents = documents
         (attached, attachedSink) = AsyncStream.makeStream()
     }
 
-    static func make(_ transport: CLITransport, clientRequests: ClientRequests = ClientRequests()) async throws -> CLIFixture {
+    static func make(_ transport: CLITransport, clientRequests: ClientRequests = ClientRequests(),
+                     documents: DocumentStore? = nil) async throws -> CLIFixture {
         let provider = EchoProvider()
         switch transport {
-        case .inProcess: return CLIFixture(provider: provider, clientRequests: clientRequests)
+        case .inProcess: return CLIFixture(provider: provider, clientRequests: clientRequests, documents: documents)
         case .socket:
-            return CLIFixture(provider: provider, server: try await LocalSocketServer.start(provider: provider, clientRequests: clientRequests),
-                              clientRequests: clientRequests)
+            return CLIFixture(provider: provider,
+                              server: try await LocalSocketServer.start(provider: provider, clientRequests: clientRequests,
+                                                                        documents: documents),
+                              clientRequests: clientRequests, documents: documents)
         }
     }
 
@@ -129,7 +134,7 @@ final class CLIFixture: Sendable {
     @Test func capabilitiesListEveryVerbBriefly() async throws {
         let text = await fixture.run(["capabilities"], socket: false)
         #expect(text.exitCode == .ok)
-        #expect(text.stdout.split(separator: "\n").count < 44)
+        #expect(text.stdout.split(separator: "\n").count < 45)
         for verb in ["list", "info", "create", "output", "send", "wait", "attention", "status", "label", "signal", "close", "forget", "context"] {
             #expect(text.stdout.contains("\n\(verb) "))
         }

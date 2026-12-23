@@ -22,6 +22,8 @@ public enum DataServiceName {
     public static let files = "files"
     public static let logs = "logs"
     public static let terminals = "terminals"
+    /// The document store (issue 0182, `DocumentsService`).
+    public static let documents = "documents"
     /// Designed, not served yet.
     public static let run = "run"
 }

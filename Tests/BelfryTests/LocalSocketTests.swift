@@ -47,13 +47,15 @@ final class LocalSocketServer: Sendable {
                       api: BelfryServer? = nil,
                       webSetupCode: (@Sendable (Bool) async -> LocalWebSetupCode)? = nil,
                       clientRequests: ClientRequests? = nil,
-                      saveLimits: (@Sendable (TerminalLimits) throws -> Void)? = nil) async throws -> LocalSocketServer {
+                      saveLimits: (@Sendable (TerminalLimits) throws -> Void)? = nil,
+                      documents: DocumentStore? = nil) async throws -> LocalSocketServer {
         let folder = try folder ?? makeFolder()
         let path = folder + "/b.sock"
         let server = BelfryLocalServer(configuration: .init(socketPath: path, info: ServerInfo(name: "test", serverVersion: "0", keyHash: ""),
                                                             limits: limits, status: status, webSetupCode: webSetupCode,
                                                             saveLimits: saveLimits),
-                                       provider: provider, allowedUID: allowedUID, api: api, clientRequests: clientRequests)
+                                       provider: provider, allowedUID: allowedUID, api: api, clientRequests: clientRequests,
+                                       documents: documents)
         let (listening, ready) = AsyncStream<Void>.makeStream()
         let (stopped, stopSink) = AsyncStream<Void>.makeStream()
         let task = Task {
@@ -118,6 +120,14 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     }
     func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult {
         try await base.output(id, request)
+    }
+    func documents(_ collection: String) async throws -> DocumentList { try await base.documents(collection) }
+    func document(_ collection: String, _ id: String) async throws -> Document { try await base.document(collection, id) }
+    func putDocument(_ collection: String, _ id: String, _ put: LocalDocumentPut) async throws -> DocumentWriteResult {
+        try await base.putDocument(collection, id, put)
+    }
+    func deleteDocument(_ collection: String, _ id: String, ifRevision: UInt64, writeId: String) async throws -> DocumentWriteResult {
+        try await base.deleteDocument(collection, id, ifRevision: ifRevision, writeId: writeId)
     }
     func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
         let stream = try await base.attach(id, role: role, secret: secret)

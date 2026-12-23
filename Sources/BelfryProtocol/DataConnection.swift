@@ -169,6 +169,9 @@ public enum DataErrorCode: Sendable, Hashable, Codable, RawRepresentable, Custom
     /// it because the request didn't ask it to (`files/1` `list`, `git/1` `diff`). An `other`
     /// value rather than a case, so clients that switch over every case still build.
     public static let needsPermissionOnServer = DataErrorCode.other("needsPermissionOnServer")
+    /// A conditional write found the target changed (`documents/1`, issue 0182); `DataError.revision`
+    /// says what it is now. An `other` value, as `needsPermissionOnServer`.
+    public static let conflict = DataErrorCode.other("conflict")
 }
 
 /// A refusal or a failed request. `message` is for people; it never echoes params. `reason` is
@@ -178,11 +181,14 @@ public struct DataError: Codable, Sendable, Equatable, Error {
     public var code: DataErrorCode
     public var message: String?
     public var reason: String?
+    /// `conflict`: the target's current revision; absent when it doesn't exist.
+    public var revision: UInt64?
 
-    public init(code: DataErrorCode, message: String? = nil, reason: String? = nil) {
+    public init(code: DataErrorCode, message: String? = nil, reason: String? = nil, revision: UInt64? = nil) {
         self.code = code
         self.message = message
         self.reason = reason
+        self.revision = revision
     }
 }
 
@@ -208,6 +214,20 @@ public enum DataErrorReason {
     public static let perConnectionRequests = "perConnectionRequests"
     /// `limit`: the server is still waiting on as many file reads as it runs at once.
     public static let readsBusy = "readsBusy"
+    /// `limit` (`documents/1`): the document's body and summary are over `DocumentLimits.documentBytes`.
+    public static let documentSize = "documentSize"
+    /// `limit`: the collection holds `DocumentLimits.documentsPerCollection` documents.
+    public static let documentCount = "documentCount"
+    /// `limit`: the write would take the collection over `DocumentLimits.collectionBytes`.
+    public static let collectionSize = "collectionSize"
+    /// `limit`: the server holds `DocumentLimits.collections` collections.
+    public static let collectionCount = "collectionCount"
+    /// `conflict`: `ifAbsent`, and the document exists.
+    public static let exists = "exists"
+    /// `conflict`: `ifRevision`, and the document is at another revision.
+    public static let changed = "changed"
+    /// `conflict`: `ifRevision`, and the document doesn't exist.
+    public static let absent = "absent"
 }
 
 /// Why the server ended a subscription. Decodes any string.

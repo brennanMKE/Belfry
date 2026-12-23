@@ -40,15 +40,20 @@ public struct LocalTier: Sendable {
     public let clientRequests: ClientRequests
     /// Reads a process for the caller check of `request` (issue 0187); the kernel's by default.
     public let processFacts: @Sendable (Int32) -> ProcessFacts?
+    /// The document store (issue 0182), shared with the device API's `documents/1`; nil answers
+    /// the document routes as a server without them.
+    public let documents: DocumentStore?
     public var access: ProcessAccess { ProcessAccess(provider: provider) }
 
     public init(provider: any PTYProvider, limiter: TerminalLimiter = TerminalLimiter(),
                 clientRequests: ClientRequests = ClientRequests(),
-                processFacts: @escaping @Sendable (Int32) -> ProcessFacts? = { ProcessAncestry.facts(of: $0) }) {
+                processFacts: @escaping @Sendable (Int32) -> ProcessFacts? = { ProcessAncestry.facts(of: $0) },
+                documents: DocumentStore? = nil) {
         self.provider = provider
         self.limiter = limiter
         self.clientRequests = clientRequests
         self.processFacts = processFacts
+        self.documents = documents
     }
 
     public func terminals(labels: [String: String] = [:]) async -> [TerminalInfo] {

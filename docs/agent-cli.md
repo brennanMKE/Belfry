@@ -56,6 +56,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `describe [id] [--set text \| --clear]` | shows the description, or sets or clears it and prints the new one (issue 0110): the same rules as `tag`; running processes only |
 | `signal [id] INT\|TERM\|...` | sends a signal |
 | `close [id]`, `forget [id]` | ends a process; removes an exited one |
+| `documents list\|get\|put\|delete <collection> [id]` | the server's document store (issue 0182): list a collection's documents (metadata and summaries), print one's body, put one from stdin, delete one |
 | `disconnect [id]` | ends whoever controls it (their stream closes with 4003); it keeps running. With no id, inside a Belfry terminal: that one (issue 0143) |
 
 `create`, `send`, `signal` and `close` are the verbs that change what runs; the rest observe or
@@ -179,6 +180,20 @@ annotate.
   check and 429 (one waiting plus four taken per terminal, 20 a minute). Ctrl-C withdraws it.
   `--json` prints `{answer, kind, received, body?, reason?, app?}`. Wire and Batty side:
   docs/batty-integration.md, "Client kinds".
+- `documents` (issue 0182) reads and writes the server's document store over the local tier, as
+  the `BELFRY_CLIENT` name: `list <collection>` prints the collection's revision and a row per
+  document (`ID`, `REVISION`, `MODIFIED`, `BY`, `BYTES`, `SUMMARY`); `get <collection> <id>`
+  prints the body; `put <collection> <id>` reads the document (JSON) on stdin and needs exactly
+  one of `--if-absent` (create) and `--if-revision N` (change what you last read), with an optional
+  `--summary <json>` (at most 512 bytes); `delete <collection> <id> --if-revision N`. Each write
+  sends `--write-id` (default a new UUID); sending the same id again answers the first result
+  without writing, so retry a write whose answer was lost with the id it used. A stale write is
+  refused, exit 1, "conflict: the document is at revision N; get it and try again", and changes
+  nothing; a missing document exits 3; a cap exits 1 naming it (`documentSize`, `documentCount`,
+  `collectionSize`, `collectionCount`); a server without the store says so. Collections are
+  reverse-DNS (`belfry.projects`); ids are 1 to 64 of `A-Z a-z 0-9 - _`. `--json` prints the
+  `DocumentList`, `Document` or `DocumentWriteResult`, and for a refusal the `DocumentRefusal`
+  `{error, code, reason?, revision?}`. Wire: docs/batty-integration.md, "Documents".
 - A process's `client` is the CLI's `BELFRY_CLIENT` name (it creates on the local tier, which
   records the caller's name), so `create` has no client flag. Tags follow `[a-z0-9._-]`, 1 to 64
   bytes, at most 32.

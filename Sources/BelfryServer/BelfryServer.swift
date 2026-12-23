@@ -380,6 +380,9 @@ public struct BelfryServer: Sendable {
         if pairing?.offersPIN == true, !(info.capabilities ?? []).contains(ServerCapability.pairingPIN) {
             info.capabilities = (info.capabilities ?? []) + [ServerCapability.pairingPIN]
         }
+        if let documents = dataHub.services.lazy.compactMap({ $0 as? DocumentsDataService }).first {
+            info.documentLimits = documents.store.limits
+        }
         return info
     }
 
@@ -933,6 +936,10 @@ public struct BelfryServer: Sendable {
     /// The HTTP response for a provider error or a limit refusal. Never 403 (see the comment inside).
     public static func failure(_ error: any Error) throws -> HTTPResponse {
         if let refusal = error as? BelfryLimitRefusal { return try limitFailure(refusal) }
+        if let error = error as? DocumentStoreError {
+            let (status, body) = error.refusal
+            return try json(body, status: HTTPStatus(code: status))
+        }
         if let refusal = error as? ClientRequestRefusal {
             logger.notice("\(LogText.refused(429, refusal.message), privacy: .public)")
             var response = try json(ErrorBody(error: refusal.message, code: BelfryErrorCode.rateLimited, reason: refusal.reason),

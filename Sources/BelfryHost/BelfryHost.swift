@@ -157,6 +157,8 @@ public final class BelfryHost: Sendable {
     public let devices: (any PairedDeviceStore)?
     public let statusFile: TerminalStatusFile
     public let records: TerminalRecordStore
+    /// The document store (issue 0182) in `<data>/documents`, served on both tiers.
+    public let documents: DocumentStore
     public let startedAt = Date()
     /// What a hand-off execs when the request names no binary.
     public let executablePath: String
@@ -205,20 +207,22 @@ public final class BelfryHost: Sendable {
     /// The data services belfry-host serves on `/v1/connect`, which `ServerInfo.capabilities`
     /// and `hello` advertise. `terminals` lets `processes/1` follow a terminal's foreground process;
     /// `home` is what `files/1` expands `~` to. `logs/1` is served only when `readsSystemLog`
-    /// (the user is an admin, so `log stream` works).
+    /// (the user is an admin, so `log stream` works). `documents/1` is served when `documents` is
+    /// given.
     public static func dataServices(terminals: (any PTYProvider)? = nil, home: String = NSHomeDirectory(),
                                     commandRunner: any CommandRunner = ProcessCommandRunner(),
-                                    readsSystemLog: Bool = userReadsSystemLog()) -> [any DataService] {
+                                    readsSystemLog: Bool = userReadsSystemLog(), documents: DocumentStore? = nil) -> [any DataService] {
         #if canImport(Darwin)
         var services: [any DataService] = [
             HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader(), terminals: terminals),
             FilesDataService(reader: LocalFileReader(home: home)), GitDataService(runner: commandRunner, home: home),
         ]
         if readsSystemLog { services.append(LogsDataService(runner: commandRunner)) }
-        return services
         #else
-        [FilesDataService(reader: LocalFileReader(home: home))]
+        var services: [any DataService] = [FilesDataService(reader: LocalFileReader(home: home))]
         #endif
+        if let documents { services.append(DocumentsDataService(store: documents)) }
+        return services
     }
 
     /// Whether this process's user may run `log stream`: root, or a member of `admin`.
@@ -286,6 +290,8 @@ public final class BelfryHost: Sendable {
         shell.environment[BelfryEnvironment.host] = configuration.serverName
         shell.environment[BelfryInstanceRegistry.instanceEnvironment] = configuration.instance
         let records = try Self.loadRecords(configuration, logger: logger)
+        let documents = try DocumentStore(folder: data.appendingPathComponent("documents"))
+        self.documents = documents
         self.records = records
         shell.records = records
         provider = ShellProvider(configuration: shell)
@@ -322,7 +328,7 @@ public final class BelfryHost: Sendable {
                                                         limits: limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
                                dataHub: DataHub(services: Self.dataServices(terminals: provider, home: shell.homeDirectory,
-                                                                            commandRunner: commandRunner)),
+                                                                            commandRunner: commandRunner, documents: documents)),
                                clientRequests: clientRequests)
             self.identity = identity
             self.keyProtection = key.protection
@@ -349,7 +355,7 @@ public final class BelfryHost: Sendable {
                                      renew ? await authenticator.renewSetupCode() : await authenticator.setupCodeStatus()
                                  },
                                  saveLimits: { try HostLimitSettings($0).save(to: limitsURL) }),
-            provider: provider, limiter: limiter, api: api, clientRequests: clientRequests)
+            provider: provider, limiter: limiter, api: api, clientRequests: clientRequests, documents: documents)
         executablePath = configuration.executablePath ?? Self.ownExecutablePath()
         relay.host.withLock { $0.host = self }
     }

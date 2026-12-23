@@ -106,6 +106,35 @@ struct InProcessLocalTierClient: LocalTierClient {
         try await Self.map { try await tier.output(id, request) }
     }
 
+    func documents(_ collection: String) async throws -> DocumentList {
+        try await document { try await $0.list(collection) }
+    }
+
+    func document(_ collection: String, _ id: String) async throws -> Document {
+        try await document { try await $0.get(collection, id) }
+    }
+
+    func putDocument(_ collection: String, _ id: String, _ put: LocalDocumentPut) async throws -> DocumentWriteResult {
+        try await document { try await $0.put(put.params(collection: collection, id: id), by: .local(identity.localClient ?? "")) }
+    }
+
+    func deleteDocument(_ collection: String, _ id: String, ifRevision: UInt64, writeId: String) async throws -> DocumentWriteResult {
+        try await document {
+            try await $0.delete(DocumentDeleteParams(collection: collection, id: id, ifRevision: ifRevision, writeId: writeId),
+                                by: .local(identity.localClient ?? ""))
+        }
+    }
+
+    /// As the routes answer: a store error as its `DocumentRefusal`, no store as a server without them.
+    private func document<T>(_ body: (DocumentStore) async throws -> T) async throws -> T {
+        guard let store = tier.documents else { throw LocalTierError.unsupported(ServerCapability.documents) }
+        do {
+            return try await body(store)
+        } catch let error as DocumentStoreError {
+            throw error.refusal.body
+        }
+    }
+
     func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
         let attachment = try await Self.map { try await tier.attach(id, role: role, for: identity, secret: secret) }
         let stream = InProcessStream(attachment: attachment)
