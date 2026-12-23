@@ -84,11 +84,24 @@ struct Remote {
     }
 
     private func pair(_ address: String, store: BelfryClientStore) async throws -> String {
-        guard context.isInteractive() else {
-            throw CLIFailure(code: .failed, message: "`\(cli) hosts pair` needs a person: run it in a terminal")
+        let given = parsed.value("pin")
+        guard given != nil || context.isInteractive() else {
+            throw CLIFailure(code: .failed, message: "`\(cli) hosts pair` needs a person: run it in a terminal (or pass --pin)")
         }
         if let name = parsed.value("name"), !Self.isValidName(name) {
             throw UsageError("--name needs 1 to 64 bytes of [A-Za-z0-9._-]")
+        }
+        let expectedKey = try parsed.value("key-pin").map { text in
+            let hex = text.lowercased()
+            guard hex.utf8.count == 64, hex.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }) else {
+                throw UsageError("--key-pin needs the server's whole key pin: 64 hex digits")
+            }
+            return hex
+        }
+        var code: String?
+        if let given {
+            code = given == "-" ? await context.readLine()?.trimmingCharacters(in: .whitespaces) : given
+            guard let code, Self.isPIN(code) else { throw UsageError("--pin needs a PIN: four digits") }
         }
         let url = try HostAddress.url(address, defaultPort: context.variant.apiPort)
         let identity = try identity()
@@ -104,8 +117,24 @@ struct Remote {
         } catch {
             throw CLIFailure(code: .failed, message: "can't reach \(url.absoluteString): \(error.localizedDescription)")
         }
-        context.write("Pairing with \(pairing.serverName) (key \(pairing.serverPin.hex.prefix(8))).\n")
+        if let expectedKey, pairing.serverPin.hex.lowercased() != expectedKey {
+            await pairing.cancel()
+            throw CLIFailure(code: .failed, message: "\(url.host ?? address)'s key pin is \(pairing.serverPin.hex.prefix(8))…, not the --key-pin given; not paired")
+        }
         var paired: PairedDevice?
+        if let code {
+            do {
+                paired = try await pairing.submit(pin: code)
+            } catch let error as BelfryPINPairingError {
+                await pairing.cancel()
+                switch error {
+                case .wrongPIN, .newPIN: throw CLIFailure(code: .failed, message: "wrong PIN; not paired")
+                default: throw CLIFailure(code: .failed, message: "pairing failed: \(error)")
+                }
+            }
+        } else {
+            context.write("Pairing with \(pairing.serverName) (key \(pairing.serverPin.hex.prefix(8))).\n")
+        }
         while paired == nil {
             context.write("Type the 4-digit PIN it shows: ")
             guard let line = await context.readLine() else {
@@ -129,6 +158,10 @@ struct Remote {
         let stored = try store.updateHosts { $0.upsert(host) }
         if json { return try encode(stored) }
         return "Paired with \(pairing.serverName) as \(stored.name). Try `\(cli) list --host \(stored.name)`.\n"
+    }
+
+    static func isPIN(_ text: String) -> Bool {
+        text.utf8.count == 4 && text.utf8.allSatisfy { (0x30...0x39).contains($0) }
     }
 
     /// A host name from a server's display name: `yoyo` from "yoyo", `Brennans-Mac-mini` from

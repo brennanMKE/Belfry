@@ -29,10 +29,17 @@ public struct HostConfiguration: Sendable {
         public var pairingLimits: PairingCoordinator.Limits
         /// Opens a pairing window as soon as the API listens.
         public var opensPairingAtStart: Bool
+        /// Where the device key comes from; nil is `device.key` in the data folder, with `keyProtection`.
+        public var keyStore: (any DeviceKeyStore)?
+        /// The first window's PIN (`PairingCoordinator.init(presetPIN:)`); only the test server sets it.
+        public var presetPIN: String?
 
         public init(host: String = "0.0.0.0", port: UInt16, keyProtection: FileDeviceKeyStore.Protection = .preferSecureEnclave,
                     oidc: OIDCConfiguration? = nil, advertise: Bool = true, advertiseScope: DiscoveryScope = .allInterfaces,
-                    pairingLimits: PairingCoordinator.Limits = PairingCoordinator.Limits(), opensPairingAtStart: Bool = false) {
+                    pairingLimits: PairingCoordinator.Limits = PairingCoordinator.Limits(), opensPairingAtStart: Bool = false,
+                    keyStore: (any DeviceKeyStore)? = nil, presetPIN: String? = nil) {
+            self.keyStore = keyStore
+            self.presetPIN = presetPIN
             self.host = host
             self.port = port
             self.keyProtection = keyProtection
@@ -318,8 +325,9 @@ public final class BelfryHost: Sendable {
 
         let platform = ServerPlatform.current()
         if let options = configuration.api {
-            let key = try FileDeviceKeyStore(url: data.appendingPathComponent("device.key"),
-                                             protection: options.keyProtection).loadOrCreate()
+            let store = options.keyStore ?? FileDeviceKeyStore(url: data.appendingPathComponent("device.key"),
+                                                               protection: options.keyProtection)
+            let key = try store.loadOrCreate()
             let identity = try DeviceIdentity(key: key, name: configuration.serverName)
             let devices = try FilePairedDeviceStore(url: data.appendingPathComponent("paired-devices.json"))
             Self.applyDefaultPermissions(devices, logger: logger)
@@ -330,7 +338,8 @@ public final class BelfryHost: Sendable {
                                   platform: platform, capabilities: [], instanceID: configuration.instanceID,
                                   instance: configuration.instance)
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
-                                             limits: options.pairingLimits, serverPublicKey: identity.publicKeyBytes)
+                                             limits: options.pairingLimits, serverPublicKey: identity.publicKeyBytes,
+                                             presetPIN: options.presetPIN)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
                                                         limits: limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,

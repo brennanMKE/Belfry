@@ -110,6 +110,8 @@ public actor PairingCoordinator {
     var pinState: PINState?
     /// PINs issued in this window.
     var pinsIssued = 0
+    /// The PIN shown instead of a random one until a try fails or the first window ends.
+    var presetPIN: String?
 
     static var logger: Logger { BelfryLogging.logger("Pairing") }
 
@@ -117,8 +119,15 @@ public actor PairingCoordinator {
     /// window on time, and the test calls `expireIfNeeded()` after moving `now` past it.
     ///
     /// `serverPublicKey` (the server's device key, X9.63) enables PIN pairing.
+    ///
+    /// `presetPIN` (four digits) is the PIN in place of a random one: a throwaway test server prints
+    /// it at start, so no person reads it off a screen (issue 0215). It holds until a wrong PIN is
+    /// tried (the next PIN is random) or the first window ends; a pairing cancelled before any try
+    /// keeps it. Any other value is ignored.
     public init(serverName: String, serverPin: KeyPin, devices: any PairedDeviceStore, limits: Limits = Limits(),
-                serverPublicKey: Data? = nil, now: @escaping @Sendable () -> Date = Date.init, schedulesExpiry: Bool = true) {
+                serverPublicKey: Data? = nil, now: @escaping @Sendable () -> Date = Date.init, schedulesExpiry: Bool = true,
+                presetPIN: String? = nil) {
+        self.presetPIN = presetPIN.flatMap { PINPairing.isPIN($0) ? $0 : nil }
         self.serverName = serverName
         self.serverPin = serverPin
         self.devices = devices
@@ -191,6 +200,7 @@ public actor PairingCoordinator {
 
     func endWindow(failing error: PairingError, announce: Bool, why: String = "reopened") {
         let wasOpen = expiresAt != nil
+        if wasOpen { presetPIN = nil }
         if let pinState { emit(.failed(id: pinState.id, error)) }
         pinState = nil
         pinsIssued = 0

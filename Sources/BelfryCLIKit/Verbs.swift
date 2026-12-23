@@ -157,9 +157,12 @@ public enum Verbs {
                  flags: [secretFile],
                  examples: ["belfry disconnect", "belfry disconnect t3"], changes: true, needsServer: true),
         VerbSpec(name: "hosts", summary: "other machines' servers this CLI has paired with: list, pair, default, remove",
-                 usage: "belfry hosts [list] | belfry hosts pair <address> [--name name] | belfry hosts default <name> | belfry hosts remove <name>",
-                 flags: [FlagSpec("name", value: "name", "pair: what to call the host (default: the server's name)")],
+                 usage: "belfry hosts [list] | belfry hosts pair <address> [--name name] [--pin code [--key-pin hex]] | belfry hosts default <name> | belfry hosts remove <name>",
+                 flags: [FlagSpec("name", value: "name", "pair: what to call the host (default: the server's name)"),
+                         FlagSpec("pin", value: "code", "pair: the PIN, without asking (one try; - reads it from stdin); for a test-server's pairingCode"),
+                         FlagSpec("key-pin", value: "hex", "pair: refuse unless the server's key pin is this (all 64 hex digits)")],
                  examples: ["belfry hosts pair yoyo.tailnet.ts.net", "belfry hosts pair 100.101.102.103:7632 --name yoyo-beta",
+                            "BELFRY_CLIENT_HOME=/tmp/c belfry hosts pair 127.0.0.1:53124 --pin 0412 --key-pin 9f2c... --json",
                             "belfry hosts default yoyo", "belfry hosts"],
                  changes: true, needsServer: false),
         VerbSpec(name: "attach", summary: "start a terminal on a paired host and drive it here (a person, in a terminal)",
@@ -266,6 +269,14 @@ public enum Verbs {
                          FlagSpec("devices", "show Devices")],
                  examples: ["belfry app open", "belfry app open --pairing"],
                  changes: false, needsServer: false),
+        VerbSpec(name: "test-server", summary: "run a throwaway server for automated tests: temporary home, loopback, pairing code printed",
+                 usage: "belfry test-server [--json] [--instance test-NAME] [--temp-dir DIR] [--pairing-seconds N] [--exit-with-stdin]",
+                 flags: [FlagSpec("instance", value: "test-NAME", "its instance name (default test-<random>); refused if taken"),
+                         FlagSpec("temp-dir", value: "dir", "where its home is made (default the temporary folder)"),
+                         FlagSpec("pairing-seconds", value: "N", "how long its pairing window stays open (default 300)"),
+                         FlagSpec("exit-with-stdin", "also stop when stdin ends")],
+                 examples: ["belfry test-server --json", "belfry test-server --json --exit-with-stdin --pairing-seconds 60"],
+                 changes: true, needsServer: false),
         VerbSpec(name: "instances", summary: "this machine's servers (running or not): tag, state, version, pid, ports, terminals, devices",
                  usage: "belfry instances [--json]", flags: [],
                  examples: ["belfry instances", "belfry instances --json"], changes: false, needsServer: false),
@@ -359,6 +370,19 @@ public enum Verbs {
             lines.append("would register. --install and remove change what runs at login: refused from agent processes, and they")
             lines.append("ask first on a terminal or need --yes. remove stops it and keeps its data unless --delete-data. prod and")
             lines.append("beta are built in (Belfry.app's) and can't be created or removed.")
+        }
+        if verb.name == "test-server" {
+            lines += [
+                "Runs the belfry-host beside this CLI as a server that holds nothing of the user's: a new temporary",
+                "home, the paired-device API on a free 127.0.0.1 port, no Bonjour, no web UI, a software key only in",
+                "memory (never the Keychain or Secure Enclave), its own test-* instance. It refuses a home in a Belfry",
+                "data folder and an instance that exists. Ready, it prints one line (--json: {address, url, port, pin,",
+                "socket, pid, instance, home, pairingCode, pairingExpiresAt, variant, version}); pairing events go to",
+                "stderr. Its one pairing window takes pairingCode once: `belfry hosts pair <address> --pin <pairingCode>",
+                "--key-pin <pin>`, with BELFRY_CLIENT_HOME set to a temporary folder so the user's paired hosts are",
+                "untouched. Its shells get BELFRY_SOCKET. SIGTERM, SIGINT or SIGHUP (or stdin's end with",
+                "--exit-with-stdin) ends its terminals and deletes its home. Agents may run it.",
+            ].map { renamed($0, cli: cli) }
         }
         if verb.name == "instances" || verb.name == "urls" {
             lines.append("Reads the instance registry and asks each server's socket; stopped servers are listed too. State is")

@@ -3339,6 +3339,25 @@ revision of https://github.com/brennanMKE/Belfry.
   whether Batty listed the kind, and the request's `steps` and `answer` say how far it got. A
   host without the route answers 404 with no `code`.
 
+- 2026-12-23 (#0215): **a throwaway server for automated tests**: `belfry-host test-server`, also
+  `belfry test-server` / `belfry-beta test-server`; see "Test server" in docs/agent-cli.md. It runs
+  in a new temporary home on a free `127.0.0.1` port, with no Bonjour, no web UI, a software key
+  only in memory (never the Keychain or Secure Enclave) and its own `test-*` instance, refuses a
+  home in any Belfry data folder and any existing instance, and with `--json` prints one line:
+  `{address, url, port, pin, socket, pid, instance, home, pairingCode, pairingExpiresAt, variant,
+  version}`. Its one pairing window takes `pairingCode`. SIGTERM, SIGINT or SIGHUP (and stdin's end
+  with `--exit-with-stdin`) end its terminals and delete its home. `hosts pair` gains `--pin
+  <code>` (one try, no terminal needed; `-` reads stdin) and `--key-pin <hex>` (refuse any other
+  server key). New API: `InMemoryDeviceKeyStore`; `HostConfiguration.API.keyStore` and
+  `.presetPIN`; `PairingCoordinator.init(presetPIN:)`; `PINPairing.isPIN`; `TestServer`,
+  `TestServerOptions`, `TestServerReady`; `CLIContext.exec` and `BelfryCLI.main(exec:)`. Wire:
+  unchanged. **Batty changes:** none required. For end-to-end tests, start `belfry-beta test-server
+  --json --exit-with-stdin`, read its line, pair with `BELFRY_CLIENT_HOME` set to a temporary folder
+  (`belfry-beta hosts pair <address> --pin <pairingCode> --key-pin <pin>`, or
+  `BelfryPINPairing.start` + `submit(pin:)` in-process with a key of the test's own), then point
+  Batty at `url` with `pin` as the pinned key. The paired device has the default permissions; to
+  see terminals, create them over the API. SIGTERM it when done.
+
 ## Later: multiplexed connection
 
 Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and

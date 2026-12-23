@@ -219,7 +219,7 @@ extension PairingCoordinator {
     /// Shows a fresh PIN with full tries.
     private func issuePIN() {
         guard var state = pinState else { return }
-        state.pin = PINPairing.makePIN()
+        state.pin = presetPIN ?? PINPairing.makePIN()
         state.triesLeft = limits.triesPerPIN
         state.server = nil
         state.answeredAt = nil
@@ -233,6 +233,7 @@ extension PairingCoordinator {
     /// on a PIN, a new PIN is shown; after the last PIN, the window closes.
     private func tryFailed() -> PINPairingFailure {
         guard let state = pinState else { return .windowClosed }
+        presetPIN = nil
         let pinsLeft = limits.pinsPerWindow - pinsIssued
         if state.triesLeft > 0 {
             Self.logger.notice("\(LogText.pairingFailed(state.id, "wrong PIN, \(state.triesLeft) tries left"), privacy: .public)")

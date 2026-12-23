@@ -178,6 +178,7 @@ public struct HostOptions: Sendable, Equatable {
             usage: \(name) [--instance TAG] [--port N] [--tailnet-port N] [--origin URL] [--owner LOGIN] [--data DIR] [--socket PATH]
                    [--local-only] [--api-port N] [--api-off] [--web-off] [--no-advertise] [--pair] [--version]
                    [--oidc-issuer URL --oidc-audience ID]
+                   \(name) test-server [--json] ...   (a throwaway server for automated tests; test-server --help)
 
             Serves this Mac's shells (\(variant.displayName)) to its owner's browser and paired devices.
             Put Tailscale Serve in front of the browser UI:
@@ -215,6 +216,7 @@ public enum BelfryHostMain {
     public static func run(variant: BelfryVariant) async -> Never {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments.first == Handoff.checkFlag { answerHandoffCheck(arguments, variant: variant) }
+        if arguments.first == "test-server" { await TestServerMain.run(variant: variant, arguments: Array(arguments.dropFirst())) }
         setvbuf(stdout, nil, _IOLBF, 0)
         let registry = BelfryInstanceRegistry.current()
         let options: HostOptions

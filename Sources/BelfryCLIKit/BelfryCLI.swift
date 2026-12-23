@@ -70,6 +70,9 @@ public struct CLIContext: Sendable {
     public var hasLocalServer: @Sendable () -> Bool
     /// The folder `project add` takes as the Project's.
     public var currentDirectory: @Sendable () -> String
+    /// `test-server`: becomes the given executable with the given arguments; returns only on
+    /// failure, with its errno. The executables pass BelfryShell's `Handoff.exec`.
+    public var exec: @Sendable (_ executable: String, _ arguments: [String]) -> Int32
 
     public init(environment: [String: String], variant: BelfryVariant = .prod, defaultSocket: String? = nil,
                 readStandardInput: @escaping @Sendable () -> Data = { Data() },
@@ -97,8 +100,10 @@ public struct CLIContext: Sendable {
                 portListening: @escaping @Sendable (UInt16) -> Bool = { _ in false },
                 hostExecutable: String? = nil, remote: (any RemoteVerbRunner)? = nil,
                 hasLocalServer: @escaping @Sendable () -> Bool = { true },
-                currentDirectory: @escaping @Sendable () -> String = { FileManager.default.currentDirectoryPath }) {
+                currentDirectory: @escaping @Sendable () -> String = { FileManager.default.currentDirectoryPath },
+                exec: @escaping @Sendable (String, [String]) -> Int32 = { _, _ in ENOSYS }) {
         self.currentDirectory = currentDirectory
+        self.exec = exec
         self.remote = remote
         self.hasLocalServer = hasLocalServer
         self.registry = registry ?? .current(environment: environment)
@@ -139,7 +144,8 @@ public struct CLIContext: Sendable {
     public static func live(variant: BelfryVariant = .prod, launchd: any LaunchdControl = UnavailableLaunchd(),
                             services: any InstanceServiceManager = UnavailableServiceManager(),
                             tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() },
-                            remote: (any RemoteVerbRunner)? = nil) -> CLIContext {
+                            remote: (any RemoteVerbRunner)? = nil,
+                            exec: @escaping @Sendable (String, [String]) -> Int32 = { _, _ in ENOSYS }) -> CLIContext {
         let environment = ProcessInfo.processInfo.environment
         let registry = BelfryInstanceRegistry.current(environment: environment)
         let socket = (try? registry.instance(variant.defaultInstance))??.socketPath
@@ -160,7 +166,8 @@ public struct CLIContext: Sendable {
                    interfaceAddresses: { NetworkInterfaces.current() }, interrupts: CLIContext.sigints,
                    portListening: LocalHost.isListening, hostExecutable: LocalHost.sibling(variant.hostExecutableName),
                    remote: remote,
-                   hasLocalServer: { ClientOnly.localServerExists(registry: registry, defaultSocket: socket ?? variant.socketPath) })
+                   hasLocalServer: { ClientOnly.localServerExists(registry: registry, defaultSocket: socket ?? variant.socketPath) },
+                   exec: exec)
     }
 
     /// SIGINT as a stream: ignored by the default handler while iterated, restored after.
@@ -264,11 +271,12 @@ public enum BelfryCLI {
     public static func main(variant: BelfryVariant, launchd: any LaunchdControl = UnavailableLaunchd(),
                             services: any InstanceServiceManager = UnavailableServiceManager(),
                             tailscale: @escaping @Sendable () async -> TailscaleSnapshot = { TailscaleSnapshot() },
-                            remote: (any RemoteVerbRunner)? = nil) async -> Never {
+                            remote: (any RemoteVerbRunner)? = nil,
+                            exec: @escaping @Sendable (String, [String]) -> Int32 = { _, _ in ENOSYS }) async -> Never {
         BelfryLogging.configure(subsystem: variant.logSubsystem)
         let result = await run(Array(CommandLine.arguments.dropFirst()),
                                context: .live(variant: variant, launchd: launchd, services: services, tailscale: tailscale,
-                                              remote: remote))
+                                              remote: remote, exec: exec))
         FileHandle.standardOutput.write(result.stdoutData)
         FileHandle.standardError.write(Data(result.stderr.utf8))
         exit(result.exitCode.rawValue)
@@ -309,6 +317,7 @@ public enum BelfryCLI {
         if name == "--version" || name == "-v" { return Data("\(cli) \(BelfryVersion.string)\n".utf8) }
         guard let verb = Verbs.named(name) else { throw UsageError("unknown verb \(name); run `\(cli) capabilities`") }
         var rest = Array(arguments.dropFirst())
+        if verb.name == "test-server" { return try testServer(rest, verb: verb, leadingInstance: leadingInstance, context: context) }
         // `devices permissions <pin> -mcp`: a permission to take away, not a flag.
         let edits = verb.name == "devices" ? rest.filter(Command.isPermissionEdit) : []
         rest.removeAll(where: { verb.name == "devices" && Command.isPermissionEdit($0) })
@@ -425,6 +434,19 @@ public enum BelfryCLI {
         case "app": return Data(try await command.app().utf8)
         default: return try await command.run(verb.name)
         }
+    }
+
+    /// `test-server` is belfry-host's (issue 0215): this process becomes the belfry-host beside it,
+    /// which takes and checks the flags, so its JSON line and its lifetime are the server's own.
+    static func testServer(_ arguments: [String], verb: VerbSpec, leadingInstance: String?, context: CLIContext) throws -> Data {
+        let cli = context.cliName
+        if arguments.contains("--help") || arguments.contains("-h") { return Data(Verbs.help(for: verb, cli: cli).utf8) }
+        if leadingInstance != nil { throw UsageError("test-server makes its own instance: pass --instance test-<name> after the verb") }
+        guard let host = context.hostExecutable else {
+            throw CLIFailure(code: .failed, message: "no \(context.variant.hostExecutableName) beside this \(cli): test-server runs it")
+        }
+        let code = context.exec(host, ["test-server"] + arguments)
+        throw CLIFailure(code: .failed, message: "can't run \(host): \(String(cString: strerror(code)))")
     }
 
     static func encode(_ value: some Encodable) throws -> String {

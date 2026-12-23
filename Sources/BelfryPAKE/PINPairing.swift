@@ -41,6 +41,11 @@ public enum PINPairing {
         return String(repeating: "0", count: digits - text.count) + text
     }
 
+    /// Whether `text` is exactly four ASCII digits.
+    public static func isPIN(_ text: String) -> Bool {
+        text.utf8.count == digits && text.utf8.allSatisfy { (0x30...0x39).contains($0) }
+    }
+
     /// Whether `key` is a 65-byte X9.63 P-256 public key, the only kind that can pair by PIN.
     public static func isPublicKey(_ key: Data) -> Bool {
         key.count == 65 && (try? P256.KeyAgreement.PublicKey(x963Representation: key)) != nil
@@ -174,7 +179,7 @@ public enum PINPairing {
     /// stored verifier against offline guessing; here nothing is stored and the PIN lives for one
     /// window, so HKDF is the derivation. 40 bytes per half keeps the mod-n bias under 2^-64.
     static func secrets(pin: String, context: Context) throws(Error) -> (w0: Data, w1: Data) {
-        guard pin.utf8.count == digits, pin.utf8.allSatisfy({ (0x30...0x39).contains($0) }) else { throw .invalidPIN }
+        guard isPIN(pin) else { throw .invalidPIN }
         var input = Data()
         input.appendLengthPrefixed(Data(pin.utf8))
         input.appendLengthPrefixed(context.clientPublicKey)

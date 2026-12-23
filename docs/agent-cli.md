@@ -320,7 +320,7 @@ Beta already has a store. These verbs need macOS (`BelfryClient`).
 
 | Verb | Does |
 |---|---|
-| `hosts pair <address> [--name n]` | PIN pairing: run `belfry pair` on the host, then type the PIN it shows. The address is a host, `host:port` (default: the API port) or an `https` URL |
+| `hosts pair <address> [--name n] [--pin code [--key-pin hex]]` | PIN pairing: run `belfry pair` on the host, then type the PIN it shows. The address is a host, `host:port` (default: the API port) or an `https` URL. `--pin` gives the PIN instead of asking (one try, no terminal needed; `--pin -` reads one line from stdin) and `--key-pin` refuses a server whose key pin isn't exactly that (64 hex digits): for a test server's `pairingCode` and `pin` (see "Test server") |
 | `hosts [list]`, `hosts default <name>`, `hosts remove <name>` | the paired hosts; `--host` defaults to the default one, or the only one |
 | `list --host <name> [--detached]` | that host's terminals by number: `#`, `ID`, `STATE` (controlled, detached, exited N), `CONTROLLER`, `OBSERVERS`, `IDLE`, `TITLE` |
 | `attach --new [--host n] [--cwd dir] [--tag t]... [--description text] [-- command...]` | creates a terminal there and drives it in this window (raw mode, resizes forwarded) |
@@ -440,6 +440,66 @@ With no server here:
 both, and `capabilities`, lead with the paired-host verbs under "paired hosts", then this CLI's
 own, then the server verbs under "a Belfry server on this Mac (none here)". Where the remote verbs
 aren't built (Linux), the refusals say this CLI can't reach other machines.
+
+## Test server (issue 0215)
+
+A throwaway server for automated tests, so a client's end-to-end tests (Batty's unit tests, its
+test VM, CI on a shared Mac) need no person, no paired host and no shared state:
+
+```
+belfry-beta test-server --json [--instance test-NAME] [--temp-dir DIR] [--pairing-seconds N] [--exit-with-stdin]
+```
+
+`belfry test-server` and `belfry-beta test-server` become the `belfry-host` (`belfry-host-beta`)
+beside them (exec, same pid), which runs `belfry-host test-server` itself. It:
+
+- makes a new home with `mkdtemp` (`$TMPDIR/belfry-test-XXXXXX`, or in `--temp-dir`) and keeps
+  everything there: status, records, documents, paired devices, its local socket
+  (`<home>/run/belfry.sock`). It refuses a `--temp-dir` that is, or is inside, any Belfry data
+  folder: the instance registry, prod's (`Belfry`, `co.sstools.Belfry`) and Beta's
+  (`co.sstools.Belfry.beta`) folders, and every instance's data folder.
+- serves the paired-device API (mutual TLS) on `127.0.0.1`, port 0 (a free one), and nothing else:
+  no Bonjour, no web UI, no `running.json` in the registry, so `belfry instances` doesn't list it.
+- uses a software P-256 key made in memory (`InMemoryDeviceKeyStore`): no key file, never the
+  Keychain or the Secure Enclave, no dialog, no login session needed.
+- has its own instance, `test-<8 hex>` by default. `--instance` must start with `test-`; one the
+  registry knows (configured, built in, or with a folder) is refused, so prod, beta, alpha, gamma
+  and every configured instance are out.
+- opens one pairing window at start (300 s by default, `--pairing-seconds` 10 to 86400) whose
+  PIN is printed. The code holds until a wrong PIN is tried (then the next PIN is random and
+  printed nowhere: start another server) or the window ends; a pairing cancelled before a try
+  keeps it. One device pairs per window, as on any server.
+
+When everything listens it prints one line on stdout. With `--json`, one JSON object, keys sorted:
+
+```json
+{"address":"127.0.0.1:49274","home":"/private/var/folders/.../T/belfry-test-VmSfGJ","instance":"test-bf9a2dfe","pairingCode":"7199","pairingExpiresAt":"2026-12-23T21:53:57Z","pid":96389,"pin":"cfdeff36...8d45f3","port":49274,"socket":"/private/var/folders/.../T/belfry-test-VmSfGJ/run/belfry.sock","url":"https://127.0.0.1:49274","variant":"beta","version":"0.4.0"}
+```
+
+`pin` is the server's whole key pin (64 hex digits), `pairingCode` the PIN, `socket` its local
+tier (give it as `--socket` or `BELFRY_SOCKET`; its shells get it). Nothing else goes to stdout;
+pairing events go to stderr, never with a PIN. It stops on SIGTERM, SIGINT or SIGHUP, and with
+`--exit-with-stdin` also when stdin ends (so a harness that dies takes it along; off by default,
+since a stdin of `/dev/null` would end it at once). Stopping hangs up its terminals (SIGKILL after
+2 s), deletes its home and exits 0. SIGKILL leaves the home behind in the temporary folder.
+
+Pair a client with it, in a client store of the test's own so the user's paired hosts are
+untouched (`BELFRY_CLIENT_HOME`; Batty reads the same variable):
+
+```
+export BELFRY_CLIENT_HOME=$(mktemp -d)
+belfry-beta hosts pair 127.0.0.1:49274 --pin 7199 --key-pin cfdeff36...8d45f3 --json
+belfry-beta list --host test-bf9a2dfe --json
+```
+
+The paired device gets the default permissions (`controlOwn`, `observeOthers`, `logs`), so it
+lists the terminals it creates over the API, not ones made with `belfry create --socket <socket>`
+(those need `observeLocal`, which only a person grants).
+
+It holds nothing of the user's, so agents may run it: it is the only server whose pairing window
+opens without a person, and its code only pairs with it. Prod and Beta pairing still need a person
+at `belfry pair` or the app. Linux: it builds there (it is part of `belfry-host`); running it there
+is untested.
 
 ## Instances (issue 0096)
 

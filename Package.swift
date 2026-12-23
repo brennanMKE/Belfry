@@ -104,7 +104,7 @@ let package = Package(
         ]),
         // belfry-host's startup and server assembly, by variant; the executables only pick one.
         .target(name: "BelfryHost",
-                dependencies: ["BelfryIdentity", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfrySystem", "BelfryWeb"]),
+                dependencies: ["BelfryIdentity", "BelfryPAKE", "BelfryProtocol", "BelfryServer", "BelfryShell", "BelfrySystem", "BelfryWeb"]),
         .executableTarget(name: "belfry-host", dependencies: ["BelfryHost"]),
         .executableTarget(name: "belfry-host-beta", dependencies: ["BelfryHost"]),
         .testTarget(
