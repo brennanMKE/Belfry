@@ -13,7 +13,8 @@ import Foundation
 ///
 /// Each snapshot is a `GitStatusUpdate`, sent when the state changes: `loading` first, then
 /// `notARepository`, `scanFailed` with a `GitScanFailure`, or `snapshot` with a
-/// `GitRepositoryStatus`. The server watches the working tree and rescans after a change has been
+/// `GitRepositoryStatus`. The server watches the working tree and its git folders (a linked
+/// worktree's own and the shared one, a submodule's in its superproject) and rescans after a change has been
 /// quiet for `debounceMilliseconds`, or `maxDebounceMilliseconds` after the first change of a burst
 /// that doesn't go quiet, with scans of one repository started at least
 /// max(`minimumScanSpacingSeconds`, twice the last scan's duration) apart. A scan is killed after

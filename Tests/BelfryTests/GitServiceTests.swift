@@ -201,14 +201,23 @@ struct GitPorcelainTests {
     @Test func theWatchFilterIgnoresGitInternalsButTheStatusFiles() {
         let filter = GitWatchFilter(gitDirectory: "/r/.git/worktrees/w", commonDirectory: "/r/.git")
         for path in ["/w/a.txt", "/w/.gitignore", "/w/sub/.git", "/r/.git/worktrees/w/index", "/r/.git/worktrees/w/HEAD",
-                     "/r/.git/refs/heads/main", "/r/.git/refs", "/r/.git/packed-refs", "/r/.git/MERGE_HEAD", "/r/.git",
-                     "/r/.git/worktrees/w/rebase-merge/done", "/r/.git/CHERRY_PICK_HEAD", "/r/.gitx/objects/aa"] {
+                     "/r/.git/refs/heads/main", "/r/.git/refs", "/r/.git/packed-refs", "/r/.git/HEAD", "/r/.git",
+                     "/r/.git/worktrees/w/rebase-merge/done", "/r/.git/worktrees/w/MERGE_HEAD", "/r/.git/worktrees/x/HEAD",
+                     "/r/.gitx/objects/aa"] {
             #expect(filter.isRelevant(path), "\(path)")
         }
+        // The common folder's index and markers are the main worktree's, as are other worktrees' indexes (#0236).
         for path in ["/r/.git/objects/aa/bb", "/r/.git/index.lock", "/r/.git/logs/HEAD", "/r/.git/FETCH_HEAD",
-                     "/r/.git/worktrees/w/index.lock", "/r/.git/worktrees/w/logs/HEAD", "/r/.git/config"] {
+                     "/r/.git/worktrees/w/index.lock", "/r/.git/worktrees/w/logs/HEAD", "/r/.git/config", "/r/.git/index",
+                     "/r/.git/MERGE_HEAD", "/r/.git/CHERRY_PICK_HEAD", "/r/.git/rebase-merge/done", "/r/.git/worktrees/x/index",
+                     "/r/.git/worktrees/x/logs/HEAD"] {
             #expect(!filter.isRelevant(path), "\(path)")
         }
+        let main = GitWatchFilter(gitDirectory: "/r/.git", commonDirectory: "/r/.git")
+        for path in ["/r/.git/index", "/r/.git/MERGE_HEAD", "/r/.git/HEAD", "/r/.git/worktrees/w/HEAD"] {
+            #expect(main.isRelevant(path), "\(path)")
+        }
+        #expect(!main.isRelevant("/r/.git/worktrees/w/index"))
     }
 
     @Test func gitIsTheDeveloperFoldersBinaryNeverTheShim() throws {
@@ -537,6 +546,16 @@ final class ManualWatchers: @unchecked Sendable {
     func fire(_ changed: [String]) {
         let callbacks = lock.withLock { watchers.map(\.onChange) }
         for callback in callbacks { callback(changed) }
+    }
+
+    /// Like FSEvents: each watcher hears only the changes inside the folders it watches.
+    func fireRouted(_ changed: [String]) {
+        let deliveries = lock.withLock {
+            watchers.map { watcher in
+                (watcher.onChange, changed.filter { path in watcher.paths.contains { path == $0 || path.hasPrefix($0 + "/") } })
+            }
+        }
+        for (callback, paths) in deliveries where !paths.isEmpty { callback(paths) }
     }
 }
 

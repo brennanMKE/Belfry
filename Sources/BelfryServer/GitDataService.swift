@@ -667,8 +667,10 @@ actor GitRepositoryMonitor {
         guard !isStopped else { return }
         if let found = scan.filter {
             filter.withLock { $0 = found }
-            let outside = Array(Set([found.gitDirectory, found.commonDirectory]))
-                .filter { $0 != toplevel && !$0.hasPrefix(toplevel + "/") }.sorted()
+            let folders = Set([found.gitDirectory, found.commonDirectory])
+            let outside = folders.filter { folder in
+                folder != toplevel && !folder.hasPrefix(toplevel + "/") && !folders.contains { folder.hasPrefix($0 + "/") }
+            }.sorted()
             if outside != gitWatched, let scheduler {
                 gitWatcher?.stop()
                 gitWatcher = outside.isEmpty ? nil : watch(outside, scheduler)

@@ -3127,6 +3127,12 @@ revision of https://github.com/brennanMKE/Belfry.
   are scanned `GitService.maxDebounceMilliseconds` (1 s) after the first change of the burst,
   still held to the spacing and the server's scan slots; before, they deferred the scan forever.
   Wire: one new public constant, no format change. **Batty changes:** none.
+- 2026-12-22 (#0236): checked with real repositories: `git add`, commit and checkout in a linked
+  worktree or a submodule each cause a scan (they write only into git folders outside its
+  toplevel, which the server watches). Fixed: a linked worktree was also rescanned when the main
+  worktree staged a file or merged, since the shared git folder's `index` and markers counted;
+  now only what worktrees share (`HEAD`, refs) and each worktree's `HEAD` (the worktree list shows
+  it) count there. Wire: no change. **Batty changes:** none.
 
 ## Later: multiplexed connection
 

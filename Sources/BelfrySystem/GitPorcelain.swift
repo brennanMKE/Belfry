@@ -210,9 +210,11 @@ public enum GitWorktreeParser {
 }
 
 /// Which file system changes can change a repository's status: anything in the working tree,
-/// but inside the git folders only `index`, `HEAD`, refs and the operation markers. Everything
-/// else there (objects, logs, lock files, `FETCH_HEAD`) is ignored, so a scan's own reads and a
-/// fetch don't cause rescans.
+/// but inside the git folders only `index`, `HEAD`, refs and the operation markers, and the other
+/// worktrees' `HEAD`s, which the worktree list shows. In a linked worktree's common folder only
+/// what worktrees share counts (`HEAD`, refs); its `index` and markers are the main worktree's.
+/// Everything else there (objects, logs, lock files, `FETCH_HEAD`) is ignored, so a scan's own
+/// reads and a fetch don't cause rescans.
 public struct GitWatchFilter: Sendable, Equatable {
     public var gitDirectory: String
     public var commonDirectory: String
@@ -220,6 +222,7 @@ public struct GitWatchFilter: Sendable, Equatable {
     static let relevantNames: Set<String> = [
         "index", "HEAD", "packed-refs", "refs", "MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply",
     ]
+    static let sharedNames: Set<String> = ["HEAD", "packed-refs", "refs"]
 
     public init(gitDirectory: String, commonDirectory: String) {
         self.gitDirectory = gitDirectory
@@ -227,14 +230,21 @@ public struct GitWatchFilter: Sendable, Equatable {
     }
 
     public func isRelevant(_ path: String) -> Bool {
-        for folder in [gitDirectory, commonDirectory] {
-            if path == folder { return true }
-            guard path.hasPrefix(folder + "/") else { continue }
-            let inside = path.dropFirst(folder.count + 1)
-            let name = inside.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
-            return Self.relevantNames.contains(name)
-        }
+        if let inside = Self.relative(path, in: gitDirectory) { return Self.matches(inside, Self.relevantNames) }
+        if let inside = Self.relative(path, in: commonDirectory) { return Self.matches(inside, Self.sharedNames) }
         return true
+    }
+
+    private static func relative(_ path: String, in folder: String) -> Substring? {
+        if path == folder { return "" }
+        return path.hasPrefix(folder + "/") ? path.dropFirst(folder.count + 1) : nil
+    }
+
+    private static func matches(_ inside: Substring, _ names: Set<String>) -> Bool {
+        guard !inside.isEmpty else { return true }
+        let parts = inside.split(separator: "/", omittingEmptySubsequences: false)
+        if names.contains(String(parts[0])) { return true }
+        return parts.count == 3 && parts[0] == "worktrees" && parts[2] == "HEAD"
     }
 }
 
