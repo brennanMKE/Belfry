@@ -96,9 +96,12 @@ private func batch(_ count: Int, _ request: CreateTerminalRequest = CreateTermin
         #expect(try await tier.createBatch(batch(16), for: batty).created.count == 16)
 
         let (fresh, freshProvider) = makeTier()
+        var longest = CreateTerminalRequest(purpose: .interactive)
+        longest.input = String(repeating: "x", count: BelfryProject.maxCommandBytes) + "\n"
+        #expect(longest.inputProblem == nil)
         var items = Array(repeating: CreateTerminalRequest(purpose: .interactive), count: 3)
         items[2].input = String(repeating: "x", count: CreateTerminalRequest.maxInputBytes + 1)
-        await #expect(throws: PTYProviderError.invalidRequest("terminals[2]: input must be 1 to 4096 bytes")) {
+        await #expect(throws: PTYProviderError.invalidRequest("terminals[2]: input must be 1 to \(CreateTerminalRequest.maxInputBytes) bytes")) {
             _ = try await fresh.createBatch(BatchCreateTerminalsRequest(terminals: items), for: batty)
         }
         items[2] = CreateTerminalRequest(tags: ["Not A Tag"])
@@ -154,7 +157,7 @@ private func batch(_ count: Int, _ request: CreateTerminalRequest = CreateTermin
         #expect(!LogText.terminalCreated(created.terminal).contains("hunter2"))
         #expect(!String(describing: created.terminal).contains("hunter2"))
 
-        let tooLong = String(repeating: "hunter2", count: 600)
+        let tooLong = String(repeating: "hunter2", count: CreateTerminalRequest.maxInputBytes / 7 + 1)
         do {
             _ = try await tier.create(CreateTerminalRequest(input: tooLong), for: batty)
             Issue.record("an oversized input was accepted")

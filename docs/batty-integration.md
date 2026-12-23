@@ -1245,7 +1245,7 @@ local client).
   the create permission, as for a single create.
 - **Checked up front, refused whole:** a body that isn't JSON, 0 or more than 16 items, or any item
   a single create would refuse as invalid (labels, tags, client, description, `input`), is
-  `400 invalid_request` naming the item (`terminals[2]: input must be 1 to 4096 bytes`); `input` on
+  `400 invalid_request` naming the item (`terminals[2]: input must be 1 to 8192 bytes`); `input` on
   a server whose provider can't type it is `409 conflict` (`terminals[0]: this server can't type
   input into a terminal`). Nothing is created and no token is spent.
 - **Rate, then each item:** with no token left in the creator's or the server's bucket the whole
@@ -1286,7 +1286,7 @@ local client).
 `CreateTerminalRequest.input` (single creates and batch items alike) is UTF-8 text the server
 writes to the new terminal's PTY **once**, as if typed, after the shell has started. It is never
 run in place of the shell, never passed as `-c`, never stored in `TerminalInfo` or records, and
-never logged. 1 to 4096 bytes (`CreateTerminalRequest.maxInputBytes`); include the trailing newline
+never logged. 1 to 8192 bytes (`CreateTerminalRequest.maxInputBytes`; a Project Tab command is at most 4096 bytes plus its newline); include the trailing newline
 to run it (`"make test\n"`). Needs `ServerCapability.terminalsInput` (`terminals.input`), listed
 only when the provider types input (`PTYProvider.typesInput`; `ShellProvider` does). A server
 without the token ignores `input`; a server with the token whose provider can't type input refuses

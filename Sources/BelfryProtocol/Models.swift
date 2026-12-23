@@ -550,7 +550,7 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     /// `maxInputBytes` bytes; include the newline to run it. Needs `ServerCapability.terminalsInput`.
     public var input: String?
 
-    public static let maxInputBytes = 4096
+    public static let maxInputBytes = 8192
 
     public init(workingDirectory: String? = nil, command: String? = nil, columns: Int = 80, rows: Int = 24,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:], kind: TerminalKind = .terminal,
