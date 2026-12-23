@@ -239,6 +239,13 @@ public struct LocalTier: Sendable {
         return await clientRequests.controller(of: id)
     }
 
+    /// What became of `id`'s client requests (issue 0214): every process is visible here, so no
+    /// secret; `notFound` for an unknown id.
+    public func requestState(_ id: String) async throws -> ClientRequestState {
+        _ = try await terminal(id)
+        return await clientRequests.requestState(of: id)
+    }
+
     /// The requester when `caller` is part of `terminal`: it shares the shell's session or
     /// descends from it (`ProcessAncestry.isPart`), and the shell started by the time the
     /// terminal was created, so its pid wasn't reused.

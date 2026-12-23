@@ -237,6 +237,15 @@ public final class BelfryClient: Sendable {
         }
     }
 
+    /// What became of a terminal's client requests (issue 0214): the controller as requests see
+    /// it, and the last few requests with their stages and answers, never a body. 404 for a
+    /// terminal this device may not see; a host without the route also answers 404, without a
+    /// `code`.
+    public func clientRequestState(_ id: String) async throws -> ClientRequestState {
+        let (data, _) = try await exchange(URLRequest(url: url(BelfryPaths.requests(id))), need: .signedIn)
+        return try BelfryJSON.decoder().decode(ClientRequestState.self, from: data)
+    }
+
     /// Opens a terminal stream. Closing the stream detaches; the terminal keeps running. With a
     /// token provider, a controller stream asks it for `.recentSignIn(maxAge: nil)` up front (a
     /// refused WebSocket handshake isn't retried); a refusal ends `frames` with

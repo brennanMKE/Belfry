@@ -190,6 +190,38 @@ public final class ClientRequests: Sendable {
         var recent: [String: [Date]] = [:]
         var calls: [String: KindCall] = [:]
         var kindRecent: [String: [Date]] = [:]
+        /// The last few requests per terminal (issue 0214), oldest first.
+        var history: [String: [ClientRequestRecord]] = [:]
+
+        /// Starts a record of a request, dropping the terminal's oldest past
+        /// `ClientRequestHistory.maxRecords` and the terminal changed longest ago past `maxTerminals`.
+        mutating func opened(_ id: String, kind: String, in terminal: String, _ stage: ClientRequestStage, at time: Date,
+                             answer: ClientRequestAnswer? = nil, app: String? = nil) {
+            var records = history[terminal] ?? []
+            records.append(ClientRequestRecord(id: id, kind: kind, stage: stage, answer: answer, app: app, createdAt: time,
+                                               updatedAt: time, steps: [ClientRequestStep(stage: stage, at: time)]))
+            if records.count > ClientRequestHistory.maxRecords { records.removeFirst(records.count - ClientRequestHistory.maxRecords) }
+            history[terminal] = records
+            if history.count > ClientRequestHistory.maxTerminals,
+               let stale = history.min(by: { ($0.value.last?.updatedAt ?? .distantPast) < ($1.value.last?.updatedAt ?? .distantPast) })?.key {
+                history.removeValue(forKey: stale)
+            }
+        }
+
+        /// Moves a recorded request on. Nothing for a request no longer kept or already over.
+        mutating func advanced(_ id: String, in terminal: String, _ stage: ClientRequestStage, at time: Date,
+                               answer: ClientRequestAnswer? = nil, received: Bool? = nil, reason: String? = nil, app: String? = nil) {
+            guard var records = history[terminal], let index = records.firstIndex(where: { $0.id == id }),
+                  !records[index].stage.isFinal else { return }
+            records[index].stage = stage
+            records[index].steps.append(ClientRequestStep(stage: stage, at: time))
+            records[index].updatedAt = time
+            if let answer { records[index].answer = answer }
+            if let received { records[index].received = received }
+            if let reason { records[index].reason = reason }
+            if let app { records[index].app = app }
+            history[terminal] = records
+        }
     }
 
     public struct Registration: Sendable, Hashable {
@@ -214,31 +246,40 @@ public final class ClientRequests: Sendable {
     /// Drops a stream; an `open/1` request it hasn't answered gets `noAnswer` now, a client-kind
     /// request `noAnswer` before `received` and `pending` (`detached`) after.
     public func unregister(_ registration: Registration) {
+        let time = now()
         let (continuation, ended): (CheckedContinuation<ClientRequestAnswer, Never>?, [KindCall]) = state.withLock { state in
             let ended = state.calls.values.filter { $0.stream == registration.id }
             for call in ended { state.calls.removeValue(forKey: call.call.id) }
             guard let stream = state.streams.removeValue(forKey: registration.id) else { return (nil, ended) }
             guard state.pending[stream.terminal]?.stream == registration.id else { return (nil, ended) }
-            return (state.pending.removeValue(forKey: stream.terminal)?.continuation, ended)
+            let pending = state.pending.removeValue(forKey: stream.terminal)
+            if let id = pending?.requestID {
+                state.advanced(id, in: stream.terminal, .cancelled, at: time, answer: .noAnswer, reason: "detached")
+            }
+            return (pending?.continuation, ended)
         }
         continuation?.resume(returning: .noAnswer)
         for call in ended {
             finish(call, call.received ? ClientKindResponse(answer: .pending, kind: call.call.kind, received: true, reason: .detached)
-                                       : ClientKindResponse(answer: .noAnswer, kind: call.call.kind))
+                                       : ClientKindResponse(answer: .noAnswer, kind: call.call.kind),
+                   stage: .cancelled, reason: "detached")
         }
     }
 
     /// A stream's reply. Ignored unless it is the answer to the request sent on that stream.
     public func reply(_ reply: ClientRequestReply, from registration: Registration) {
         if kindReply(reply, from: registration) { return }
-        let continuation: CheckedContinuation<ClientRequestAnswer, Never>? = state.withLock { state in
-            guard let terminal = state.streams[registration.id]?.terminal, let pending = state.pending[terminal],
-                  pending.stream == registration.id, pending.requestID == reply.id else { return nil }
-            return state.pending.removeValue(forKey: terminal)?.continuation
-        }
         let answer: ClientRequestAnswer = switch reply.answer {
         case .opened, .unsupported: reply.answer
         default: .declined
+        }
+        let time = now()
+        let continuation: CheckedContinuation<ClientRequestAnswer, Never>? = state.withLock { state in
+            guard let stream = state.streams[registration.id], let pending = state.pending[stream.terminal],
+                  pending.stream == registration.id, pending.requestID == reply.id else { return nil }
+            state.advanced(reply.id, in: stream.terminal, .answered, at: time, answer: answer,
+                           app: answer == .unsupported ? stream.advertisement.app ?? stream.clientName : nil)
+            return state.pending.removeValue(forKey: stream.terminal)?.continuation
         }
         continuation?.resume(returning: answer)
     }
@@ -287,9 +328,14 @@ public final class ClientRequests: Sendable {
             break
         }
         guard let (streamID, stream) = controller, stream.advertisement.accepts(token) else {
-            state.withLock { _ = $0.pending.removeValue(forKey: terminal) }
-            guard let stream = controller?.1 else { return (requestID, OpenLinkResponse(answer: .noClient, token: token)) }
-            return (requestID, OpenLinkResponse(answer: .unsupported, token: token, client: stream.advertisement.app ?? stream.clientName))
+            let response = controller.map {
+                OpenLinkResponse(answer: .unsupported, token: token, client: $0.1.advertisement.app ?? $0.1.clientName)
+            } ?? OpenLinkResponse(answer: .noClient, token: token)
+            state.withLock { state in
+                state.pending.removeValue(forKey: terminal)
+                state.opened(requestID, kind: token, in: terminal, .notSent, at: time, answer: response.answer, app: response.client)
+            }
+            return (requestID, response)
         }
         let request = make(requestID)
         let timer = Task { [wait, limits] in
@@ -303,11 +349,13 @@ public final class ClientRequests: Sendable {
                 guard state.streams[streamID] != nil, state.pending[terminal]?.requestID == requestID else { return false }
                 state.pending[terminal]?.stream = streamID
                 state.pending[terminal]?.continuation = continuation
+                state.opened(requestID, kind: token, in: terminal, .delivered, at: time)
                 return true
             }
             guard live else {
                 state.withLock { state in
                     if state.pending[terminal]?.requestID == requestID { state.pending.removeValue(forKey: terminal) }
+                    state.opened(requestID, kind: token, in: terminal, .notSent, at: time, answer: .noAnswer)
                 }
                 continuation.resume(returning: .noAnswer)
                 return
@@ -319,8 +367,10 @@ public final class ClientRequests: Sendable {
     }
 
     private func expire(_ requestID: String, in terminal: String) {
+        let time = now()
         let continuation: CheckedContinuation<ClientRequestAnswer, Never>? = state.withLock { state in
             guard state.pending[terminal]?.requestID == requestID else { return nil }
+            state.advanced(requestID, in: terminal, .expired, at: time, answer: .noAnswer, reason: ClientRequestCancelReason.timedOut.rawValue)
             return state.pending.removeValue(forKey: terminal)?.continuation
         }
         continuation?.resume(returning: .noAnswer)
@@ -392,10 +442,13 @@ public final class ClientRequests: Sendable {
             break
         }
         guard let (streamID, stream) = controller, stream.advertisement.accepts(kind) else {
-            state.withLock { _ = $0.calls.removeValue(forKey: requestID) }
             let response = controller.map {
                 ClientKindResponse(answer: .unsupported, kind: kind, app: $0.1.advertisement.app ?? $0.1.clientName)
             } ?? ClientKindResponse(answer: .noClient, kind: kind)
+            state.withLock { state in
+                state.calls.removeValue(forKey: requestID)
+                state.opened(requestID, kind: kind, in: terminal, .notSent, at: time, answer: response.answer, app: response.app)
+            }
             logKind(requestID, terminal, bodyBytes: bodyBytes, response)
             return .answered(response)
         }
@@ -408,11 +461,15 @@ public final class ClientRequests: Sendable {
             guard state.streams[streamID] != nil, state.calls[requestID] != nil else { return false }
             state.calls[requestID]?.stream = streamID
             state.calls[requestID]?.timer = timer
+            state.opened(requestID, kind: kind, in: terminal, .delivered, at: time)
             return true
         }
         guard live else {
             timer.cancel()
-            state.withLock { _ = $0.calls.removeValue(forKey: requestID) }
+            state.withLock { state in
+                state.calls.removeValue(forKey: requestID)
+                state.opened(requestID, kind: kind, in: terminal, .notSent, at: time, answer: .noAnswer)
+            }
             let response = ClientKindResponse(answer: .noAnswer, kind: kind)
             logKind(requestID, terminal, bodyBytes: bodyBytes, response)
             return .answered(response)
@@ -426,7 +483,7 @@ public final class ClientRequests: Sendable {
     func cancel(_ requestID: String, reason: ClientRequestCancelReason) {
         guard let call = take(requestID, cancelling: reason, if: { _ in true }) else { return }
         finish(call, ClientKindResponse(answer: call.received ? .pending : .noAnswer, kind: call.call.kind, received: call.received),
-               note: reason.rawValue)
+               stage: .cancelled, reason: reason.rawValue, note: reason.rawValue)
     }
 
     /// A timer ran out: before `received`, `noAnswer`; after, `pending` (`timedOut`). Either way
@@ -434,7 +491,8 @@ public final class ClientRequests: Sendable {
     private func expire(_ requestID: String, received: Bool) {
         guard let call = take(requestID, cancelling: .timedOut, if: { $0.received == received }) else { return }
         finish(call, received ? ClientKindResponse(answer: .pending, kind: call.call.kind, received: true, reason: .timedOut)
-                              : ClientKindResponse(answer: .noAnswer, kind: call.call.kind))
+                              : ClientKindResponse(answer: .noAnswer, kind: call.call.kind),
+               stage: .expired, reason: ClientRequestCancelReason.timedOut.rawValue)
     }
 
     /// Removes the call when `condition` holds and tells its stream `cancelled` with `reason`. The
@@ -467,12 +525,21 @@ public final class ClientRequests: Sendable {
         }
         for call in ended {
             finish(call, call.received ? ClientKindResponse(answer: .pending, kind: call.call.kind, received: true, reason: .detached)
-                                       : ClientKindResponse(answer: .noAnswer, kind: call.call.kind), note: "controlMoved")
+                                       : ClientKindResponse(answer: .noAnswer, kind: call.call.kind),
+                   stage: .cancelled, reason: ClientRequestCancelReason.controlMoved.rawValue, note: "controlMoved")
         }
     }
 
-    private func finish(_ call: KindCall, _ response: ClientKindResponse, note: String? = nil) {
+    /// Ends a call: its record reaches `stage` (with `reason`), it is logged, and its caller is
+    /// given `response`.
+    private func finish(_ call: KindCall, _ response: ClientKindResponse, stage: ClientRequestStage = .answered,
+                        reason: String? = nil, note: String? = nil) {
         call.timer?.cancel()
+        let time = now()
+        state.withLock { state in
+            state.advanced(call.call.id, in: call.terminal, stage, at: time, answer: response.answer, received: response.received,
+                           reason: reason, app: response.app)
+        }
         logKind(call.call.id, call.terminal, bodyBytes: call.bodyBytes, response, note: note)
         call.call.finish(response)
     }
@@ -501,6 +568,7 @@ public final class ClientRequests: Sendable {
                         self.expire(reply.id, received: true)
                     }
                     state.calls[reply.id] = call
+                    state.advanced(reply.id, in: call.terminal, .received, at: time, received: true)
                     deliver(.clientRequest(ClientRequest(id: reply.id, token: kind, proceed: true)))
                     return .proceeded
                 case .unsupported:
@@ -542,6 +610,13 @@ public final class ClientRequests: Sendable {
         let answer = response.answer.rawValue + (response.received ? ", received" : "")
             + (response.reason.map { " (\($0.rawValue))" } ?? "") + (note.map { ", \($0)" } ?? "")
         log(LogText.clientRequest(requestID, terminal, token: response.kind, target: "a \(bodyBytes)-byte body", answer: answer))
+    }
+
+    /// What became of `terminal`'s requests (issue 0214): its controller and last few requests.
+    public func requestState(of terminal: String) async -> ClientRequestState {
+        let controller = await controller(of: terminal)
+        return ClientRequestState(terminal: terminal, controller: controller,
+                                  requests: state.withLock { $0.history[terminal] ?? [] })
     }
 
     /// Requests of client kinds still in flight for `terminal` (tests).

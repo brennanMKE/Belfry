@@ -183,7 +183,12 @@ struct Command {
     func info() async throws -> String {
         try noExtraPositionals(1)
         let terminal = try await fetch(try terminalID(parsed.positionals.first))
-        return json ? try BelfryCLI.encode(terminal) : Format.details(terminal)
+        var requests: ClientRequestState?
+        do {
+            requests = try await client.clientRequestState(terminal.id)
+        } catch LocalTierError.unsupported, LocalTierError.notFound {}
+        if json { return try BelfryCLI.encode(TerminalDetails(terminal: terminal, clientRequests: requests)) }
+        return Format.details(terminal) + (requests.map(Format.clientRequests) ?? "")
     }
 
     func create() async throws -> String {

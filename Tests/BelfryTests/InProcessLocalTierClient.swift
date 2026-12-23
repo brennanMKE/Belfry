@@ -104,6 +104,10 @@ struct InProcessLocalTierClient: LocalTierClient {
         try await Self.map { try await tier.controller(id, secret: secret) }
     }
 
+    func clientRequestState(_ id: String) async throws -> ClientRequestState {
+        try await Self.map { try await tier.requestState(id) }
+    }
+
     func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {
         try await Self.map { try await tier.setAttention(id, attention, secret: secret) }
     }

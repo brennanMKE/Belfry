@@ -103,6 +103,24 @@ enum Format {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    /// `belfry info`'s client requests (issue 0214): who takes them and the last few, oldest first.
+    static func clientRequests(_ state: ClientRequestState) -> String {
+        let controller = state.controller
+        var lines = [controller.controlled
+            ? "client requests: \(controller.app.map(oneLine) ?? "a client without an app name") accepts "
+                + (controller.accepts.isEmpty ? "nothing" : controller.accepts.map(oneLine).joined(separator: ", "))
+            : "client requests: no client controls this terminal"]
+        if state.requests.isEmpty { lines.append("recent requests: -") } else { lines.append("recent requests:") }
+        for record in state.requests {
+            var line = "  \(record.updatedAt.formatted(.iso8601)) \(oneLine(record.kind)) \(oneLine(record.stage.rawValue))"
+            if let answer = record.answer { line += " \(oneLine(answer.rawValue))" }
+            if let reason = record.reason { line += " (\(oneLine(reason)))" }
+            if let app = record.app { line += " app \(oneLine(app))" }
+            lines.append(line + " id \(oneLine(record.id))")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     static func uptime(_ seconds: Int) -> String {
         switch seconds {
         case ..<60: "\(seconds)s"
@@ -256,5 +274,22 @@ public enum ANSI {
             }
         }
         return String(result)
+    }
+}
+
+/// `belfry info --json`: the terminal's own fields, plus `clientRequests` (issue 0214) when the
+/// server has the route. TerminalInfo itself stays as every other route sends it.
+struct TerminalDetails: Encodable {
+    var terminal: TerminalInfo
+    var clientRequests: ClientRequestState?
+
+    private enum Key: String, CodingKey {
+        case clientRequests
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        try terminal.encode(to: encoder)
+        var container = encoder.container(keyedBy: Key.self)
+        try container.encodeIfPresent(clientRequests, forKey: .clientRequests)
     }
 }

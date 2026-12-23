@@ -34,6 +34,9 @@ public protocol LocalTierClient: Sendable {
     /// `GET /v1/local/terminals/{id}/controller` (issue 0187). Throws `LocalTierError.unsupported`
     /// when the server has no such route.
     func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo
+    /// `GET /v1/terminals/{id}/requests` (issue 0214): no secret. Throws `LocalTierError.unsupported`
+    /// when the server has no such route.
+    func clientRequestState(_ id: String) async throws -> ClientRequestState
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String]
     /// `GET /v1/terminals` with every filter (issue 0109).
     func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo]
@@ -113,6 +116,9 @@ extension LocalTierClient {
     }
     public func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo {
         throw LocalTierError.unsupported(ServerCapability.clientRequests)
+    }
+    public func clientRequestState(_ id: String) async throws -> ClientRequestState {
+        throw LocalTierError.unsupported("client request state")
     }
     public func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
         throw Self.unsupported

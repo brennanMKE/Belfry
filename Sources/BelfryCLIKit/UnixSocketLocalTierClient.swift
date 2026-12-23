@@ -142,6 +142,11 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         return try Self.decode(try await exchangeResponse(request, id: id, missingRoute: .unsupported(ServerCapability.clientRequests)).0)
     }
 
+    public func clientRequestState(_ id: String) async throws -> ClientRequestState {
+        let request = HTTPClientRequest(method: .get, path: BelfryPaths.requests(Self.escape(id)), headers: headers(secret: nil))
+        return try Self.decode(try await exchangeResponse(request, id: id, missingRoute: .unsupported("client request state")).0)
+    }
+
     public func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {
         _ = try await send(.put, BelfryLocalPaths.status(Self.escape(id)), body: LocalStatusRequest(status: status),
                            secret: secret, id: id)

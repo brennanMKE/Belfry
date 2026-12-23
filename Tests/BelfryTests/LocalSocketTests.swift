@@ -115,6 +115,7 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     func clientRequest(_ id: String, _ request: ClientKindRequest, secret: String?) async throws -> ClientKindResponse {
         try await base.clientRequest(id, request, secret: secret)
     }
+    func clientRequestState(_ id: String) async throws -> ClientRequestState { try await base.clientRequestState(id) }
     func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo {
         try await base.controller(id, secret: secret)
     }

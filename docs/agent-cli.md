@@ -43,7 +43,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `capabilities` | every verb with a one-line summary; `--json` adds flags. Batty's `capabilities` is the model |
 | `help <verb>`, `<verb> --help` | usage, every flag, two or three examples. Kept short: an agent pays for each line it reads |
 | `list [--label k=v]... [--tag name]... [--client name] [--creator name] [--parent id] [--kind terminal\|pipe]` | processes; filters AND together. `--parent` keeps the terminals created with `create --as-parent` from that terminal (issue 0216). Columns add `CLIENT` (the creating app) and `TAGS` (issue 0109), and `DESCRIPTION` after `TITLE` (issue 0110) |
-| `info [id]` | one `TerminalInfo`: description, client, labels, tags, creator, controller, kind, attention, status, grid; `last controlled:` once a controller has detached (issue 0111) |
+| `info [id]` | one `TerminalInfo`: description, client, labels, tags, creator, controller, kind, attention, status, grid; `last controlled:` once a controller has detached (issue 0111); and its client requests (issue 0214, below) |
 | `create [--label k=v]... [--tag name]... [--description text] [--display name] [--controller creator-only] [--cwd dir] -- argv...` | local spawn, verbatim argv/cwd, in the host's base environment with `--env K=V`... (or the CLI's own env with `--env-inherit`) on top (issue 0207). Prints the id |
 | `output [id] [--lines N \| --bytes N] [--raw]` | recent output, plain text, through `GET /v1/terminals/{id}/output` (issue 0022): never attaches, works after exit; `--raw` writes the buffer's bytes unaltered |
 | `send [id] <text> [--enter] [--stdin]` | an `input` frame; returns after `inputAck`, which means written, not acted on |
@@ -191,8 +191,41 @@ annotate.
   taken within 10 s: nothing was done, a retry is safe), `pending` (taken, then no answer within
   `--wait`, default 60, at most 120, or the client went away: it may have been done), the caller
   check and 429 (one waiting plus four taken per terminal, 20 a minute). Ctrl-C withdraws it.
-  `--json` prints `{answer, kind, received, body?, reason?, app?}`. Wire and Batty side:
+  `--json` prints `{answer, kind, received, body?, reason?, app?}`; `answer` is the stable outcome
+  word a script branches on: `done`, `declined`, `noClient`, `unsupported`, `noAnswer` or
+  `pending` (new words may be added; treat an unknown one as a failure). Wire and Batty side:
   docs/batty-integration.md, "Client kinds".
+- `info [id]` also shows what became of the terminal's client requests (issue 0214), so a test
+  can tell `noClient` from a client that is attached but didn't list the kind. Text: a
+  `client requests:` line (`Batty/1.7.0 accepts batty/1, open/1`, or `no client controls this
+  terminal`), then `recent requests:` with one line per request, oldest first: time of its last
+  change, kind, stage, answer, `(reason)`, `app` for `unsupported`, and id. `--json` adds one key
+  to the `TerminalInfo` object (omitted when the host's Belfry predates it):
+
+  ```json
+  "clientRequests": {
+    "terminal": "t3",
+    "controller": {"controlled": true, "accepts": ["batty/1", "open/1"], "app": "Batty/1.7.0"},
+    "requests": [
+      {"id": "9f1c...", "kind": "batty/1", "stage": "answered", "answer": "done", "received": true,
+       "createdAt": "2026-12-23T10:00:01Z", "updatedAt": "2026-12-23T10:00:02Z",
+       "steps": [{"stage": "delivered", "at": "2026-12-23T10:00:01Z"},
+                 {"stage": "received", "at": "2026-12-23T10:00:01Z"},
+                 {"stage": "answered", "at": "2026-12-23T10:00:02Z"}]}
+    ]
+  }
+  ```
+
+  `controller` is `{"controlled": false, "accepts": []}` when nobody controls the terminal.
+  `stage` is `notSent` (answered without reaching a client: `noClient`, `unsupported`, or
+  `noAnswer` when the controller left as it was sent), `delivered` (waiting for `received`),
+  `received` (the server sent `proceed`; waiting for `done`), `answered` (`done`, `declined`,
+  `unsupported`, or `opened` for `open/1`), `cancelled` (`reason` `callerGone`, `controlMoved` or
+  `detached`) or `expired` (`reason` `timedOut`). `answer` is the word the requester got, absent
+  while the request is in flight. The last 8 requests per terminal are kept, `open/1` included,
+  in the host's memory only (gone when it restarts); never a request or answer body, an `open/1`
+  URL, or who asked. Any local client may read it, as it may list the terminal: no secret.
+  The route is `GET /v1/terminals/{id}/requests`.
 - `create --as-parent` (issue 0208) creates the terminal as the paired device that created the
   terminal in `BELFRY_TERMINAL_ID` (its creator, not whoever controls it now), so that device sees
   and controls it with `controlOwn` alone. It sends that terminal's status secret (else the control

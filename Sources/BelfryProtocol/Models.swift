@@ -55,6 +55,10 @@ public enum BelfryPaths {
     public static func forget(_ id: String) -> String { "\(terminals)/\(id)/forget" }
     /// GET with `TerminalOutputRequest.query`: recent output without attaching.
     public static func output(_ id: String) -> String { "\(terminals)/\(id)/output" }
+    /// GET answers `ClientRequestState` (issue 0214): who controls the terminal for client
+    /// requests and its last few requests, never a body. Whoever may see the terminal: every
+    /// local client on the local tier, a device that `canSee` it on the device API.
+    public static func requests(_ id: String) -> String { "\(terminals)/\(id)/requests" }
     /// PATCH `TerminalTagsRequest`, answered with `TerminalTagsResponse` (issue 0109). Needs the
     /// same permission as controlling the terminal: on the device API, the creating device with
     /// `controlOwn`.

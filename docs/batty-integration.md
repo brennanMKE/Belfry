@@ -405,6 +405,7 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
 | `GET /v1/terminals/{id}/output[?lines=N\|bytes=N][&format=text\|raw]` | recent output without attaching (see "Output reads"); gated like an observer attach (`404` when hidden) |
+| `GET /v1/terminals/{id}/requests` | `200 ClientRequestState`: the controller as client requests see it and the terminal's last 8 requests, never a body (issue 0214, see "Client kinds"); gated like an observer attach (`404` when hidden) |
 | `GET /v1/terminals/{id}` | `200 TerminalRecordStatus`, always: `running`, `exited`, `lost` or `unknown` (hidden reads as `unknown`); see "Terminal status and records" |
 | `GET /v1/runs`, `/v1/projects/{id}/run[...]` | running Projects (issue 0186); see "Running Projects" |
 | `POST /v1/terminals/status` with `{"ids": [...]}` | `200 {"terminals": [TerminalRecordStatus]}`, one per id in order; `400` past 256 ids |
@@ -1088,6 +1089,21 @@ the client in control and the client's answer back. Batty's `batty/1` (Batty
   status or control secret: `ClientControllerInfo {controlled, accepts, app?}`, the controller's
   advertisement without its device details, so a caller can say "your Batty is too old" before
   sending.
+- **What became of requests** (issue 0214). `GET /v1/terminals/{id}/requests`
+  (`BelfryPaths.requests`, `BelfryClient.clientRequestState(_:)`) answers `ClientRequestState
+  {terminal, controller, requests}`: `controller` is the `ClientControllerInfo` above, and
+  `requests` the terminal's last `ClientRequestHistory.maxRecords` (8) requests, oldest first, of
+  every kind including `open/1`. Each `ClientRequestRecord` has `id` (the one the client saw),
+  `kind`, `stage`, `answer` (what the requester got; absent while in flight), `received`,
+  `reason`, `app` (with `unsupported`), `createdAt`, `updatedAt` and `steps [{stage, at}]` in
+  order. Stages (`ClientRequestStage`, an open enum): `notSent` (`noClient`, `unsupported`, or
+  `noAnswer` when the controller left as it was sent), `delivered`, `received` (`proceed` sent),
+  `answered`, `cancelled` (`callerGone`, `controlMoved`, `detached`) and `expired` (`timedOut`).
+  Kept in the host's memory only, at most 256 terminals' worth; never a request or answer body,
+  an `open/1` URL or the requester. It is not part of `TerminalInfo`, which every list and every
+  device gets: it is read per terminal, by whoever may see that terminal (any local client on the
+  local tier, without a secret; on the device API a device that may observe it, else 404
+  `not_found`). A host without the route answers 404 with no `code`. `belfry info` shows it.
 - **CLI.** `belfry request <kind> [--wait seconds] [--json]` reads the body on stdin, sends it for
   `BELFRY_TERMINAL_ID` over `BELFRY_SOCKET`, prints the answer body on stdout and exits 0 for
   `done`, 1 otherwise (one line on stderr; `--json` prints the `ClientKindResponse`), 2 for a usage
@@ -1956,6 +1972,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `GET /v1/info` | → `ServerInfo` | |
 | `GET /v1/terminals[?label=k=v...][&tag=name...][&client=name]` | → `[TerminalInfo]` (every process; never secrets) | |
 | `GET /v1/terminals/{id}/output?...` | → `TerminalOutput` or raw bytes (see "Output reads") | every process |
+| `GET /v1/terminals/{id}/requests` | → `ClientRequestState` (issue 0214, see "Client kinds") | every process; no secret |
 | `POST /v1/terminals` | `CreateTerminalRequest` → `201 CreatedTerminal` | the provider's shell, as the caller |
 | `POST /v1/terminals/batch` | `BatchCreateTerminalsRequest` (≤ 512 KiB) → `201 BatchCreateTerminalsResponse` | as `POST /v1/terminals`, 1-16 items for one create-rate token; see "Batch create" |
 | `DELETE /v1/terminals/{id}` | → 204 | anyone (ending is never gated) |
@@ -3300,6 +3317,27 @@ revision of https://github.com/brennanMKE/Belfry.
   `BelfryCloseReason` constants instead of literals. A connection closed with
   `.replacedByNewerConnection` that Batty still uses means Batty had more than two open to one
   server: reconnect it once, not in a loop.
+
+- 2026-12-23 (#0214): **what became of a terminal's client requests can be read**, so a test (or
+  an agent) can tell `noClient` from a client that is attached but didn't list the kind, and see
+  each request's stages without a person: `GET /v1/terminals/{id}/requests` on the device API (a
+  device that may observe the terminal; 404 otherwise) and the local tier (any local client, no
+  secret) answers `ClientRequestState {terminal, controller, requests}`, the controller's
+  `ClientControllerInfo` and the last 8 requests (`ClientRequestRecord`: `id`, `kind`, `stage`,
+  `answer`, `received`, `reason`, `app`, `createdAt`, `updatedAt`, `steps`), see "Client kinds".
+  Never a body, an `open/1` URL or the requester; memory only. `belfry info` shows it in text and
+  adds `clientRequests` to its `--json` (the `TerminalInfo` object plus that key);
+  `TerminalInfo` itself is unchanged everywhere else. `belfry request --json`'s `answer` is
+  documented as the stable outcome word (unchanged since #0187). New: `ClientRequestState`,
+  `ClientRequestRecord`, `ClientRequestStep`, `ClientRequestStage`, `ClientRequestHistory`,
+  `BelfryPaths.requests(_:)` (BelfryProtocol); `ClientRequests.requestState(of:)`,
+  `LocalTier.requestState(_:)` (BelfryServer); `BelfryClient.clientRequestState(_:)`;
+  `LocalTierClient.clientRequestState(_:)` (BelfryCLIKit, with a default). Wire: one new
+  read-only route; the request channel's frames, routes, answers and behaviour are unchanged.
+  **Batty changes:** none required. To test `batty/1` without a person, read
+  `belfry info <id> --json` (or the route) after a `belfry request`: `controller.accepts` says
+  whether Batty listed the kind, and the request's `steps` and `answer` say how far it got. A
+  host without the route answers 404 with no `code`.
 
 ## Later: multiplexed connection
 

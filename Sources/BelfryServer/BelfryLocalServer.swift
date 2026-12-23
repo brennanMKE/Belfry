@@ -361,6 +361,9 @@ public struct BelfryLocalServer: Sendable {
                     return try TerminalOutputReader.response(try await tier.output(try Self.id(context), read))
                 }
             }
+            GET("\(BelfryPaths.terminals)/:id/requests") { _, context in
+                try await Self.respond { try BelfryServer.json(try await tier.requestState(try Self.id(context))) }
+            }
             POST(BelfryLocalPaths.terminals) { request, context in
                 try await Self.respond {
                     let client = try Self.client(request)

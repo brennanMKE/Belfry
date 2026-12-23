@@ -419,6 +419,7 @@ public struct BelfryServer: Sendable {
         let devices = self.devices
         let limiter = self.limiter
         let runs = self.runs
+        let clientRequests = self.clientRequests
         @Sendable func caller(_ context: RouteContext) throws(PTYProviderError) -> Caller {
             try Caller.resolve(Self.connectionPin(context.connection), in: devices)
         }
@@ -544,6 +545,17 @@ public struct BelfryServer: Sendable {
                     try caller.check(.observe, on: try await Self.terminal(id, in: provider))
                     let read = try TerminalOutputReader.request(fromQuery: request.string(of: request.query))
                     return try TerminalOutputReader.response(try await TerminalOutputReader.read(id, read, from: provider))
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
+            GET("\(BelfryPaths.terminals)/:id/requests") { _, context in
+                guard let id = context.params["id"] else {
+                    return try Self.json(ErrorBody(error: "missing id", code: BelfryErrorCode.invalidRequest), status: .badRequest)
+                }
+                do {
+                    try caller(context).check(.observe, on: try await Self.terminal(id, in: provider))
+                    return try Self.json(await clientRequests.requestState(of: id))
                 } catch {
                     return try Self.failure(error)
                 }
