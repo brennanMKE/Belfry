@@ -39,5 +39,17 @@ import Testing
         #expect(info.columns == Int(StreamGate.maxGridCells) && info.rows == Int(StreamGate.maxGridCells))
         try await provider.terminate(info.id, by: client)
     }
+
+    // 0203: `belfry label` printed label values as stored, so a value another client set could
+    // carry escape sequences or newlines into the caller's terminal.
+    @Test func theLabelVerbPrintsValuesOnOneLine() async throws {
+        let fixture = try await CLIFixture.make(.inProcess)
+        let created = try await fixture.create(labels: ["note": "a\u{1B}]0;pwned\u{07}\nfake=1"])
+        let env = ["BELFRY_TERMINAL_ID": created.id, "BELFRY_CONTROL_SECRET": created.secrets.control.value]
+        let updated = await fixture.run(["label", "phase=review"], env: env)
+        #expect(updated.exitCode == .ok)
+        #expect(updated.stdout.split(separator: "\n").allSatisfy { DisplayText.isSafe(String($0)) })
+        #expect(updated.stdout.split(separator: "\n").count == 2)
+    }
 }
 #endif

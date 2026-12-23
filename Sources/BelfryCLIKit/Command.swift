@@ -530,7 +530,7 @@ struct Command {
         guard !set.isEmpty || !remove.isEmpty else { throw UsageError("label needs k=v or --remove k") }
         let labels = try await client.updateLabels(id, LocalLabelsRequest(set: set, remove: remove), secret: try secret(.control))
         if json { return try BelfryCLI.encode(LocalLabelsResponse(labels: labels)) }
-        return labels.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)\n" }.joined()
+        return labels.sorted { $0.key < $1.key }.map { "\($0.key)=\(Format.oneLine($0.value))\n" }.joined()
     }
 
     /// Any local client may tag; a creator-only process needs the control secret, sent when set.
