@@ -320,9 +320,12 @@ configured). The browser UI (BelfryWeb) is unchanged. A server without it behave
   JWKS, `iss` and `aud` as configured (`azp` too when `aud` has several), `exp` in the future,
   `nbf`/`iat` not in the future (each with the skew), `sub` the owner's. **Plus** the paired device
   key and permissions as before: the token never replaces the device key.
-- **Step-up:** `POST /v1/terminals`, `DELETE /v1/terminals/{id}`, `POST .../forget` and
-  `/v1/stream?role=controller` need `auth_time` within `recentSignIn`. Listing, `/v1/device`,
-  observer streams need only a valid token. Pairing by PIN (issue 0101) needs no token, since
+- **Step-up:** every change to a terminal (`POST /v1/terminals`, `POST /v1/terminals/batch`,
+  `DELETE /v1/terminals/{id}`, `POST .../forget`, `PATCH .../tags` and `.../description`), every
+  change to a Project's run (`POST`, `PUT` and `DELETE` under `/v1/projects/{id}/run`) and
+  `/v1/stream?role=controller` need `auth_time` within `recentSignIn`. Reads need only a valid
+  token: listing, `GET /v1/terminals/{id}`, `POST /v1/terminals/status` (a read that takes its ids
+  in the body), output, `/v1/device`, `GET` on runs, `/v1/connect` and observer streams. Pairing by PIN (issue 0101) needs no token, since
   account binding applies only after pairing.
 - **Refusals** (never 403): `401` with `WWW-Authenticate: Bearer realm="Belfry", ...`
   (`BelfryAuthChallenge`): no `error` for a missing token; `error="invalid_token"` for a
@@ -344,7 +347,7 @@ configured). The browser UI (BelfryWeb) is unchanged. A server without it behave
 - **Client:** signing in is the host app's job (Batty's native sign-in); Belfry only attaches
   the token. Pass `token: BelfryTokenProvider` (`@Sendable (BelfryTokenNeed) async throws ->
   String`) to `BelfryClient(baseURL:serverPin:identity:token:)` (`BelfryPINPairing.start` takes none). It is called for every request (cache tokens), with `.signedIn`, or
-  `.recentSignIn(maxAge: nil)` for create, terminate, forget and controller streams. A REST
+  `.recentSignIn(maxAge: nil)` for the step-up routes above and controller streams. A REST
   request refused with `insufficient_user_authentication` is retried once with
   `.recentSignIn(maxAge: 600)` (the server's window): return a token from a fresh sign-in then.
   Other 401s throw `BelfryClientError.unauthorized(BelfryAuthChallenge)`; a refused stream ends
@@ -3253,6 +3256,16 @@ revision of https://github.com/brennanMKE/Belfry.
   `dumont`), never `batty`, and it carries none of the parent's labels, so it is never counted as
   a Project's terminal or typed a Project's startup command. `terminal.show` (Batty #1234) can
   open it.
+
+- 2026-12-23 (#0206): on an account-bound server, **`POST /v1/terminals/status` needs only a
+  valid token**, as `BelfryClient.terminalStatuses` has always asked (`.signedIn`). Before, the
+  gate treated every POST under `/v1/terminals` as a change, so the status read was refused with
+  `insufficient_user_authentication` once the sign-in was older than `recentSignIn`, and the
+  client's retry with `.recentSignIn(maxAge: 600)` needed a fresh sign-in. The gate now also asks
+  a recent sign-in for `PATCH .../tags` and `.../description` and for the `POST`, `PUT` and
+  `DELETE` Project-run routes, which `BelfryClient` has always asked for with
+  `.recentSignIn(maxAge: nil)` but the server accepted with any sign-in (see "Account binding").
+  Wire unchanged. **Batty changes:** none.
 
 ## Later: multiplexed connection
 

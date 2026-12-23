@@ -55,7 +55,7 @@ is the tower where bats live: Batty's terminals live in it.
 3. **Offline:** a paired device keeps working while the issuer is unreachable, until its last
    token expires. Tokens are verified with the cached JWKS (kept in the `AccountStore`, so a
    restart offline still works); no request needs the network.
-4. **Step-up:** creating or controlling a terminal (and ending or forgetting one) needs a recent
+4. **Step-up:** creating, controlling or changing a terminal (and ending or forgetting one) needs a recent
    sign-in, `auth_time` within `OIDCConfiguration.recentSignIn` (default 10 minutes); listing and
    observing need only a valid token.
 

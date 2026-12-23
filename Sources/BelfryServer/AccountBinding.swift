@@ -235,8 +235,9 @@ extension AccountError {
 }
 
 /// Runs before the stream upgrade and the routes: every request but `GET /v1/info` needs the
-/// owner's bearer token, and creating, controlling, ending or forgetting a terminal a recent
-/// sign-in. The device key is checked after this, by the routes (`Caller`).
+/// owner's bearer token, and creating, controlling, changing, ending or forgetting a terminal, or
+/// changing a Project's run, a recent sign-in. The device key is checked after this, by the routes
+/// (`Caller`).
 struct AccountGate: HTTPMiddleware {
     let account: AccountBinding
 
@@ -262,14 +263,21 @@ struct AccountGate: HTTPMiddleware {
         if path == BelfryPaths.stream {
             return BelfryServer.queryItems(query)["role"] == TerminalRole.controller.rawValue ? .recentSignIn : .signedIn
         }
-        if path.hasPrefix(BelfryPaths.terminals) {
+        if readOnlyPOSTs.contains(path) { return .signedIn }
+        if path == BelfryPaths.terminals || path.hasPrefix(BelfryPaths.terminals + "/")
+            || path.hasPrefix(projectsPrefix) {
             switch method {
-            case .post, .delete: return .recentSignIn
+            case .post, .delete, .patch, .put: return .recentSignIn
             default: return .signedIn
             }
         }
         return .signedIn
     }
+
+    /// POSTs that only read, so a request body can carry their arguments (issue 0206).
+    static let readOnlyPOSTs: Set<String> = [BelfryPaths.terminalStatus]
+
+    private static let projectsPrefix = "/v1/projects/"
 
     static func bearerToken(_ header: String?) -> String? {
         guard let header else { return nil }

@@ -11,6 +11,7 @@ import CryptoKit
 import Crypto
 #endif
 import Foundation
+import HTTPCore
 import Security
 import Synchronization
 import Testing
@@ -422,6 +423,28 @@ extension String {
         #expect(AccountGate.bearerToken("Basic abc") == nil)
         #expect(AccountGate.bearerToken(nil) == nil)
     }
+
+    /// The server asks for what `BelfryClient` asks for on every route (issue 0206).
+    @Test func readsNeedASignInAndChangesARecentOne() {
+        let reads: [(HTTPMethod, String)] = [
+            (.post, BelfryPaths.terminalStatus), (.get, BelfryPaths.terminal("t")), (.get, BelfryPaths.output("t")),
+            (.get, BelfryPaths.runs), (.get, BelfryPaths.projectRun("p")),
+        ]
+        for (method, path) in reads {
+            #expect(AccountGate.need(method: method, path: path, query: "") == .signedIn, "\(method) \(path)")
+        }
+        let changes: [(HTTPMethod, String)] = [
+            (.post, BelfryPaths.terminals), (.post, BelfryPaths.terminalsBatch), (.post, BelfryPaths.forget("t")),
+            (.delete, BelfryPaths.terminal("t")),
+            (.patch, BelfryPaths.tags("t")), (.patch, BelfryPaths.description("t")),
+            (.post, BelfryPaths.projectRun("p")), (.delete, BelfryPaths.projectRun("p")),
+            (.post, BelfryPaths.runMembers("p")), (.put, BelfryPaths.runArrangement("p")),
+            (.post, BelfryPaths.runSlotRestart("p", "s")), (.delete, BelfryPaths.runSlot("p", "s")),
+        ]
+        for (method, path) in changes {
+            #expect(AccountGate.need(method: method, path: path, query: "") == .recentSignIn, "\(method) \(path)")
+        }
+    }
 }
 
 /// The tokens a host app would hand out: a stale sign-in until a fresh one is asked for.
@@ -531,6 +554,30 @@ final class TokenSource: Sendable {
             await #expect(throws: BelfryClientError.unauthorized(stepUp)) { try await stale.terminate(created.id) }
             await #expect(throws: BelfryClientError.unauthorized(stepUp)) { try await stale.forget(created.id) }
             try await client.terminate(created.id)
+        }
+    }
+
+    @Test func anOldSignInReadsStatusesButCantCreateOrChange() async throws {
+        let issuer = FakeIssuer(clock: clock)
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], account: issuer.boundBinding()) { server in
+            let created = try await server.client(book, token: TokenSource(issuer: issuer).provider)
+                .create(CreateTerminalRequest(command: "echo"))
+            let stuck: BelfryTokenProvider = { _ in issuer.token { $0["auth_time"] = clock.now.timeIntervalSince1970 - 3600 } }
+            let stale = server.client(book, token: stuck)
+            let statuses = try await stale.terminalStatuses([created.id, "missing"])
+            #expect(statuses.map(\.id) == [created.id, "missing"])
+            #expect(statuses.first?.state != .unknown)
+            #expect(statuses.last == .unknown("missing"))
+
+            let stepUp = BelfryAuthChallenge(error: .insufficientUserAuthentication, description: "this needs a recent sign-in",
+                                             maxAge: 600)
+            await #expect(throws: BelfryClientError.unauthorized(stepUp)) {
+                _ = try await stale.create(CreateTerminalRequest(command: "echo"))
+            }
+            await #expect(throws: BelfryClientError.unauthorized(stepUp)) {
+                _ = try await stale.updateTags(created.id, add: ["x"])
+            }
         }
     }
 
