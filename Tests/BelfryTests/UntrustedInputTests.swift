@@ -3,6 +3,7 @@
 #if os(macOS)
 @testable import BelfryProtocol
 @testable import BelfryServer
+import BelfryShell
 import Foundation
 import Testing
 
@@ -26,6 +27,17 @@ import Testing
         try Data(file.utf8).write(to: folder.url.appendingPathComponent("com.example.full.json"))
         let store = try DocumentStore(folder: folder.url, log: DocumentLogLines().log)
         #expect(await store.collectionNames.isEmpty)
+    }
+
+    // 0202: a create could ask for a grid of 65535 x 65535, which a resize is refused.
+    @Test func aCreatedGridIsHeldToTheResizeLimit() async throws {
+        let provider = ShellProvider(configuration: .init(shell: "/bin/sh", loginShell: false, environment: ["PATH": "/usr/bin:/bin"],
+                                                          homeDirectory: NSTemporaryDirectory(), terminateGrace: .milliseconds(200)))
+        let client = ClientIdentity(deviceName: "test")
+        let info = try await provider.create(CreateTerminalRequest(command: "cat", columns: 65535, rows: 65535,
+                                                                   pixelWidth: 65535, pixelHeight: 65535), for: client)
+        #expect(info.columns == Int(StreamGate.maxGridCells) && info.rows == Int(StreamGate.maxGridCells))
+        try await provider.terminate(info.id, by: client)
     }
 }
 #endif

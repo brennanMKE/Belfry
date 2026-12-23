@@ -173,7 +173,8 @@ public actor ShellProvider: LocalPTYProvider {
         try checkHandingOff()
         try checkCapacity()
         let id = Self.makeID()
-        let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80), rows: Self.clamp(request.rows, default: 24),
+        let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80, max: StreamGate.maxGridCells),
+                                rows: Self.clamp(request.rows, default: 24, max: StreamGate.maxGridCells),
                                 pixelWidth: Self.clamp(request.pixelWidth, default: 0),
                                 pixelHeight: Self.clamp(request.pixelHeight, default: 0))
         let shellName = (configuration.shell as NSString).lastPathComponent
@@ -326,7 +327,8 @@ public actor ShellProvider: LocalPTYProvider {
         } else {
             id = Self.makeID()
         }
-        let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80), rows: Self.clamp(request.rows, default: 24),
+        let grid = TerminalGrid(columns: Self.clamp(request.columns, default: 80, max: StreamGate.maxGridCells),
+                                rows: Self.clamp(request.rows, default: 24, max: StreamGate.maxGridCells),
                                 pixelWidth: Self.clamp(request.pixelWidth, default: 0),
                                 pixelHeight: Self.clamp(request.pixelHeight, default: 0))
         let secrets = ProcessSecrets.generate()
@@ -1028,8 +1030,8 @@ public actor ShellProvider: LocalPTYProvider {
         return nil
     }
 
-    private static func clamp(_ value: Int, default fallback: UInt16) -> UInt16 {
-        value > 0 ? UInt16(min(value, Int(UInt16.max))) : fallback
+    private static func clamp(_ value: Int, default fallback: UInt16, max limit: UInt16 = .max) -> UInt16 {
+        value > 0 ? UInt16(min(value, Int(limit))) : fallback
     }
 
     /// The request's folder, with a leading `~` meaning this host's home: a client can't know

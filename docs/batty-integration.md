@@ -2888,6 +2888,11 @@ revision of https://github.com/brennanMKE/Belfry.
   Source: a new `DataFrame.DecodeError` case breaks an exhaustive `switch` over it. **Batty
   changes:** none needed.
 
+- 2026-12-22 (#0202): `ShellProvider` holds a created terminal's `columns` and `rows` to
+  `StreamGate.maxGridCells` (4096), as a `resize` already was; a larger size is lowered, not
+  refused, and `TerminalInfo` and `geometry` report the grid used. Wire and source: unchanged.
+  **Batty changes:** none.
+
 ## Later: multiplexed connection
 
 Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and
