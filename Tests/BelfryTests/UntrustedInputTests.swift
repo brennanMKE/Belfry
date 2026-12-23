@@ -16,5 +16,16 @@ import Testing
             #expect(DisplayText.isSafe(line), "\(line.debugDescription)")
         }
     }
+
+    // 0201: a collection file at the largest revision loaded, and the next write trapped on
+    // `revision += 1`.
+    @Test func aDocumentCollectionAtTheLastRevisionIsMovedAside() async throws {
+        let folder = try DocumentFolder()
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let file = #"{"formatVersion":1,"collection":"com.example.full","revision":\#(UInt64.max),"documents":{},"deleted":{}}"#
+        try Data(file.utf8).write(to: folder.url.appendingPathComponent("com.example.full.json"))
+        let store = try DocumentStore(folder: folder.url, log: DocumentLogLines().log)
+        #expect(await store.collectionNames.isEmpty)
+    }
 }
 #endif

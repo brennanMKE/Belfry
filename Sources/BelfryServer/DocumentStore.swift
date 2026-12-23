@@ -356,7 +356,8 @@ public actor DocumentStore {
     private static func read(_ url: URL, collection: String, limits: DocumentLimits) -> StoredCollection? {
         guard let data = try? Data(contentsOf: url), !JSONNesting.exceeds(data, depth: limits.depth),
               let stored = try? BelfryJSON.decoder().decode(StoredCollection.self, from: data),
-              stored.formatVersion == formatVersion, stored.collection == collection else { return nil }
+              stored.formatVersion == formatVersion, stored.collection == collection,
+              stored.revision < UInt64(Int64.max) else { return nil }
         return stored
     }
 
