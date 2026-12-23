@@ -61,7 +61,7 @@ struct InputGate: Sendable {
             switch segment.kind {
             case .outside:
                 if outsideFits {
-                    emit(data[segment.range], into: &outcome.write, paste: false)
+                    emit(data, segment.range, into: &outcome.write, paste: false)
                     queued += segment.range.count
                 } else {
                     outcome.refusedInput = true
@@ -75,8 +75,8 @@ struct InputGate: Sendable {
                 let rest = completes ? Data(Self.pasteStart.dropFirst(reached).prefix(carried - reached)) : Self.pasteStart.prefix(carried)
                 if queued + maxPaste <= limit {
                     paste = .admitted
-                    emit(rest, into: &outcome.write, paste: true)
-                    emit(data[segment.range], into: &outcome.write, paste: true)
+                    emit([UInt8](rest), 0..<rest.count, into: &outcome.write, paste: true)
+                    emit(data, segment.range, into: &outcome.write, paste: true)
                     queued += rest.count + segment.range.count
                 } else {
                     paste = .refused
@@ -84,14 +84,14 @@ struct InputGate: Sendable {
                     if reached > 0, completes {
                         // Part of the marker already reached the program: `emit` finishes it as an
                         // empty paste.
-                        emit(rest, into: &outcome.write, paste: false)
-                        emit(data[0..<(Self.pasteStart.count - carried)], into: &outcome.write, paste: false)
+                        emit([UInt8](rest), 0..<rest.count, into: &outcome.write, paste: false)
+                        emit(data, 0..<(Self.pasteStart.count - carried), into: &outcome.write, paste: false)
                     }
                 }
                 if segment.closes { paste = .none }
             case .pasteRest:
                 if paste == .admitted {
-                    emit(data[segment.range], into: &outcome.write, paste: true)
+                    emit(data, segment.range, into: &outcome.write, paste: true)
                     queued += segment.range.count
                 } else if !segment.range.isEmpty {
                     outcome.droppedPaste = true
@@ -109,7 +109,7 @@ struct InputGate: Sendable {
     /// paste is open). Forgets any partial marker.
     mutating func controllerChanged() -> Data {
         var close = Data()
-        if program.paste { emit(Self.pasteEnd, into: &close, paste: false) }
+        if program.paste { emit([UInt8](Self.pasteEnd), 0..<Self.pasteEnd.count, into: &close, paste: false) }
         paste = .none
         matched = 0
         matchedLast = 0
@@ -120,19 +120,20 @@ struct InputGate: Sendable {
     /// Appends `bytes` and follows them as the program reads them. Bytes outside an admitted
     /// paste can still spell a start marker, around input that was refused; the paste they open is
     /// closed right away.
-    private mutating func emit(_ bytes: some Collection<UInt8>, into out: inout Data, paste allowed: Bool) {
-        var from = bytes.startIndex
-        var index = bytes.startIndex
-        while index != bytes.endIndex {
-            let event = program.step(bytes[index])
-            index = bytes.index(after: index)
-            guard event == .start, !allowed else { continue }
-            out.append(contentsOf: bytes[from..<index])
-            out.append(Self.pasteEnd)
-            for byte in Self.pasteEnd { _ = program.step(byte) }
-            from = index
+    private mutating func emit(_ bytes: [UInt8], _ range: Range<Int>, into out: inout Data, paste allowed: Bool) {
+        bytes.withUnsafeBufferPointer { buffer in
+            var from = range.lowerBound
+            var index = range.lowerBound
+            while let (after, event) = program.advance(buffer, from: index, to: range.upperBound) {
+                index = after
+                guard event == .start, !allowed else { continue }
+                out.append(contentsOf: buffer[from..<index])
+                out.append(Self.pasteEnd)
+                for byte in Self.pasteEnd { _ = program.step(byte) }
+                from = index
+            }
+            out.append(contentsOf: buffer[from..<range.upperBound])
         }
-        out.append(contentsOf: bytes[from..<index])
     }
 
     // MARK: - Scanning
@@ -143,6 +144,22 @@ struct InputGate: Sendable {
         var last: UInt8
 
         enum Event { case start, end }
+
+        /// Steps through `bytes[from..<to]` up to the next marker: the index just past it and which
+        /// it was, or nil once all are read. Skips to the next ESC while nothing is matched.
+        mutating func advance(_ bytes: UnsafeBufferPointer<UInt8>, from: Int, to end: Int) -> (Int, Event)? {
+            var index = from
+            while index < end {
+                if matched == 0 {
+                    guard let base = bytes.baseAddress, let found = memchr(base + index, 0x1b, end - index) else { return nil }
+                    index = base.distance(to: found.assumingMemoryBound(to: UInt8.self))
+                }
+                let event = step(bytes[index])
+                index += 1
+                if let event { return (index, event) }
+            }
+            return nil
+        }
 
         mutating func step(_ byte: UInt8) -> Event? {
             let restart = byte == 0x1b ? 1 : 0
@@ -194,22 +211,25 @@ struct InputGate: Sendable {
         var scan = start
         var segments: [Segment] = []
         var current = Segment(kind: start.paste ? .pasteRest : .outside, range: 0..<0)
-        for index in data.indices {
-            switch scan.step(data[index]) {
-            case .start:
-                let markerStart = index + 1 - pasteStart.count
-                current.range = current.range.lowerBound..<max(current.range.lowerBound, markerStart)
-                if !current.range.isEmpty { segments.append(current) }
-                current = Segment(kind: .pasteStart(carried: max(0, -markerStart)), range: max(0, markerStart)..<index + 1)
-            case .end:
-                current.range = current.range.lowerBound..<index + 1
-                current.closes = true
-                segments.append(current)
-                current = Segment(kind: .outside, range: index + 1..<index + 1)
-            case nil:
-                current.range = current.range.lowerBound..<index + 1
+        data.withUnsafeBufferPointer { buffer in
+            var index = 0
+            while let (after, event) = scan.advance(buffer, from: index, to: buffer.count) {
+                index = after
+                switch event {
+                case .start:
+                    let markerStart = index - pasteStart.count
+                    current.range = current.range.lowerBound..<max(current.range.lowerBound, markerStart)
+                    if !current.range.isEmpty { segments.append(current) }
+                    current = Segment(kind: .pasteStart(carried: max(0, -markerStart)), range: max(0, markerStart)..<index)
+                case .end:
+                    current.range = current.range.lowerBound..<index
+                    current.closes = true
+                    segments.append(current)
+                    current = Segment(kind: .outside, range: index..<index)
+                }
             }
         }
+        current.range = current.range.lowerBound..<data.count
         if !current.range.isEmpty || current.kind != .outside { segments.append(current) }
         return (segments, scan)
     }
