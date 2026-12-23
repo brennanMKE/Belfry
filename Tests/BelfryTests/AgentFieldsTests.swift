@@ -41,7 +41,8 @@ import Testing
         #expect(throws: StreamFrame.DecodeError.malformed(17)) { try StreamFrame(decoding: Data([17])) }
         #expect(throws: StreamFrame.DecodeError.malformed(18)) { try StreamFrame(decoding: Data([18])) }
         #expect(throws: StreamFrame.DecodeError.malformed(19)) { try StreamFrame(decoding: Data([19])) }
-        #expect(throws: StreamFrame.DecodeError.unknownType(20)) { try StreamFrame(decoding: Data([20])) }
+        #expect(throws: StreamFrame.DecodeError.malformed(20)) { try StreamFrame(decoding: Data([20])) }
+        #expect(throws: StreamFrame.DecodeError.unknownType(21)) { try StreamFrame(decoding: Data([21])) }
     }
 
     @Test func gateTreatsSequencedInputAndCloseInputAsControllerFrames() {

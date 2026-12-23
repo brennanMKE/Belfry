@@ -409,6 +409,7 @@ public struct BelfryServer: Sendable {
             + (provider.typesInput ? [ServerCapability.terminalsInput] : [])
             + (provider.restoresModes ? [ServerCapability.streamModes] : [])
             + (provider.reportsInputProgress ? [ServerCapability.streamInputProgress] : [])
+            + (provider.reportsControl ? [ServerCapability.streamControl] : [])
     }
 
     func makeRouter() throws -> Router {

@@ -570,7 +570,8 @@ Server to client, always in this order:
    group `foregroundPid`, the full new `labels`, the full new `tags` and/or the `description` changed; JSON, nil fields unchanged,
    a cleared description is `"descriptionCleared": true`), `status(TerminalStatusReport)` (attention or
    status changed; JSON `{attention, status}`, the full current values), `inputAck(seq)` (to the
-   sender only), `role(TerminalRole)` (this client's role changed),
+   sender only), `role(TerminalRole)` (this client's role changed), `control(TerminalControl)`
+   (the terminal's controller was set, replaced or went away; see "Controller changes"),
    `exited(code, runtimeMilliseconds)`, `error(String)`.
 
 Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 5, `role` 6,
@@ -578,7 +579,8 @@ Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 
 `closeInput` 13, `status` 14, `replayPosition` 15 (sent only to a client that asked), `refusal`
 16 (just before a refusal's `error` frame, issue 0087), `clientRequest` 17 (server to the
 controller only, for a token it listed) and `clientReply` 18 (its answer), see "Client requests"
-(issue 0168), `inputProgress` 19 (server to a controller, once on attach; issue 0192). Kinds are only ever added, never renumbered; **a client skips a kind
+(issue 0168), `inputProgress` 19 (server to a controller, once on attach; issue 0192), `control` 20 (server to
+every stream but the new controller's, when the controller changes; issue 0194). Kinds are only ever added, never renumbered; **a client skips a kind
 it doesn't know** (`BelfryStream` does; the web UI does), **and a frame whose payload it can't
 decode** (`StreamFrame.DecodeError.malformed`: a JSON payload it can't read, a role it doesn't
 know; `BelfryStream` does since issue 0164, logging only the frame type). Neither ends the
@@ -857,6 +859,27 @@ on this terminal from earlier streams: the same device key, or the same local cl
 
 API: `StreamFrame.inputProgress(InputProgress)`, `TerminalAttachment.inputProgress` (default nil),
 `PTYProvider.reportsInputProgress`.
+
+### Controller changes (issue 0194)
+
+When a terminal's controller is set, replaced or goes away, every attached stream gets a
+`control` frame (kind 20), JSON `TerminalControl {controller?, controlledBy?}`: the same values
+as `TerminalInfo.controller` (display name) and `controlledBy` (`TerminalCreator`) now hold.
+Both absent (`{}`) means nobody controls the terminal.
+
+- **Set or replaced:** a controller attach sends it to every stream already attached, observers
+  and a demoted old controller alike (after its `role(observer)`). The new controller's own
+  stream doesn't get one: its attach makes it the controller.
+- **Gone:** the controller's stream ending (a detach, a client that fell behind) or
+  a local-tier release (`BelfryLocalPaths.release`, `belfry disconnect`) sends `{}` to every stream
+  left.
+- Not sent on attach: a new stream reads the controller from `TerminalInfo`. Not sent when the
+  terminal ends or the host hands off; those streams end.
+- **Support check.** `ServerCapability.streamControl` (`"stream.control"`). Older servers send
+  nothing when control changes; older clients skip the kind.
+
+API: `StreamFrame.control(TerminalControl)`, `TerminalControl` (`uncontrolled`, `isControlled`),
+`PTYProvider.reportsControl` (default false).
 
 ### Output kept (issue 0192)
 
@@ -3161,6 +3184,15 @@ revision of https://github.com/brennanMKE/Belfry.
   `EndedTerminalRetention.cuts(_:)` and `Cuts`; `maxTotalBytes` defaults to 256 MiB. Wire:
   unchanged. **Batty changes:** none needed; an ended terminal's `output` and `since` now reach
   as far back as a running one's.
+
+- 2026-12-23 (#0194): **observers hear controller changes**; see "Controller changes". A new
+  **`control` frame (kind 20)**, JSON `{controller?, controlledBy?}` (`{}`: nobody controls),
+  goes to every attached stream but the new controller's when the terminal's controller is set,
+  replaced or goes away (detach, release, a controller that fell behind).
+  `ServerCapability.streamControl`. New API: `TerminalControl`, `StreamFrame.control`,
+  `PTYProvider.reportsControl` (default false). Source: a new `StreamFrame` case breaks an
+  exhaustive `switch` over it. **Batty changes:** on `control`, update the terminal's controller
+  and `controlledBy` (and whether it may take control) from the frame.
 
 ## Later: multiplexed connection
 

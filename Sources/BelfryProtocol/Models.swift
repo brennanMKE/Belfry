@@ -83,6 +83,9 @@ public enum ServerCapability {
     public static let streamModes = "stream.modes"
     /// A controller's attach gets an `.inputProgress` frame after `.replayEnd` (issue 0192).
     public static let streamInputProgress = "stream.inputProgress"
+    /// Every attached stream but the new controller's gets a `.control` frame when the
+    /// terminal's controller is set, replaced or goes away (issue 0194).
+    public static let streamControl = "stream.control"
     /// `logs/1` `show` honours `LogShowParams.until`. Listed only alongside a `logs/1` entry.
     public static let logsShowUntil = "logs.showUntil"
     /// A `git/1` `status` subscription takes `GitService.Request.rescan`. Listed only alongside a

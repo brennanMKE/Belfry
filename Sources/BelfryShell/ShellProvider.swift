@@ -298,6 +298,7 @@ public actor ShellProvider: LocalPTYProvider {
         attachment.outlet.finish()
         Self.releaseControl(&session)
         Self.updateCounts(&session)
+        announceControl(in: &session)
         if session.attachments.isEmpty {
             session.ticker?.cancel()
             session.ticker = nil
@@ -515,6 +516,8 @@ public actor ShellProvider: LocalPTYProvider {
 
     public nonisolated var reportsInputProgress: Bool { true }
 
+    public nonisolated var reportsControl: Bool { true }
+
     public nonisolated var outputKeptBytes: Int? { configuration.scrollbackLimit }
 
     public nonisolated var keepsTerminalRecords: Bool { configuration.records?.url != nil }
@@ -610,6 +613,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.info.controller = client.deviceName
             session.info.controlledBy = client.creator
             session.info.lastControlledAt = nil
+            announceControl(in: &session)
         }
         session.attachments[attachment.id] = attachment
         Self.updateCounts(&session)
@@ -988,6 +992,7 @@ public actor ShellProvider: LocalPTYProvider {
         let wasController = session.controller == attachment
         if wasController { Self.releaseControl(&session) }
         Self.updateCounts(&session)
+        if wasController { announceControl(in: &session) }
         if session.attachments.isEmpty {
             session.ticker?.cancel()
             session.ticker = nil
@@ -1211,14 +1216,26 @@ public actor ShellProvider: LocalPTYProvider {
 
     /// Delivers a frame; an attachment whose client fell behind is cut off and dropped.
     private func send(_ frame: StreamFrame, to ids: [UUID], in session: inout Session) {
+        var released = false
         for id in ids {
             guard let attachment = session.attachments[id], attachment.outlet.yield(frame) == .overflowed else { continue }
             session.attachments[id] = nil
-            if session.controller == id { Self.releaseControl(&session) }
+            if session.controller == id {
+                Self.releaseControl(&session)
+                released = true
+            }
             Self.updateCounts(&session)
             let terminal = session.info.id
             logger.notice("dropped an attachment to \(terminal, privacy: .public): its client fell behind")
         }
+        if released { announceControl(in: &session) }
+    }
+
+    /// Tells every attached stream who controls the terminal now (issue 0194). A new controller
+    /// isn't attached yet when this runs, so only the others hear of it.
+    private func announceControl(in session: inout Session) {
+        let control = TerminalControl(controller: session.info.controller, controlledBy: session.info.controlledBy)
+        send(.control(control), to: Array(session.attachments.keys), in: &session)
     }
 
     /// Drops the controller, if any, closing a paste it left open, and stamps `lastControlledAt`

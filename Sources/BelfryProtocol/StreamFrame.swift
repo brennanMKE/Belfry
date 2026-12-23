@@ -93,6 +93,24 @@ public struct ReplayPosition: Sendable, Hashable, Codable {
     }
 }
 
+/// Who controls the terminal now (issue 0194): `TerminalInfo.controller` and `controlledBy`. Both
+/// nil when nobody does.
+public struct TerminalControl: Sendable, Hashable, Codable {
+    /// The controller's display name.
+    public var controller: String?
+    public var controlledBy: TerminalCreator?
+
+    public init(controller: String? = nil, controlledBy: TerminalCreator? = nil) {
+        self.controller = controller
+        self.controlledBy = controlledBy
+    }
+
+    /// Nobody controls the terminal.
+    public static let uncontrolled = TerminalControl()
+
+    public var isControlled: Bool { controller != nil || controlledBy != nil }
+}
+
 /// How far a client's `sequencedInput` from earlier streams got (issue 0192), sent to a
 /// controller once on attach. Counts the same client: the same device key, or the same local
 /// client name. Nil fields: no such input reached this terminal.
@@ -267,11 +285,14 @@ public enum StreamFrame: Sendable, Equatable {
     /// Server → client: how far this client's earlier `sequencedInput` got, once, to a controller
     /// on attach, after `.replayEnd` (issue 0192). JSON.
     case inputProgress(InputProgress)
+    /// Server → client: the terminal's controller was set, replaced or went away (issue 0194).
+    /// Sent to every attached stream but the new controller's own. JSON.
+    case control(TerminalControl)
 
     enum Kind: UInt8 {
         case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd, metadata
         case sequencedInput, inputAck, closeInput, status, replayPosition, refusal
-        case clientRequest, clientReply, inputProgress
+        case clientRequest, clientReply, inputProgress, control
     }
 
     public enum DecodeError: Error, Equatable {
@@ -340,6 +361,9 @@ public enum StreamFrame: Sendable, Equatable {
         case .inputProgress(let progress):
             data.append(Kind.inputProgress.rawValue)
             data.append((try? BelfryJSON.encoder().encode(progress)) ?? Data("{}".utf8))
+        case .control(let control):
+            data.append(Kind.control.rawValue)
+            data.append((try? BelfryJSON.encoder().encode(control)) ?? Data("{}".utf8))
         }
         return data
     }
@@ -420,6 +444,11 @@ public enum StreamFrame: Sendable, Equatable {
                 throw .malformed(first)
             }
             self = .inputProgress(progress)
+        case .control:
+            guard let control = try? BelfryJSON.decoder().decodeUntrusted(TerminalControl.self, from: payload) else {
+                throw .malformed(first)
+            }
+            self = .control(control)
         }
     }
 

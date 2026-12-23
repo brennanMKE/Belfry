@@ -199,6 +199,9 @@ public protocol PTYProvider: Sendable {
     /// True when controller attachments carry `inputProgress`, so the server advertises
     /// `ServerCapability.streamInputProgress`. The default is false.
     var reportsInputProgress: Bool { get }
+    /// True when attachments get `.control` frames when the controller changes, so the server
+    /// advertises `ServerCapability.streamControl`. The default is false.
+    var reportsControl: Bool { get }
     /// How much of each terminal's newest output is kept for replay (`ServerInfo.outputKeptBytes`).
     /// The default is nil.
     var outputKeptBytes: Int? { get }
@@ -246,6 +249,8 @@ extension PTYProvider {
     public var restoresModes: Bool { false }
 
     public var reportsInputProgress: Bool { false }
+
+    public var reportsControl: Bool { false }
 
     public var outputKeptBytes: Int? { nil }
 }
@@ -342,7 +347,7 @@ public protocol TerminalAttachment: Sendable {
     /// Attention and status at attach, sent after `.geometry` when non-nil. Nil when neither is set.
     var statusReport: TerminalStatusReport? { get }
     /// Live frames after attach: `.output`, `.geometry`, `.metadata`, `.status`, `.inputAck` (to the
-    /// sender only), `.role`, `.exited`, `.error`. Finishes
+    /// sender only), `.role`, `.control`, `.exited`, `.error`. Finishes
     /// when the terminal exits or the attachment ends. Replay frames here are dropped. Bound it
     /// (`FrameOutlet`), so a client that stops reading can't make the server hold output without limit.
     var frames: AsyncStream<StreamFrame> { get }
@@ -375,7 +380,7 @@ public enum StreamGate {
     /// Whether a provider's live frame may go to the client.
     public static func isLiveServerFrame(_ frame: StreamFrame) -> Bool {
         switch frame {
-        case .output, .geometry, .metadata, .exited, .role, .error, .inputAck, .status: true
+        case .output, .geometry, .metadata, .exited, .role, .error, .inputAck, .status, .control: true
         case .replay, .replayEnd, .replayPosition, .refusal, .input, .resize, .sequencedInput, .closeInput,
              .clientRequest, .clientReply, .inputProgress: false
         }
