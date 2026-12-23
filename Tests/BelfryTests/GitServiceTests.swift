@@ -382,7 +382,8 @@ final class ScriptedRunner: CommandRunner, @unchecked Sendable {
         let clock = ManualDataClock()
         let (events, sink) = AsyncStream<String>.makeStream()
         let workTime = LockedValue<Duration>(.zero)
-        let schedule = ScanSchedule(clock: clock, gate: ScanGate(limit: 4), debounce: .milliseconds(400), minimumSpacing: .seconds(1))
+        let schedule = ScanSchedule(clock: clock, gate: ScanGate(limit: 4), debounce: .milliseconds(400), minimumSpacing: .seconds(1),
+                                    maximumWait: .seconds(2))
         let scheduler = ScanScheduler(schedule: schedule) { _ in
             sink.yield("start \(clock.now)")
             let took = workTime.withLock { $0 }
@@ -411,16 +412,50 @@ final class ScriptedRunner: CommandRunner, @unchecked Sendable {
         #expect(await clock.sleepers(where: { $0 == [.seconds(7)] }) == [.seconds(7)])
         workTime.withLock { $0 = .zero }
 
-        // A change just before then pushes the run to 400 ms after it.
+        // A change just before then doesn't push the run: the burst began 2 s (its maximum wait) ago.
         clock.advance(by: .milliseconds(2900))
         await scheduler.changed()
         clock.advance(by: .milliseconds(100))
-        #expect(await clock.sleepers(where: { $0 == [.milliseconds(7300)] }) == [.milliseconds(7300)])
+        #expect(await log.next() == "start \(Duration.seconds(7))")
+        #expect(await log.next() == "end")
+
+        // A burst that began at the run is held to the spacing, and a change near its end pushes
+        // it by the 400 ms debounce.
+        await scheduler.changed()
+        #expect(await clock.sleepers(where: { $0 == [.seconds(8)] }) == [.seconds(8)])
+        clock.advance(by: .milliseconds(900))
+        await scheduler.changed()
+        clock.advance(by: .milliseconds(100))
+        #expect(await clock.sleepers(where: { $0 == [.milliseconds(8300)] }) == [.milliseconds(8300)])
         clock.advance(by: .milliseconds(300))
-        #expect(await log.next() == "start \(Duration.milliseconds(7300))")
+        #expect(await log.next() == "start \(Duration.milliseconds(8300))")
         #expect(await log.next() == "end")
         await scheduler.stop()
         #expect(await clock.sleepers(where: { $0.isEmpty }).isEmpty)
+    }
+
+    /// Changes every 100 ms for 10 s: each burst is scanned 1 s after its first change (#0234).
+    @Test func changesThatNeverGoQuietAreScannedAtTheMaximumWait() async throws {
+        let clock = ManualDataClock()
+        let (events, sink) = AsyncStream<Duration>.makeStream()
+        let schedule = ScanSchedule(clock: clock, gate: ScanGate(limit: 4), debounce: .milliseconds(400),
+                                    minimumSpacing: .seconds(1), maximumWait: .seconds(1))
+        let scheduler = ScanScheduler(schedule: schedule) { _ in sink.yield(clock.now) }
+        var log = events.makeAsyncIterator()
+        await scheduler.start()
+        #expect(await log.next() == .zero)
+        var scans: [Duration] = []
+        for step in 1...100 {
+            if step > 1 { _ = await clock.sleepers() }
+            clock.advance(by: .milliseconds(100))
+            if step > 1, step % 10 == 1, let scan = await log.next() { scans.append(scan) }
+            await scheduler.changed()
+        }
+        #expect(scans == (1...9).map { .milliseconds($0 * 1000 + 100) })
+        _ = await clock.sleepers()
+        await scheduler.stop()
+        sink.finish()
+        #expect(await log.next() == nil)
     }
 
     @Test func theGateRunsAtMostItsLimitInOrderAndSkipsCancelledWaiters() async throws {

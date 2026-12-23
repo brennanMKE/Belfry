@@ -14,7 +14,8 @@ import Foundation
 /// Each snapshot is a `GitStatusUpdate`, sent when the state changes: `loading` first, then
 /// `notARepository`, `scanFailed` with a `GitScanFailure`, or `snapshot` with a
 /// `GitRepositoryStatus`. The server watches the working tree and rescans after a change has been
-/// quiet for `debounceMilliseconds`, with scans of one repository started at least
+/// quiet for `debounceMilliseconds`, or `maxDebounceMilliseconds` after the first change of a burst
+/// that doesn't go quiet, with scans of one repository started at least
 /// max(`minimumScanSpacingSeconds`, twice the last scan's duration) apart. A scan is killed after
 /// `scanTimeoutSeconds`; at most `maxConcurrentScans` run at once on a server. Every git call
 /// uses `--no-optional-locks`, so a scan never takes `index.lock`.
@@ -61,6 +62,8 @@ public enum GitService {
     /// The most `git status` output read; past it the scan fails `outputTooLarge`.
     public static let maxPorcelainBytes = 16 << 20
     public static let debounceMilliseconds = 400
+    /// The longest changes that never go quiet defer a scan, from the first of them.
+    public static let maxDebounceMilliseconds = 1_000
     public static let minimumScanSpacingSeconds = 1
     public static let scanTimeoutSeconds = 10
     public static let maxConcurrentScans = 4

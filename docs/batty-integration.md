@@ -3123,6 +3123,10 @@ revision of https://github.com/brennanMKE/Belfry.
   additive; a client that doesn't know it treats it as a `conflict`. **Batty changes:** none
   needed; Batty writes lowercase ids and can now read, update and delete Projects the CLI stored
   in uppercase through its lowercase id. Show `duplicateId` like `exists`.
+- 2026-12-22 (#0234): `git/1` caps its debounce. Changes that never go quiet (a build, a log)
+  are scanned `GitService.maxDebounceMilliseconds` (1 s) after the first change of the burst,
+  still held to the spacing and the server's scan slots; before, they deferred the scan forever.
+  Wire: one new public constant, no format change. **Batty changes:** none.
 
 ## Later: multiplexed connection
 

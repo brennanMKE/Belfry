@@ -48,7 +48,8 @@ public final class GitDataService: DataService {
         scanner = GitScanner(runner: runner, home: home, git: git, now: now, timeout: timeout)
         schedule = ScanSchedule(clock: clock, gate: ScanGate(limit: GitService.maxConcurrentScans),
                                 debounce: .milliseconds(GitService.debounceMilliseconds),
-                                minimumSpacing: .seconds(GitService.minimumScanSpacingSeconds))
+                                minimumSpacing: .seconds(GitService.minimumScanSpacingSeconds),
+                                maximumWait: .milliseconds(GitService.maxDebounceMilliseconds))
         repositories = GitRepositories(scanner: scanner, watchers: watchers, schedule: schedule)
     }
 
@@ -162,12 +163,14 @@ public final class GitDataService: DataService {
     static var logger: Logger { BelfryLogging.logger("Data") }
 }
 
-/// How often scans may run: the debounce, the spacing and the server-wide slots.
+/// How often scans may run: the debounce and its cap, the spacing and the server-wide slots.
 struct ScanSchedule: Sendable {
     let clock: any DataClock
     let gate: ScanGate
     let debounce: Duration
     let minimumSpacing: Duration
+    /// The longest a burst of changes defers its scan, counted from its first change.
+    var maximumWait: Duration = .milliseconds(GitService.maxDebounceMilliseconds)
 }
 
 // MARK: - Scanning
@@ -452,7 +455,7 @@ final class ScanGate: Sendable {
 }
 
 /// Runs `work` at once, then again after each change: once changes have been quiet for the
-/// debounce, and no sooner than max(minimum spacing, twice the last run) after the last run
+/// debounce or the maximum wait has passed since the first of them, and no sooner than max(minimum spacing, twice the last run) after the last run
 /// started. Changes during a run cause one more run. Each run holds a `ScanGate` slot.
 actor ScanScheduler {
     private let schedule: ScanSchedule
@@ -460,6 +463,7 @@ actor ScanScheduler {
     private var pending = true
     private var asked = false
     private var quietUntil: Duration?
+    private var burstDeadline: Duration?
     private var nextStart: Duration = .zero
     private var parked: CheckedContinuation<Void, Never>?
     private var loop: Task<Void, Never>?
@@ -479,7 +483,9 @@ actor ScanScheduler {
     func changed() {
         guard !stopped else { return }
         pending = true
-        quietUntil = schedule.clock.now + schedule.debounce
+        let now = schedule.clock.now
+        quietUntil = now + schedule.debounce
+        if burstDeadline == nil { burstDeadline = now + schedule.maximumWait }
         parked?.resume()
         parked = nil
     }
@@ -507,13 +513,15 @@ actor ScanScheduler {
                 await withCheckedContinuation { parked = $0 }
                 continue
             }
-            let wake = max(quietUntil ?? .zero, nextStart)
+            let settled = min(quietUntil ?? .zero, burstDeadline ?? .zero)
+            let wake = max(settled, nextStart)
             if clock.now < wake {
                 do { try await clock.sleep(until: wake) } catch { return }
                 continue
             }
             pending = false
             quietUntil = nil
+            burstDeadline = nil
             let asked = self.asked
             self.asked = false
             guard await schedule.gate.acquire() else { return }
