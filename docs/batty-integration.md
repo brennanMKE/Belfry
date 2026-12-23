@@ -35,7 +35,7 @@ How BelfryProtocol and BelfryClient follow it (issue 0163):
 - **Unknown means the cautious choice.** An unknown `ControllerPolicy` restricts control to the
   creator (`restrictsControlToCreator`); an unknown `SecretScope` satisfies nothing; an unknown
   `TerminalRole` is never `controller`, and a `role` frame with one is skipped; an unknown creator
-  is nobody's (`isCreator`/`isController` false) and needs `observeOthers` to be seen; an unknown
+  is nobody's (`isCreator`/`isController` false) and needs `observeOthers` (or `controlOthers`) to be seen; an unknown
   state is neither running nor exited; an unknown attention level is shown as needing attention.
 - **Requests stay strict.** A server still refuses (400) a `CreateTerminalRequest` or
   `LocalCreateRequest` with a kind, policy or secret scope it doesn't know, and an attention
@@ -229,11 +229,29 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
 | Terminal | Listed and observable | Control, `DELETE`, forget |
 |---|---|---|
 | created by this device (`creator` is `.device` with its pin) | always | with `controlOwn` |
-| created by another device | with `observeOthers` | never |
-| created on this Mac (`creator` is `.local(client)` or nil) | with `observeLocal` | never (observe only) |
+| created by another device | with `observeOthers`, or `controlOwn` + `controlOthers` | with `controlOwn` + `controlOthers` |
+| created on this Mac (`creator` is `.local(client)` or nil) | with `observeLocal`, or `controlOwn` + `controlOthers` | with `controlOwn` + `controlOthers` |
+| unknown creator type | with `observeOthers`, or `controlOwn` + `controlOthers` | with `controlOwn` + `controlOthers` |
 
 - `POST /v1/terminals` needs `controlOwn`. `mcp` is reserved for `/mcp` (not built).
-- New devices get `.standard` (`controlOwn`, `observeOthers`, `logs`). `observeLocal` is the
+- `controlOthers` (issue 0016) lets a device do on every other creator's terminals what
+  `controlOwn` lets it do on its own: attach as controller (taking control, or with
+  `ifUncontrolled`), type, resize, tags, description, `DELETE` and forget. It counts only
+  together with `controlOwn`; alone it grants nothing. It also lets the device see those
+  terminals, whatever `observeOthers` and `observeLocal` say, since controlling a terminal it
+  can't list is useless. A `creatorOnly` process (an agent) stays its creator's: another device
+  with `controlOthers` sees and observes it, may forget it once it has exited, and is refused
+  (`409 not permitted: only the creator of this process may control it`) controller attach,
+  tags, description and `DELETE`. It is off for every device, new or already paired: it isn't in
+  `.standard` or in the default-on bits, so `applyDefaultPermissions()` never grants it. The
+  server's user turns it on per device (`belfry devices permissions <pin> +controlOthers`, or
+  Belfry.app's Devices window). Raw bit `1 << 5`.
+- **For Batty:** reconnecting from another Mac to a running Project on a host (attaching as
+  controller to terminals the first Mac, or `belfry project open` on the host, created) needs
+  `controlOthers` granted to that Mac on the host. Without it the second Mac can only observe
+  (and, without `observeLocal`, doesn't see terminals opened on the host). Read
+  `BelfryClient.device().permissions` and say which bit to grant, and where, instead of failing.
+- New devices get `.standard` (`controlOwn`, `observeOthers`, `logs`); never `controlOthers`. `observeLocal` is the
   opt-in for Batty's "Allow other Macs to observe terminals open here"; give it per device.
 - `logs` (issue 0053) gates `logs/1` together with `controlOwn`; it is on by default wherever
   `controlOwn` is. Devices paired before it existed are given it once, when a server with it
@@ -246,8 +264,11 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   closes with 1008. Never 403.
 - Server's user: `try BelfryServer.setPermissions(_:for:)` saves the change and returns the
   updated `PairedDevice` (nil if not paired); it throws the store's error, changing nothing, when
-  the store can't be written. Taking a permission away closes that device's open terminal
-  streams and `/v1/connect` data connections with **4001** (`BelfryCloseCode.permissionsChanged`,
+  the store can't be written. Taking a permission away closes that device's `/v1/connect` data
+  connections, and the terminal streams it may no longer hold in their role (`Caller.mayHold`:
+  for example its controller streams on other creators' terminals when `controlOthers` goes,
+  while the streams on its own terminals and the observer streams it may still hold stay open),
+  with **4001** (`BelfryCloseCode.permissionsChanged`,
   reason `BelfryCloseReason.permissionsChanged`, "device permissions changed"), not 1008: the
   device is still paired, so its clients reconnect at once and are checked against the new
   permissions (see "Close codes"). A grant that changes the capabilities the data hub offers
@@ -257,7 +278,8 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   store every time. List devices with `devices.all()`. Writing the store directly also
   works but leaves open streams alone.
 - Client: `BelfryClient.device()` (`GET /v1/device`) returns `DeviceInfo { deviceName, keyHash,
-  permissions: [String] }`; names are `controlOwn`, `observeOthers`, `observeLocal`, `mcp`, `logs`
+  permissions: [String] }`; names are `controlOwn`, `observeOthers`, `observeLocal`, `mcp`, `logs`,
+  `controlOthers`
   (`DevicePermissions(names:)` / `.names`); ignore names you don't know. Use it to hide actions
   the device can't take. Only the server's user changes permissions; there is no remote API.
 - The caller is the device whose key is the connection's leaf client certificate
@@ -1121,7 +1143,7 @@ logs.
 | 1000 | `.normal` | a normal close | done |
 | 1008 | `.policy` | unpaired (`.deviceUnpaired`), account owner changed or removed (`.ownerChanged`, `.ownerRemoved`), too many data connections, not permitted, not signed in | final: don't reconnect until that changes |
 | 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), or a terminal stream's client fell behind | reconnect |
-| 4001 | `.permissionsChanged` | `setPermissions` took a permission away (streams and data connections), or granted one that changes the data capabilities offered (data connections only); the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions, and its `hello` lists what the device is offered now |
+| 4001 | `.permissionsChanged` | `setPermissions` took a permission away (data connections, and the terminal streams the device may no longer hold), or granted one that changes the data capabilities offered (data connections only); the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions, and its `hello` lists what the device is offered now |
 | 4002 | `.controlled` | `/v1/stream` with `ifUncontrolled=1` while another client (not the caller's device or local client) controls the terminal (`.controlled`, `"controlled"`) | not attached; attach as an observer, or as a controller without the flag to take control |
 | 4003 | `.detached` | a local client released the terminal's controller (`belfry disconnect`, issue 0143) (`.detached`) | the terminal keeps running; don't reconnect |
 | 4004 | `.displaced` | another client took control of a terminal already at its observer cap, so this controller was detached instead of demoted (issue 0154; `.displaced`) | the terminal keeps running; treat like losing control and don't reconnect on your own |
@@ -1299,7 +1321,9 @@ interprets output, screens or the status body.
   input or resize); everyone else, Batty and the browser included, observes. A device creator is
   recognised by its pin; a local creator by its client name plus the control secret. A creator's
   controller attach always takes control, demoting the current controller as usual. Ending a
-  process is not gated: the server's user may end any process.
+  process is not gated on the local tier: the server's user may end any process. A paired
+  device with `controlOthers` (issue 0016) still can't attach as controller to, tag, describe
+  or `DELETE` another creator's `creatorOnly` process; it observes it like any terminal it sees.
 - **`attention`** `{ level: none|question|approval|review, reason }` (reason one line, at most
   256 bytes) and opaque **`status`** `{ schema, body }` (schema 1 to 64 bytes, body up to 16 KiB,
   usually JSON, never parsed). Read in `TerminalInfo` and `status` frames; posted only on the
@@ -1857,7 +1881,7 @@ server's `PairingCoordinator` and device store (`BelfryLocalAdmin`, BelfryProtoc
 | `POST /v1/local/pairing/open` | `LocalPairingOpenRequest` (seconds, 10-600; default 120) → `LocalPairingState` |
 | `POST /v1/local/pairing/close` | → 204 |
 | `GET /v1/local/devices` | → `[LocalDevice]` (name, key hash, paired/last-connected dates, permission names). Not an admin route |
-| `PUT /v1/local/devices/{keyHash}/permissions` | `LocalDevicePermissionsRequest` (the whole set) → `LocalDevice`; drops the device's streams when a permission is removed |
+| `PUT /v1/local/devices/{keyHash}/permissions` | `LocalDevicePermissionsRequest` (the whole set) → `LocalDevice`; when a permission is removed, drops the device's data connections and the terminal streams it may no longer hold |
 | `DELETE /v1/local/devices/{keyHash}` | → 204: unpaired, streams dropped |
 
 **Who may call** (all but `GET devices`; refused with 409 and logged): the request must carry
@@ -2561,6 +2585,20 @@ revision of https://github.com/brennanMKE/Belfry.
   older servers answer the route 404 and ignore `input`. Source: additive. **Batty changes:**
   open several shells with one batch (check `terminals.batch`), send `purpose: interactive` for a
   Project's Tabs, and put a Tab's command in `input` (check `terminals.input`), never in `command`.
+
+- 2026-12-22 (#0016): `controlOthers`, a per-device permission, off by default, see
+  "Permissions". With `controlOwn`, a device sees, controls (controller attach, taking control,
+  `ifUncontrolled`, input, resize), tags, describes, ends and forgets terminals other devices
+  and local clients created; another creator's `creatorOnly` processes stay observe-only. New:
+  `DevicePermissions.controlOthers` (bit `1 << 5`, wire name `controlOthers`, in `DeviceInfo`,
+  `LocalDevice` and `belfry devices`), `Caller.controlsOthers`, `Caller.mayHold(_:on:)`,
+  `LiveStreams.Target`, `LiveStreams.Ticket.target`, `LiveStreams.drop(_:_:kinds:keeping:)`.
+  Changed: taking any permission away now closes only the terminal streams the device may no
+  longer hold (still every data connection), not all of its terminal streams. Wire: additive (a
+  new permission name; older clients ignore it, older servers never list it). Source: additive.
+  **Batty changes:** to reconnect a running host Project from another Mac, that Mac needs
+  `controlOthers` on the host (`belfry devices permissions <pin> +controlOthers`); check
+  `device().permissions` and tell the person, rather than failing, when it is missing.
 
 ## Later: multiplexed connection
 

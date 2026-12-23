@@ -144,9 +144,10 @@ public struct BelfryServer: Sendable {
     }
 
     /// Changes a paired device's permissions and saves them. When a permission is taken away,
-    /// the device's open terminal streams and data connections are closed with
-    /// `BelfryCloseCode.permissionsChanged` (4001), so its clients reconnect and are checked
-    /// against the new permissions. When only permissions are granted and that changes the
+    /// the device's data connections, and the terminal streams it may no longer hold in their
+    /// role (`Caller.mayHold`), are closed with `BelfryCloseCode.permissionsChanged` (4001), so
+    /// its clients reconnect and are checked against the new permissions; streams it may still
+    /// hold stay open. When only permissions are granted and that changes the
     /// capabilities `dataHub` offers the device, only its data connections are closed with 4001,
     /// so their next `hello` lists the new services; a grant takes nothing from an open terminal
     /// stream. REST requests are checked against the store every time. Returns the updated
@@ -160,7 +161,9 @@ public struct BelfryServer: Sendable {
         device.permissions = permissions
         try devices.save(device)
         if removed {
-            liveStreams.drop(pin, .permissionsChanged)
+            let after = Caller(device: device)
+            liveStreams.drop(pin, .permissionsChanged, kinds: [.data])
+            liveStreams.drop(pin, .permissionsChanged, kinds: [.terminal]) { after.mayHold($0.role, on: $0.terminal) }
         } else if dataHub.capabilities(for: before) != dataHub.capabilities(for: Caller(device: device)) {
             liveStreams.drop(pin, .permissionsChanged, kinds: [.data])
         }
@@ -641,12 +644,14 @@ public struct BelfryServer: Sendable {
                                 configuration: Self.streamConfiguration(keepalive: configuration.streamKeepalive)) { socket, request in
             let query = Self.queryItems(request.query)
             let pin = Self.connectionPin(request.connection)
-            let ticket = liveStreams.ticket(pin, kind: .terminal)
+            var ticket = liveStreams.ticket(pin, kind: .terminal)
             let caller: Caller
             do throws(PTYProviderError) {
                 caller = try Caller.resolve(pin, in: devices)
                 if let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") {
-                    try caller.check(role == .controller ? .control : .observe, on: try await Self.terminal(id, in: provider))
+                    let terminal = try await Self.terminal(id, in: provider)
+                    try caller.check(role == .controller ? .control : .observe, on: terminal)
+                    ticket.target = LiveStreams.Target(terminal: terminal, role: role)
                 }
             } catch {
                 try await Self.refuse(socket, error)

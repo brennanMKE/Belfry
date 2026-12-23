@@ -90,8 +90,10 @@ import Testing
     @Test func limitsAndPermissions() {
         let rows = LimitRows.rows(Self.report().limits)
         #expect(rows.first?.value == "3 of 128" && rows.count == 6)
-        #expect(DevicePermissionOption.all.map(\.name) == ["controlOwn", "observeOthers", "observeLocal", "mcp", "logs"])
+        #expect(DevicePermissionOption.all.map(\.name) == ["controlOwn", "observeOthers", "observeLocal", "mcp", "logs",
+                                                             "controlOthers"])
         #expect(DevicePermissionOption.title("logs") == "Read this Mac's logs")
+        #expect(DevicePermissionOption.title("controlOthers").contains("except agents"))
         #expect(DevicePermissionOption.toggled(["controlOwn"], "mcp", on: true) == ["controlOwn", "mcp"])
         #expect(DevicePermissionOption.toggled(["controlOwn", "mcp"], "controlOwn", on: false) == ["mcp"])
         #expect(DevicePermissionOption.toggled(["controlOwn"], "nonsense", on: true) == ["controlOwn"])

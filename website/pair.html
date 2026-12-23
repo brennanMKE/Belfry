@@ -101,8 +101,9 @@ belfry hosts</code></pre>
             <tr><th scope="row"><code>observeLocal</code></th><td>Watch, read only, terminals opened on the server itself. Off until you turn it on.</td></tr>
             <tr><th scope="row"><code>logs</code></th><td>Read the server's system log, on macOS servers, together with <code>controlOwn</code>. On for a new device.</td></tr>
             <tr><th scope="row"><code>mcp</code></th><td>Reserved for a future MCP endpoint; nothing uses it yet. Off for a new device.</td></tr>
+            <tr><th scope="row"><code>controlOthers</code></th><td>Together with <code>controlOwn</code>: see, control and end terminals other devices, or you on the server, opened, as if this device had opened them. For picking up your own work from another Mac. Agents started with <code>creator-only</code> stay their creator's. Off until you turn it on, also for devices paired before it existed.</td></tr>
         </table>
-        <p>No device controls or ends a terminal that another device, or you on the server, opened. A terminal a device may not see answers as if it didn't exist. Taking a permission away closes that device's open connections, and they are checked against the new permissions when they reconnect.</p>
+        <p>Without <code>controlOthers</code>, no device controls or ends a terminal that another device, or you on the server, opened. A terminal a device may not see answers as if it didn't exist. Taking a permission away closes that device's data connections and any terminal connection it may no longer keep; they are checked against the new permissions when they reconnect.</p>
         <p>Limits keep one client, or an agent running on it, from exhausting the server. A refusal says which limit was hit and when to try again.</p>
         <table class="facts">
             <tr><th scope="row">Per device</th><td>32 running terminals, 16 of them for agents, and 6 new terminals a minute after a burst of 3.</td></tr>

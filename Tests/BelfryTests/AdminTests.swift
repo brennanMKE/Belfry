@@ -55,6 +55,12 @@ import Testing
             #expect(try BelfryJSON.decoder().decode(LocalDevice.self, from: Data(logs.stdout.utf8)).permissions
                 == ["observeOthers", "observeLocal", "logs"])
             #expect(running.host.devices?.device(for: book.pin)?.permissions == [.observeOthers, .observeLocal, .logs])
+            let others = await cli.run(["devices", "permissions", prefix, "+controlOwn", "+controlOthers"])
+            #expect(others.stdout == "controlOwn observeOthers observeLocal logs controlOthers\n")
+            #expect(running.host.devices?.device(for: book.pin)?.permissions.contains(.controlOthers) == true)
+            #expect(await cli.run(["devices"]).stdout.contains("\tcontrolOwn,observeOthers,observeLocal,logs,controlOthers\t"))
+            #expect(await cli.run(["devices", "permissions", prefix, "-controlOthers"]).stdout
+                == "controlOwn observeOthers observeLocal logs\n")
             let unknown = await cli.run(["devices", "permissions", prefix, "+root"])
             #expect(unknown.exitCode == .failed && unknown.stderr.contains("unknown permission root"))
             #expect(await cli.run(["devices", "permissions", "ffff"]).exitCode == .notFound)

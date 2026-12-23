@@ -211,7 +211,9 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
     public var keyHash: String
     /// Permission names: `controlOwn` (create terminals; control, end and forget the ones it
     /// created), `observeOthers` (observe terminals other devices created), `observeLocal`
-    /// (observe terminals the server's own user opened), `mcp`. Ignore names you don't know.
+    /// (observe terminals the server's own user opened), `mcp`, `logs`, `controlOthers` (with
+    /// `controlOwn`: see, control, end and forget terminals other devices or the server's own
+    /// user opened, except another creator's `creatorOnly` processes). Ignore names you don't know.
     public var permissions: [String]
     /// What this device has used of its create limits; nil from servers older than limits.
     public var usage: TerminalUsage?

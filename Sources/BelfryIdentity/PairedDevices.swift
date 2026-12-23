@@ -20,6 +20,10 @@ public struct DevicePermissions: OptionSet, Codable, Sendable, Hashable {
     public static let mcp = DevicePermissions(rawValue: 1 << 3)
     /// Read the server's logs (`logs/1`), with controlOwn. On by default wherever controlOwn is.
     public static let logs = DevicePermissions(rawValue: 1 << 4)
+    /// With controlOwn: see, control, end and forget terminals other devices or local clients
+    /// created, as if its own; `creatorOnly` processes stay their creator's. Off by default, and
+    /// never granted by `applyDefaultPermissions()`: only the server's user turns it on.
+    public static let controlOthers = DevicePermissions(rawValue: 1 << 5)
 
     public static let standard: DevicePermissions = [.controlOwn, .observeOthers, .logs]
 
@@ -32,7 +36,7 @@ public struct DevicePermissions: OptionSet, Codable, Sendable, Hashable {
     /// permissions don't make an older client fail.
     public static let named: [(name: String, permission: DevicePermissions)] = [
         ("controlOwn", .controlOwn), ("observeOthers", .observeOthers), ("observeLocal", .observeLocal), ("mcp", .mcp),
-        ("logs", .logs),
+        ("logs", .logs), ("controlOthers", .controlOthers),
     ]
 
     public var names: [String] {

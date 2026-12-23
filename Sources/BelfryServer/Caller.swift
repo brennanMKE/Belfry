@@ -10,11 +10,14 @@ import Foundation
 /// | Terminal | List and observe | Control, end, forget |
 /// |---|---|---|
 /// | created by this device | always | with `controlOwn` |
-/// | created by another device | with `observeOthers` | never |
-/// | created on this Mac (local or unknown creator) | with `observeLocal` | never |
+/// | created by another device | with `observeOthers`, or `controlOwn` + `controlOthers` | with `controlOwn` + `controlOthers` |
+/// | created on this Mac (local creator, or none recorded) | with `observeLocal`, or `controlOwn` + `controlOthers` | with `controlOwn` + `controlOthers` |
+/// | unknown creator type | with `observeOthers`, or `controlOwn` + `controlOthers` | with `controlOwn` + `controlOthers` |
 ///
-/// Creating needs `controlOwn`. A terminal the device may not see is reported as missing
-/// (`notFound`), so its existence doesn't leak; one it may see but not act on is `notPermitted`.
+/// A `creatorOnly` process (an agent) that isn't this device's can't be controlled or ended by
+/// it even with `controlOthers`; it may forget one that has exited. Creating needs `controlOwn`.
+/// A terminal the device may not see is reported as missing (`notFound`), so its existence
+/// doesn't leak; one it may see but not act on is `notPermitted`.
 public struct Caller: Sendable, Hashable {
     public var device: PairedDevice
 
@@ -44,15 +47,20 @@ public struct Caller: Sendable, Hashable {
         terminal.creator?.keyHash == device.pin.hex
     }
 
+    /// `controlOthers` counts only with `controlOwn`.
+    public var controlsOthers: Bool {
+        permissions.isSuperset(of: [.controlOwn, .controlOthers])
+    }
+
     public func canSee(_ terminal: TerminalInfo) -> Bool {
         canSee(creator: terminal.creator)
     }
 
     /// `canSee` for a terminal created by `creator`, which may no longer be listed (a record). A
     /// creator type this build doesn't know (a record a newer build wrote) is not known to be
-    /// local, so it needs `observeOthers`.
+    /// local, so it needs `observeOthers` (or `controlsOthers`, which sees every creator).
     public func canSee(creator: TerminalCreator?) -> Bool {
-        if creator?.keyHash == device.pin.hex { return true }
+        if creator?.keyHash == device.pin.hex || controlsOthers { return true }
         if case .unknown = creator { return permissions.contains(.observeOthers) }
         return permissions.contains(creator?.keyHash == nil ? .observeLocal : .observeOthers)
     }
@@ -71,14 +79,31 @@ public struct Caller: Sendable, Hashable {
         case .observe:
             return
         case .control, .terminate, .forget:
-            guard owns(terminal) else {
+            if owns(terminal) {
+                guard permissions.contains(.controlOwn) else {
+                    throw .notPermitted("this device may only observe")
+                }
+                return
+            }
+            guard controlsOthers else {
                 throw .notPermitted(terminal.creator?.keyHash == nil
                     ? "terminals opened on this Mac can only be observed"
                     : "only the device that created this terminal may do that")
             }
-            guard permissions.contains(.controlOwn) else {
-                throw .notPermitted("this device may only observe")
+            if action != .forget, terminal.controllerPolicy.restrictsControlToCreator {
+                throw .notPermitted("only the creator of this process may control it")
             }
+        }
+    }
+
+    /// Whether this device may still hold a stream in `role` on `terminal`; a permission change
+    /// drops the streams it may not.
+    public func mayHold(_ role: TerminalRole, on terminal: TerminalInfo) -> Bool {
+        do {
+            try check(role == .controller ? .control : .observe, on: terminal)
+            return true
+        } catch {
+            return false
         }
     }
 }

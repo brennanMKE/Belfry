@@ -16,6 +16,7 @@ public enum DevicePermissionOption {
         case "observeLocal": "Watch terminals opened on this Mac"
         case "mcp": "Use the MCP endpoint"
         case "logs": "Read this Mac's logs"
+        case "controlOthers": "Control and end terminals other devices or this Mac opened, except agents (with control of its own)"
         default: name
         }
     }

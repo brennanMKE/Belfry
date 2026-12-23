@@ -198,7 +198,8 @@ brings the web UI forward from phase 4, with browser control included; its secur
   control its own terminals (`controlOwn`), observe other devices' (`observeOthers`), observe the
   server user's local terminals (`observeLocal`, opt-in, observe only; decision 3 of
   docs/background/remote-terminals-prototype.md). Nobody controls or ends a terminal another
-  device or the local user opened. Hidden terminals answer 404, refusals 409. A caller the server
+  device or the local user opened, unless the server's user grants that device `controlOthers`
+  (0016, off by default; never another creator's `creatorOnly` agent). Hidden terminals answer 404, refusals 409. A caller the server
   can't identify is refused, never guessed. Rules and wire details: docs/batty-integration.md,
   "Permissions".
 - Nothing listens until the host app turns it on (Batty: Settings opt-in, progressive
