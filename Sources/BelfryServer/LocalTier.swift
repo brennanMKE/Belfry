@@ -3,6 +3,18 @@
 import BelfryProtocol
 import Foundation
 
+/// The caller of a client request (issue 0187), as the local tier's socket names it: the peer's
+/// pid, and its start time read when it connected.
+public struct ClientRequestCaller: Sendable, Equatable {
+    public var pid: Int32?
+    public var startTime: UInt64?
+
+    public init(pid: Int32?, startTime: UInt64? = nil) {
+        self.pid = pid
+        self.startTime = startTime
+    }
+}
+
 /// A provider that can do the local tier's verbatim spawn and signals. Providers that don't
 /// adopt it answer those routes with `conflict`.
 public protocol LocalPTYProvider: PTYProvider {
@@ -23,16 +35,20 @@ public protocol LocalPTYProvider: PTYProvider {
 public struct LocalTier: Sendable {
     public let provider: any PTYProvider
     public let limiter: TerminalLimiter
-    /// Where `open` sends its requests: shared with the servers whose streams may hold the
-    /// terminal's controller.
+    /// Where `open` and `request` send their requests: shared with the servers whose streams may
+    /// hold the terminal's controller.
     public let clientRequests: ClientRequests
+    /// Reads a process for the caller check of `request` (issue 0187); the kernel's by default.
+    public let processFacts: @Sendable (Int32) -> ProcessFacts?
     public var access: ProcessAccess { ProcessAccess(provider: provider) }
 
     public init(provider: any PTYProvider, limiter: TerminalLimiter = TerminalLimiter(),
-                clientRequests: ClientRequests = ClientRequests()) {
+                clientRequests: ClientRequests = ClientRequests(),
+                processFacts: @escaping @Sendable (Int32) -> ProcessFacts? = { ProcessAncestry.facts(of: $0) }) {
         self.provider = provider
         self.limiter = limiter
         self.clientRequests = clientRequests
+        self.processFacts = processFacts
     }
 
     public func terminals(labels: [String: String] = [:]) async -> [TerminalInfo] {
@@ -117,6 +133,54 @@ public struct LocalTier: Sendable {
         guard terminal.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
         return try await clientRequests.open(url, in: id)
     }
+
+    /// Sends a request of a client kind to the client in control of `id` (issue 0187): the status
+    /// or control secret, a valid request, a running terminal, and a caller that is part of the
+    /// terminal (`ClientRequestCallerRefusal` otherwise). Answers `noClient` or `unsupported` at
+    /// once; otherwise returns the call to wait on. Throws `ClientRequestRefusal` past the limits.
+    /// Never reads or logs the body.
+    public func beginRequest(_ id: String, _ request: ClientKindRequest, secret: String?,
+                             caller: ClientRequestCaller) async throws -> ClientKindStart {
+        let scope = try await access.heldScope(id, secret: secret, needs: .status)
+        if let problem = request.problem { throw PTYProviderError.invalidRequest(problem) }
+        let terminal = try await terminal(id)
+        guard terminal.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
+        guard let requester = requester(caller, of: terminal, secret: scope) else {
+            throw ClientRequestCallerRefusal(terminal: id)
+        }
+        return try await clientRequests.begin(request.kind, body: request.body, wait: .seconds(request.waitSeconds),
+                                              requester: requester, in: id)
+    }
+
+    /// `beginRequest`, waiting for the outcome; task cancellation withdraws it (`callerGone`).
+    public func request(_ id: String, _ request: ClientKindRequest, secret: String?,
+                        caller: ClientRequestCaller) async throws -> ClientKindResponse {
+        switch try await beginRequest(id, request, secret: secret, caller: caller) {
+        case .answered(let response): return response
+        case .sent(let call):
+            return await withTaskCancellationHandler { await call.outcome() } onCancel: { call.callerGone() }
+        }
+    }
+
+    /// What the client in control of `id` accepts (issue 0187); the status or control secret.
+    public func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo {
+        try await access.authorize(id, secret: secret, needs: .status)
+        return await clientRequests.controller(of: id)
+    }
+
+    /// The requester when `caller` is part of `terminal`: it shares the shell's session or
+    /// descends from it (`ProcessAncestry.isPart`), and the shell started by the time the
+    /// terminal was created, so its pid wasn't reused.
+    func requester(_ caller: ClientRequestCaller, of terminal: TerminalInfo, secret: SecretScope) -> ClientRequester? {
+        guard let pid = caller.pid, let shell = terminal.pid, let shellFacts = processFacts(shell),
+              shellFacts.startTime <= UInt64(max(0, terminal.createdAt.timeIntervalSince1970 + Self.shellStartSlack) * 1_000_000),
+              ProcessAncestry.isPart(pid, startTime: caller.startTime, ofShell: shell, facts: processFacts),
+              let facts = processFacts(pid) else { return nil }
+        return ClientRequester(pid: pid, name: DisplayText.oneLine(facts.name), secret: secret)
+    }
+
+    /// How long after a terminal's `createdAt` its shell may have started.
+    static let shellStartSlack: TimeInterval = 10
 
     public func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {
         try await access.setStatus(id, status, secret: secret)

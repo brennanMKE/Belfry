@@ -27,6 +27,15 @@ public enum BelfryLocalPaths {
     /// POST `OpenLinkRequest`, answered with `OpenLinkResponse`; the status or control secret
     /// (issue 0168). 429 `rate_limited` past the rate or while a request is pending.
     public static func open(_ id: String) -> String { "\(terminal(id))/open" }
+    /// POST `ClientKindRequest` (issue 0187): the status or control secret, from a process that is
+    /// part of the terminal (409 `not_in_terminal` otherwise). A refusal (400, 404, 409, 429 with
+    /// `ErrorBody.reason` `pending` or `rate` and `Retry-After`) is answered at once; otherwise
+    /// the 200 head comes at once and `ClientKindResponse` follows when the request ends, the
+    /// body ending when the connection closes (no `Content-Length`). Closing the connection
+    /// first withdraws the request (`callerGone`).
+    public static func request(_ id: String) -> String { "\(terminal(id))/request" }
+    /// GET `ClientControllerInfo` (issue 0187); the status or control secret.
+    public static func controller(_ id: String) -> String { "\(terminal(id))/controller" }
     /// PUT `LocalStatusRequest`; the status or control secret.
     public static func status(_ id: String) -> String { "\(terminal(id))/status" }
     /// PATCH `LocalLabelsRequest`, answered with `LocalLabelsResponse`; the control secret.

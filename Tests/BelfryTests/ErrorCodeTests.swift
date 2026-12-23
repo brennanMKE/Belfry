@@ -19,7 +19,7 @@ import Testing
 
     @Test func theCodesArePinned() {
         #expect(BelfryErrorCode.all == ["invalid_request", "unauthorized", "not_found", "not_permitted", "conflict", "controlled",
-                                        "refused", "too_large", "limit_reached", "rate_limited", "at_capacity", "unavailable",
+                                        "not_in_terminal", "refused", "too_large", "limit_reached", "rate_limited", "at_capacity", "unavailable",
                                         "spawn_failed", "internal"])
         #expect(Set(BelfryErrorCode.all).count == BelfryErrorCode.all.count)
     }

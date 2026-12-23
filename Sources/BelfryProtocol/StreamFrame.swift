@@ -375,12 +375,14 @@ public enum StreamFrame: Sendable, Equatable {
             }
             self = .refusal(refusal)
         case .clientRequest:
-            guard let request = try? BelfryJSON.decoder().decode(ClientRequest.self, from: payload) else {
+            guard !JSONNesting.exceeds(payload, depth: ClientKindRequests.maxFrameDepth),
+                  let request = try? BelfryJSON.decoder().decode(ClientRequest.self, from: payload) else {
                 throw .malformed(first)
             }
             self = .clientRequest(request)
         case .clientReply:
-            guard let reply = try? BelfryJSON.decoder().decode(ClientRequestReply.self, from: payload) else {
+            guard !JSONNesting.exceeds(payload, depth: ClientKindRequests.maxFrameDepth),
+                  let reply = try? BelfryJSON.decoder().decode(ClientRequestReply.self, from: payload) else {
                 throw .malformed(first)
             }
             self = .clientReply(reply)

@@ -19,6 +19,12 @@ public protocol LocalTierClient: Sendable {
     /// `POST /v1/local/terminals/{id}/open` (issue 0168). Throws `LocalTierError.unsupported` when
     /// the server has no such route (it lacks `open/1`).
     func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse
+    /// `POST /v1/local/terminals/{id}/request` (issue 0187): waits for the outcome. Throws
+    /// `LocalTierError.unsupported` when the server has no such route.
+    func clientRequest(_ id: String, _ request: ClientKindRequest, secret: String?) async throws -> ClientKindResponse
+    /// `GET /v1/local/terminals/{id}/controller` (issue 0187). Throws `LocalTierError.unsupported`
+    /// when the server has no such route.
+    func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String]
     /// `GET /v1/terminals` with every filter (issue 0109).
     func terminals(_ filter: TerminalFilter) async throws -> [TerminalInfo]
@@ -70,6 +76,12 @@ extension LocalTierClient {
     public func releaseControl(_ id: String, secret: String?) async throws { throw Self.unsupported }
     public func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse {
         throw LocalTierError.unsupported(ClientRequestToken.open)
+    }
+    public func clientRequest(_ id: String, _ request: ClientKindRequest, secret: String?) async throws -> ClientKindResponse {
+        throw LocalTierError.unsupported(ServerCapability.clientRequests)
+    }
+    public func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo {
+        throw LocalTierError.unsupported(ServerCapability.clientRequests)
     }
     public func updateTags(_ id: String, _ request: TerminalTagsRequest, secret: String?) async throws -> [String] {
         throw Self.unsupported

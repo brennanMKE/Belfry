@@ -109,6 +109,13 @@ public enum Verbs {
                  flags: [secretFile],
                  examples: ["belfry open https://example.com/login", "belfry open https://example.com --json || open https://example.com"],
                  changes: false, needsServer: true),
+        VerbSpec(name: "request", summary: "send stdin to the client in control of this terminal as a <kind> request; prints its answer",
+                 usage: "belfry request <kind> [--wait seconds] < body.json",
+                 flags: [FlagSpec("wait", value: "seconds", "how long the client has after it took the request (default 60, at most 120)"),
+                         secretFile],
+                 examples: [#"echo '{"v":1,"verb":"hello"}' | belfry request batty/1 --wait 10"#,
+                            "belfry request batty/1 --json < request.json"],
+                 changes: false, needsServer: true),
         VerbSpec(name: "status", summary: "a process's status blob: show, set, clear (status secret); no id: this terminal's in a Belfry terminal, else the server's (`belfry diagnostics` always shows the server)",
                  usage: "belfry status [id] [--schema name --set <file|-> | --clear]",
                  flags: [FlagSpec("schema", value: "name", "the body's format, e.g. agora.agent/1"),
@@ -279,7 +286,7 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, !["list", "create", "diagnostics", "pair", "devices", "limits", "handoff", "server", "web"].contains(verb.name) {
+        if verb.needsServer, !["list", "create", "request", "diagnostics", "pair", "devices", "limits", "handoff", "server", "web"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
         }
         if verb.name == "pair" || verb.name == "devices" {
@@ -342,6 +349,18 @@ public enum Verbs {
                 "open/1, no answer in 10 s; one line on stderr, so fall back to opening it here); 2 for a bad link.",
                 "--json prints {answer: opened|declined|unsupported|noClient|noAnswer, token, client?} either way.",
                 "`belfry <url>` is `belfry open <url>`, so BROWSER can name this CLI (belfry-host sets it in its shells).",
+            ].map { renamed($0, cli: cli) }
+        }
+        if verb.name == "request" {
+            lines += [
+                "Acts for $BELFRY_TERMINAL_ID: Belfry passes the body (UTF-8, at most 16 KiB, never read or logged)",
+                "to the client in control of that terminal, if it accepts <kind>, and prints that client's answer",
+                "body on stdout. The client acts only once Belfry confirmed that it took the request. Run it from",
+                "inside the terminal: a process that isn't in it, or whose parent has exited, is refused. Ctrl-C",
+                "withdraws the request. Exit 0 done; 1 otherwise, one line on stderr: no client, a client or host",
+                "without it, declined, not taken within 10 s (noAnswer: nothing was done, safe to retry), taken and",
+                "not answered within --wait (pending: it may have been done), or refused (limits: 1 waiting plus 4",
+                "taken per terminal, 20 a minute). --json prints {answer, kind, received, body?, reason?, app?}.",
             ].map { renamed($0, cli: cli) }
         }
         lines.append("examples:")

@@ -34,6 +34,7 @@ struct Command {
         case "wait": try await wait()
         case "attention": try await attention()
         case "open": try await openLink()
+        case "request": try await clientRequest()
         case "status": try await status()
         case "label": try await label()
         case "tag": try await tag()
@@ -416,9 +417,64 @@ struct Command {
         case .unsupported:
             message = "\(response.client.map { DisplayText.oneLine($0) } ?? "the client") can't open links (it lacks \(response.token)); update it, or open the link here"
         case .noAnswer: message = "the client didn't answer; open the link here instead"
-        case .unknown(let answer): message = "the client answered \(DisplayText.oneLine(answer))"
+        case .received, .done, .pending, .unknown:
+            message = "the client answered \(DisplayText.oneLine(response.answer.rawValue))"
         }
         throw CLIFailure(code: .failed, message: message, stdout: output)
+    }
+
+    /// Sends standard input to the client in control of this terminal as a request of `kind`
+    /// (issue 0187) and prints the client's answer. Exit 0 only for `done`.
+    func clientRequest() async throws -> String {
+        guard let kind = parsed.positionals.first else { throw UsageError("request needs <kind>, such as batty/1") }
+        try noExtraPositionals(1)
+        if let problem = ClientKindRequests.kindProblem(kind) { throw UsageError(problem) }
+        var wait: Int?
+        if let text = parsed.value("wait") {
+            guard let seconds = Int(text), (1...ClientKindRequests.maxWaitSeconds).contains(seconds) else {
+                throw UsageError("--wait needs 1 to \(ClientKindRequests.maxWaitSeconds) seconds")
+            }
+            wait = seconds
+        }
+        guard let id = context.environment[BelfryEnvironment.terminalID], !id.isEmpty else {
+            throw UsageError("request acts for the terminal it runs in: BELFRY_TERMINAL_ID isn't set")
+        }
+        let input = context.readStandardInput()
+        guard !input.isEmpty else { throw UsageError("request reads its body on stdin, and stdin is empty") }
+        guard input.count <= ClientKindRequests.maxBodyBytes else {
+            throw UsageError("the body is longer than \(ClientKindRequests.maxBodyBytes) bytes")
+        }
+        guard let body = String(validating: input, as: UTF8.self) else { throw UsageError("the body isn't UTF-8") }
+        let response: ClientKindResponse
+        do {
+            response = try await client.clientRequest(id, ClientKindRequest(kind: kind, body: body, wait: wait), secret: try secret(.status))
+        } catch LocalTierError.unsupported {
+            throw CLIFailure(code: .failed, message: "this host's Belfry can't pass requests to the client (it lacks \(ServerCapability.clientRequests)); update it",
+                             stdout: json ? try BelfryCLI.encode(ClientKindResponse(answer: .unsupported, kind: kind)) : "")
+        }
+        if json {
+            let output = try BelfryCLI.encode(response)
+            if response.answer == .done { return output }
+            throw CLIFailure(code: .failed, message: Self.requestProblem(response), stdout: output)
+        }
+        guard response.answer == .done else { throw CLIFailure(code: .failed, message: Self.requestProblem(response)) }
+        return response.body ?? ""
+    }
+
+    /// Why a client request didn't end `done`, as one line.
+    static func requestProblem(_ response: ClientKindResponse) -> String {
+        switch response.answer {
+        case .noClient: "no client controls this terminal"
+        case .unsupported:
+            "\(response.app.map { DisplayText.oneLine($0) } ?? "the client") can't take \(response.kind) requests; update it"
+        case .noAnswer: "the client didn't take the request; nothing was done, so it is safe to try again"
+        case .pending:
+            response.reason == .detached
+                ? "the client took the request, then went away; it may have been done: check before trying again"
+                : "the client took the request but didn't answer in time; it may have been done: check before trying again"
+        case .declined: "the client declined"
+        default: "the client answered \(DisplayText.oneLine(response.answer.rawValue))"
+        }
     }
 
     /// The host's status report (`GET /v1/local/status`).

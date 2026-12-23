@@ -11,7 +11,8 @@ enum ClientOnly {
     /// The verbs that manage this machine's server.
     static let serverVerbs: Set<String> = ["diagnostics", "pair", "devices", "limits", "handoff", "server", "web"]
     /// The verbs that act on this machine's server's processes.
-    static let processVerbs: Set<String> = ["info", "create", "output", "send", "wait", "attention", "open", "status", "label",
+    static let processVerbs: Set<String> = ["info", "create", "output", "send", "wait", "attention", "open", "request", "status",
+                                            "label",
                                             "tag", "describe", "signal", "disconnect", "close", "forget"]
     /// The verbs that reach paired hosts, listed first on a machine without a server.
     static let clientVerbs = ["hosts", "list", "attach", "control", "observe", "data"]

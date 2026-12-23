@@ -366,6 +366,22 @@ public struct BelfryLocalServer: Sendable {
                     return try BelfryServer.json(try await tier.open(try Self.id(context), url: body.url, secret: Self.secret(request)))
                 }
             }
+            POST("\(BelfryLocalPaths.terminals)/:id/request") { request, context in
+                let pid = context.connection.peerCredentials?.pid
+                let caller = ClientRequestCaller(pid: pid, startTime: pid.flatMap { tier.processFacts($0)?.startTime })
+                return try await Self.respond {
+                    let body: ClientKindRequest = try await Self.envelope(request)
+                    switch try await tier.beginRequest(try Self.id(context), body, secret: Self.secret(request), caller: caller) {
+                    case .answered(let response): return try BelfryServer.json(response)
+                    case .sent(let call): return Self.awaiting(call)
+                    }
+                }
+            }
+            GET("\(BelfryLocalPaths.terminals)/:id/controller") { request, context in
+                try await Self.respond {
+                    try BelfryServer.json(try await tier.controller(try Self.id(context), secret: Self.secret(request)))
+                }
+            }
             PUT("\(BelfryLocalPaths.terminals)/:id/status") { request, context in
                 try await Self.respond {
                     let body: LocalStatusRequest = try await Self.body(request)
@@ -488,6 +504,47 @@ public struct BelfryLocalServer: Sendable {
         } catch {
             throw PTYProviderError.invalidRequest("invalid request body")
         }
+    }
+
+    /// The most bytes of a `ClientKindRequest`: a 16 KiB body may grow sixfold as a JSON string.
+    static let maxRequestEnvelopeBytes = 7 * ClientKindRequests.maxBodyBytes + 1024
+
+    /// A `ClientKindRequest`, refused unread when it nests deeper than the envelope needs.
+    static func envelope(_ request: HTTPRequest) async throws -> ClientKindRequest {
+        let body = try await request.body.collect(upTo: maxRequestEnvelopeBytes)
+        let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
+        guard !JSONNesting.exceeds(bytes, depth: ClientKindRequests.maxRequestDepth),
+              let decoded = try? BelfryJSON.decoder().decode(ClientKindRequest.self, from: Data(bytes)) else {
+            throw PTYProviderError.invalidRequest("invalid request body")
+        }
+        return decoded
+    }
+
+    /// The 200 head now and the outcome when the call ends, the body ending with the connection.
+    /// The connection closing first is the caller going away: the call is withdrawn.
+    static func awaiting(_ call: ClientKindCall) -> HTTPResponse {
+        var headers = HTTPFields()
+        headers.append(.contentType, "application/json")
+        headers.append(name: "Connection", value: "close")
+        return HTTPResponse(status: .ok, headers: headers, body: .tunnel { transport, _ in
+            await withTaskGroup(of: ClientKindResponse?.self) { group in
+                group.addTask { await call.outcome() }
+                group.addTask {
+                    var buffer = ByteBuffer()
+                    while true {
+                        buffer.clear()
+                        guard let count = try? await transport.receive(into: &buffer, maxLength: 4096), count > 0 else { return nil }
+                    }
+                }
+                if let outcome = await group.next() ?? nil, let data = try? BelfryJSON.encoder().encode(outcome) {
+                    try? await transport.send(ByteBuffer(bytes: data), endOfStream: true)
+                } else {
+                    call.callerGone()
+                }
+                await transport.close(.normal)
+                group.cancelAll()
+            }
+        })
     }
 
     static func id(_ context: RouteContext) throws(PTYProviderError) -> String {

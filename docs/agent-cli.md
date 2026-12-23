@@ -167,6 +167,18 @@ annotate.
   shells it spawns, and tools that run `$BROWSER <url>` (xdg-open, Python's `webbrowser`, `gh`)
   open links on the user's device. macOS's `open` ignores it. Wire and Batty side:
   docs/batty-integration.md, "Client requests".
+- `request <kind> [--wait seconds]` (issue 0187) sends standard input, unread (UTF-8, at most 16
+  KiB), to the client in control of the terminal in `BELFRY_TERMINAL_ID` as a request of a kind that
+  client defines (`batty/1`), with the status secret (else the control secret), and prints the
+  client's answer body on stdout. The caller must be part of that terminal: in its shell's session
+  or started from its shell (an agent's command in a session of its own is fine; a process whose
+  parent exited is refused). Exit 0 only for `done`; exit 1 with one line on stderr for `noClient`,
+  `unsupported` (the client, named, or the host's Belfry lacks it), `declined`, `noAnswer` (not
+  taken within 10 s: nothing was done, a retry is safe), `pending` (taken, then no answer within
+  `--wait`, default 60, at most 120, or the client went away: it may have been done), the caller
+  check and 429 (one waiting plus four taken per terminal, 20 a minute). Ctrl-C withdraws it.
+  `--json` prints `{answer, kind, received, body?, reason?, app?}`. Wire and Batty side:
+  docs/batty-integration.md, "Client kinds".
 - A process's `client` is the CLI's `BELFRY_CLIENT` name (it creates on the local tier, which
   records the caller's name), so `create` has no client flag. Tags follow `[a-z0-9._-]`, 1 to 64
   bytes, at most 32.

@@ -6,8 +6,8 @@ import Foundation
 /// terminal to do something on the user's screen. Each kind is a versioned token, listed by the
 /// server in `ServerInfo.capabilities` and by a controller in its `/v1/stream` attach
 /// (`ClientAdvertisement`); the server sends a request only to a controller that listed its token.
-/// `open/1` (open an http or https link) is the only one built; `show/1` (issue 0160) will reuse
-/// the same frames.
+/// `open/1` (open an http or https link) is Belfry's own; a client defines its own kinds
+/// (`batty/1`, issue 0187, `ClientKindRequests`), which travel on the same frames.
 public enum ClientRequestToken {
     /// Open an http or https link on the client (`OpenLink`).
     public static let open = "open/1"
@@ -94,37 +94,67 @@ public enum OpenLink {
 
 /// Server → controller (`StreamFrame.clientRequest`): a request with an id to answer. JSON;
 /// fields are only added within a token, and a client ignores those it doesn't know.
+///
+/// A client kind (issue 0187) sends the same id up to three times: the request (`body`,
+/// `requester`, `wait`), then `proceed: true` once the server took its `received`, or
+/// `cancelled: true` with a `reason` when the request is withdrawn. Only a client that listed
+/// the kind is sent these fields.
 public struct ClientRequest: Codable, Sendable, Hashable {
     /// Echoed in the `ClientRequestReply`.
     public var id: String
-    /// The token the request belongs to (`open/1`), always one the controller listed.
+    /// The token the request belongs to (`open/1`, `batty/1`), always one the controller listed.
     public var token: String
     /// `open/1`: the link to open, already checked by `OpenLink`; the client checks it again.
     public var url: String?
+    /// A client kind: the caller's body, the original UTF-8 as a JSON string, unread by Belfry.
+    /// Untrusted: anything in the terminal can send it.
+    public var body: String?
+    /// A client kind: who asked.
+    public var requester: ClientRequester?
+    /// A client kind: seconds the client has after `received` to answer `done`.
+    public var wait: Int?
+    /// The server took this request's `received`: the client may act on it now, and not before.
+    public var proceed: Bool?
+    /// The server withdrew this request; the client stops asking and does nothing.
+    public var cancelled: Bool?
+    /// With `cancelled`: `callerGone` or `timedOut`.
+    public var reason: ClientRequestCancelReason?
 
-    public init(id: String, token: String, url: String? = nil) {
+    public init(id: String, token: String, url: String? = nil, body: String? = nil, requester: ClientRequester? = nil,
+                wait: Int? = nil, proceed: Bool? = nil, cancelled: Bool? = nil, reason: ClientRequestCancelReason? = nil) {
         self.id = id
         self.token = token
         self.url = url
+        self.body = body
+        self.requester = requester
+        self.wait = wait
+        self.proceed = proceed
+        self.cancelled = cancelled
+        self.reason = reason
     }
 }
 
 /// What a controller answers a `ClientRequest` with (`StreamFrame.clientReply`). JSON.
 public struct ClientRequestReply: Codable, Sendable, Hashable {
     public var id: String
-    /// `opened`, `declined` or `unsupported`; anything else counts as `declined`.
+    /// `open/1`: `opened`, `declined` or `unsupported`; anything else counts as `declined`.
+    /// A client kind: `received`, then `done`; or `unsupported` or `declined` instead of
+    /// `received`.
     public var answer: ClientRequestAnswer
+    /// A client kind's `done`: its answer, the original UTF-8 as a JSON string, at most
+    /// `ClientKindRequests.maxBodyBytes`.
+    public var body: String?
 
-    public init(id: String, answer: ClientRequestAnswer) {
+    public init(id: String, answer: ClientRequestAnswer, body: String? = nil) {
         self.id = id
         self.answer = answer
+        self.body = body
     }
 }
 
-/// The answer to a client request, as the requester gets it. The controller sends one of the
-/// first three; the server answers the other two itself.
+/// The answer to a client request, as the requester gets it, and what a controller replies.
 public enum ClientRequestAnswer: BelfryOpenEnum {
-    /// The client did it (opened the link).
+    /// `open/1`: the client did it (opened the link).
     case opened
     /// The user, or the client's per-host setting, said no.
     case declined
@@ -132,11 +162,20 @@ public enum ClientRequestAnswer: BelfryOpenEnum {
     case unsupported
     /// No client controls the terminal.
     case noClient
-    /// The controller didn't answer in time (`ClientRequestLimits.answerTimeout`), or detached first.
+    /// The controller didn't answer in time (`ClientRequestLimits.answerTimeout`), or detached
+    /// first. For a client kind: it never said `received`, so nothing was done.
     case noAnswer
+    /// A client kind, from the controller: it has the request and will answer (issue 0187).
+    case received
+    /// A client kind, from the controller: its answer, in `body`.
+    case done
+    /// A client kind, to the requester: received but not answered within `wait`, or the
+    /// controller detached; whether it acted isn't known.
+    case pending
     case unknown(String)
 
-    public static let allCases: [ClientRequestAnswer] = [.opened, .declined, .unsupported, .noClient, .noAnswer]
+    public static let allCases: [ClientRequestAnswer] = [.opened, .declined, .unsupported, .noClient, .noAnswer,
+                                                         .received, .done, .pending]
 
     public var rawValue: String {
         switch self {
@@ -145,6 +184,9 @@ public enum ClientRequestAnswer: BelfryOpenEnum {
         case .unsupported: "unsupported"
         case .noClient: "noClient"
         case .noAnswer: "noAnswer"
+        case .received: "received"
+        case .done: "done"
+        case .pending: "pending"
         case .unknown(let value): value
         }
     }

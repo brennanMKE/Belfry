@@ -720,10 +720,13 @@ clients receive `exited(code)` and the stream finishes.
 ## Client requests (issue 0168)
 
 Built. A process in a terminal asks the client in control of that terminal to do something on the
-user's screen; `open/1`, open an http or https link, is the only one so far, and `show/1` (issue
-0160) will use the same path. Design and the owner's decisions: docs/design/show-on-client.md,
-"Open a link". The principle: the host may ask the client to show a terminal or open an http(s)
-link, and nothing else.
+user's screen. `open/1`, open an http or https link, is Belfry's own kind; clients define their own
+(`batty/1`, "Client kinds" below), and `show/1` (issue 0160) would use the same path. Design and
+the owner's decisions: docs/design/show-on-client.md, "Open a link". The owner's earlier rule ("the
+host may ask the client to show a terminal or open an http(s) link, and nothing else") was replaced
+by issue 0187 on 2026-12-22: a client may now take requests of its own kinds. The client must treat
+every request as untrusted, since anything running in the terminal can send one, and confirm with
+the user anything that changes state.
 
 - **Negotiation.** The server lists `open/1` in `ServerInfo.capabilities`
   (`ServerCapability.openLink`, every Belfry server since 0168, on the device API and the local
@@ -795,9 +798,132 @@ already been told `noAnswer`). Never send the link to anything but the browser, 
 path or query. Batty's own `BattyGateway` server, when it embeds `BelfryServer`, gets this by
 passing one `ClientRequests` to it and to its local tier.
 
+### Client kinds: `batty/1` and others (issue 0187)
+
+Built. A client defines its own kinds of request, and Belfry carries them without reading them: it
+proves the request comes from a process in the terminal, limits how often, and passes the body to
+the client in control and the client's answer back. Batty's `batty/1` (Batty
+`docs/design/remote-parity.md` §2) is the first.
+
+- **Negotiation.** The server lists `client.requests` (`ServerCapability.clientRequests`) in
+  `ServerInfo.capabilities`, on the device API and the local tier. A controller lists its kinds in
+  its attach, `accept=batty/1` (`ClientAdvertisement`), as for `open/1`; Belfry sends a request
+  only to a controller that listed its kind, so an older client never sees one or the new fields.
+  A kind is any valid token except Belfry's own (`open/1` keeps its route and rules).
+- **Who may ask.** `POST /v1/local/terminals/{id}/request` (`BelfryLocalPaths.request`) with
+  `Belfry-Secret` set to the terminal's status or control secret, from a process that is **part of
+  the terminal**: one that shares the shell's session, or descends from the shell. The server reads
+  the caller's pid from the socket (`LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux) and its start
+  time when the request arrives, then walks its parent chain (`proc_pidinfo` on macOS,
+  `/proc/<pid>/stat` on Linux) up to the shell; every process on the chain must have started no
+  earlier than its parent, the caller must still be the process it was, and the shell must have
+  started by the terminal's `createdAt`, so a reused pid fails (`ProcessAncestry.isPart`). A process
+  whose parent has exited was reparented to launchd or init and is refused: 409 with code
+  `not_in_terminal` ("run the command from inside the terminal"). An agent that runs each command
+  in a session of its own (Claude Code's Bash tool, OpenCode's MCP servers) is a descendant, so it
+  passes. Other refusals: 409 `not_permitted` without a secret, 404 for an unknown terminal, 409
+  `conflict` once it has exited, 400 `invalid_request` for a bad request. A host whose Belfry lacks
+  the route answers the router's 404, with no `code`.
+- **The request**, JSON `ClientKindRequest`:
+
+  ```json
+  {"kind": "batty/1", "body": "{\"v\":1,\"verb\":\"id\"}", "wait": 10}
+  ```
+
+  `body` is a JSON **string** holding the original UTF-8, at most 16 KiB of it
+  (`ClientKindRequests.maxBodyBytes`); Belfry never parses it. `wait` is the seconds the client has
+  after `received` to answer, 1 to 120, default 60. The envelope is refused (400) when it nests
+  deeper than 8 levels, checked on the bytes before decoding; frames, 32.
+- **Delivery.** As for `open/1`: to the stream that controls the terminal now, through whichever
+  server, as `clientRequest` (17), never to observers, never in the output or the replay:
+
+  ```json
+  {"id": "5f0c…", "token": "batty/1", "body": "{\"v\":1,\"verb\":\"id\"}", "wait": 10,
+   "requester": {"pid": 4242, "name": "claude", "secret": "status"}}
+  ```
+
+  `requester.name` is the caller's executable name as the kernel reports it, cleaned to one line:
+  a claim about which program asked, nothing more. `requester.secret` is `status` or `control`.
+- **Two stages.** The client answers with `clientReply` (18), `{id, answer}`:
+  1. `received` within 10 s (`ClientRequestLimits.answerTimeout`). The server then decides, in one
+     step, and sends `clientRequest {id, token, proceed: true}`. **The client acts only after
+     `proceed`.** If `received` didn't come in time, the server instead sends
+     `clientRequest {id, token, cancelled: true, reason: "timedOut"}` and the caller gets
+     `noAnswer`, so `noAnswer` means nothing was done and nothing will be. Instead of `received`
+     the client may answer `unsupported` (it can't take this one) or `declined`.
+  2. `done` with `body` (the client's answer, the original UTF-8 as a JSON string, at most 16 KiB;
+     a longer one is ignored) within `wait` of `received`; or `declined`. When `wait` runs out the
+     server sends `cancelled: true, reason: "timedOut"` and the caller gets `pending`.
+
+  A `received` after the deadline, a reply from another stream or with another id, and any other
+  answer are ignored. When the caller's connection closes before the end (Ctrl-C, a cancelled MCP
+  call), the server sends `cancelled: true, reason: "callerGone"` at once, so the client can
+  withdraw its question. When the controller detaches before `received` the caller gets
+  `noAnswer`; after it, `pending` with `reason: "detached"`.
+- **The answer.** The route answers 200 at once with `Connection: close` and no `Content-Length`,
+  then writes `ClientKindResponse` when the request ends and closes the connection: read the body
+  to the end of the stream, and keep the connection open meanwhile, since closing it withdraws the
+  request. Refusals (400, 404, 409, 429) are ordinary responses, sent before any 200.
+
+  ```json
+  {"answer": "done", "kind": "batty/1", "received": true, "body": "{\"status\":\"ok\"}"}
+  ```
+
+| `answer` | `received` | When | Meaning for a retry |
+|---|---|---|---|
+| `done` | true | the client answered; `body` is its answer | |
+| `declined` | either | the client said no | |
+| `noClient` | false | nobody controls the terminal | safe |
+| `unsupported` | false | the controller didn't list the kind, or answered so; `app` is its `app`, else its device or local client name | safe |
+| `noAnswer` | false | no `received` within 10 s, or the controller detached first; nothing was done | safe |
+| `pending` | true | `reason` `timedOut` (no `done` within `wait`) or `detached` (the controller's stream ended); whether it was done **isn't known** | don't retry automatically |
+
+- **Limits**, per terminal (`ClientRequestLimits`): one request waiting for `received` plus up to
+  four received and waiting for `done` (`maxAcknowledged`), and at most 20 in any 60 s, answered or
+  not (`kindPerMinute`). Past either, 429 `rate_limited` with `Retry-After` and
+  `ErrorBody.reason`: `pending` (a request is already waiting at that stage) or `rate`. Separate
+  from `open/1`'s limits, which are unchanged (and whose 429 now also carries `reason`).
+- **Who controls.** `GET /v1/local/terminals/{id}/controller` (`BelfryLocalPaths.controller`), the
+  status or control secret: `ClientControllerInfo {controlled, accepts, app?}`, the controller's
+  advertisement without its device details, so a caller can say "your Batty is too old" before
+  sending.
+- **CLI.** `belfry request <kind> [--wait seconds] [--json]` reads the body on stdin, sends it for
+  `BELFRY_TERMINAL_ID` over `BELFRY_SOCKET`, prints the answer body on stdout and exits 0 for
+  `done`, 1 otherwise (one line on stderr; `--json` prints the `ClientKindResponse`), 2 for a usage
+  error. docs/agent-cli.md has the details.
+- **Logging.** The request's id prefix, terminal, kind, the body's size and the outcome; never
+  either body.
+- **Where it works.** Every terminal of a host, on macOS and Linux, whoever created it.
+- **API.** `ClientKindRequests`, `ClientKindRequest`, `ClientKindResponse`, `ClientRequester`,
+  `ClientRequestCancelReason`, `ClientRequestPendingReason`, `ClientControllerInfo`, `JSONNesting`,
+  `ProcessFacts`, `ProcessAncestry.facts(of:)`/`isPart(_:startTime:ofShell:)`,
+  `BelfryLocalPaths.request(_:)`/`controller(_:)`, `ServerCapability.clientRequests`,
+  `BelfryErrorCode.notInTerminal`, `ErrorBody.reason`; `ClientRequest` gains `body`, `requester`,
+  `wait`, `proceed`, `cancelled`, `reason`; `ClientRequestReply` gains `body`;
+  `ClientRequestAnswer` gains `received`, `done`, `pending` (BelfryProtocol). `ClientRequests.begin`,
+  `request`, `controller(of:)`, `ClientKindCall`, `ClientKindStart`, `ClientRequestCallerRefusal`,
+  `ClientRequestCaller`, `LocalTier.beginRequest`/`request`/`controller`, `LocalTier(processFacts:)`,
+  `ProcessAccess.heldScope`, and `ClientRequestLimits` gains `kindPerMinute` and `maxAcknowledged`
+  (BelfryServer). `LocalTierClient.clientRequest(_:_:secret:)`/`controller(_:secret:)` (BelfryCLIKit,
+  with defaults).
+
+**On the Batty side:** list `batty/1` in `accept=` on controller attaches only, as for `open/1`. On
+a `clientRequest` with token `batty/1`:
+- with `body`: check it against the allowlist and answer `received` at once (or `unsupported`),
+  then wait;
+- with `proceed: true`: only now act (ask the user if the verb needs it), and answer `done` with
+  the answer in `body` within `wait`;
+- with `cancelled: true`: withdraw the question and do nothing, whatever `reason` says.
+
+Treat the body and `requester.name` as untrusted. Ignore fields you don't know. A switch on
+`ClientRequestAnswer` must handle the three new cases (or have a `default`). Batty's own CLI may
+POST to the route itself: it must read the 200's body to the end of the stream and hold the
+connection open until then.
+
 | Token | First Belfry | First Batty |
 |---|---|---|
 | `open/1` | 0.3.0 (issue 0168) | 1.6.3 |
+| `batty/1` and other client kinds | 0.4.0 (issue 0187) | to be decided |
 
 ## Close codes
 
@@ -1086,6 +1212,8 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `PUT /v1/local/terminals/{id}/attention` | `TerminalAttention` → 204 | status or control secret |
 | `PUT /v1/local/terminals/{id}/status` | `LocalStatusRequest` → 204 | status or control secret |
 | `POST /v1/local/terminals/{id}/open` | `OpenLinkRequest` `{url}` → `OpenLinkResponse` | status or control secret; running processes only; see "Client requests" |
+| `POST /v1/local/terminals/{id}/request` | `ClientKindRequest` `{kind, body, wait?}` → 200 at once, then `ClientKindResponse` when it ends (close-delimited) | status or control secret, from a process in the terminal (409 `not_in_terminal`); see "Client kinds" |
+| `GET /v1/local/terminals/{id}/controller` | → `ClientControllerInfo` | status or control secret |
 | `PATCH /v1/local/terminals/{id}/labels` | `LocalLabelsRequest` → `LocalLabelsResponse` | control secret |
 | `PATCH /v1/local/terminals/{id}/tags` | `TerminalTagsRequest` → `TerminalTagsResponse` | anyone; creator and control secret on `creatorOnly` |
 | `PATCH /v1/local/terminals/{id}/description` | `TerminalDescriptionRequest` → `TerminalDescriptionResponse` | as tags; running processes only (409 once ended) |
@@ -2110,6 +2238,25 @@ revision of https://github.com/brennanMKE/Belfry.
   `LocalTierClient.terminalLimits()`/`setTerminalLimits(_:)` (with defaults). **Batty changes:**
   none needed; a device may now get up to 64 running terminals before the 429, and should keep
   reading `TerminalUsage.activeLimit` rather than assume a number.
+
+- 2026-12-22 (#0187): client requests of a kind the client defines (`batty/1`), see "Client
+  kinds". The owner's rule that a host may ask a client only to show a terminal or open a link was
+  replaced by this issue on 2026-12-22. New: `POST /v1/local/terminals/{id}/request` (a caller in
+  the terminal's session or descended from its shell, else 409 `not_in_terminal`; the outcome
+  follows a 200 head and ends with the connection) and `GET /v1/local/terminals/{id}/controller`;
+  `ServerCapability.clientRequests` (`client.requests`); `belfry request`. Wire: additive.
+  `clientRequest` (17) gains `body`, `requester`, `wait`, `proceed`, `cancelled` and `reason`, and
+  `clientReply` (18) gains `body` and the answers `received` and `done`; only a client that lists a
+  client kind is sent any of them, and `open/1` frames are unchanged. A 429 for `open/1` or a
+  client kind carries `ErrorBody.reason` (`pending` or `rate`). `clientRequest` and `clientReply`
+  frames nesting deeper than 32 levels are malformed. Source: `ClientRequestAnswer` gains
+  `received`, `done` and `pending` (an exhaustive `switch` needs them), `BelfryErrorCode.all` gains
+  `not_in_terminal`, `ServerInfo.capabilities` gains `client.requests`; the rest is new types,
+  defaulted parameters (`ClientRequest`, `ClientRequestReply`, `ErrorBody`, `ClientRequestLimits`,
+  `LocalTier`) and `LocalTierClient` methods with defaults. **Batty changes:** to take `batty/1`,
+  list it when attaching as controller and follow "On the Batty side" under "Client kinds": answer
+  `received` within 10 s, act only after `proceed`, answer `done` within `wait`, withdraw on
+  `cancelled`.
 
 ## Later: multiplexed connection
 

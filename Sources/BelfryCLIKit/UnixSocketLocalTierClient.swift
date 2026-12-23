@@ -108,6 +108,23 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         return try Self.decode(try await exchangeResponse(request, id: id, missingRoute: .unsupported(ClientRequestToken.open)).0)
     }
 
+    /// The 200 head comes at once and the outcome when the request ends, so the read may take
+    /// the whole `wait` past `received`.
+    public func clientRequest(_ id: String, _ body: ClientKindRequest, secret: String?) async throws -> ClientKindResponse {
+        let data = try BelfryJSON.encoder().encode(body)
+        let request = HTTPClientRequest(method: .post, path: BelfryLocalPaths.request(Self.escape(id)),
+                                        headers: headers(secret: secret, json: true), body: .bytes(ByteBuffer(bytes: data)))
+        let limit = Duration.seconds(10 + body.waitSeconds + 30)
+        let configuration = HTTPClientConfiguration(connectTimeout: .seconds(10), responseTimeout: .seconds(60), readTimeout: limit)
+        return try Self.decode(try await exchangeResponse(request, id: id, missingRoute: .unsupported(ServerCapability.clientRequests),
+                                                          configuration: configuration).0)
+    }
+
+    public func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo {
+        let request = HTTPClientRequest(method: .get, path: BelfryLocalPaths.controller(Self.escape(id)), headers: headers(secret: secret))
+        return try Self.decode(try await exchangeResponse(request, id: id, missingRoute: .unsupported(ServerCapability.clientRequests)).0)
+    }
+
     public func setStatus(_ id: String, _ status: TerminalStatus?, secret: String?) async throws {
         _ = try await send(.put, BelfryLocalPaths.status(Self.escape(id)), body: LocalStatusRequest(status: status),
                            secret: secret, id: id)
@@ -233,12 +250,12 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
 
     /// `missingRoute` is thrown for a 404 without an `ErrorBody` code: the router's, for a route
     /// this server doesn't have.
-    private func exchangeResponse(_ request: HTTPClientRequest, id: String?,
-                                  missingRoute: LocalTierError? = nil) async throws -> (Data, HTTPFields) {
+    private func exchangeResponse(_ request: HTTPClientRequest, id: String?, missingRoute: LocalTierError? = nil,
+                                  configuration: HTTPClientConfiguration = Self.httpConfiguration) async throws -> (Data, HTTPFields) {
         try checkFolder()
         let connection: HTTPClientConnection
         do {
-            connection = try await HTTPClientConnection.connect(to: .unix(path: socketPath), configuration: Self.httpConfiguration)
+            connection = try await HTTPClientConnection.connect(to: .unix(path: socketPath), configuration: configuration)
         } catch {
             throw LocalTierError.unavailable("can't reach \(socketPath): \(Self.describe(error))")
         }

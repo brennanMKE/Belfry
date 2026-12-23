@@ -27,6 +27,8 @@ struct InProcessLocalTierClient: LocalTierClient {
             throw LocalTierError.refused(refusal.description)
         } catch let refusal as ClientRequestRefusal {
             throw LocalTierError.refused(refusal.message)
+        } catch let refusal as ClientRequestCallerRefusal {
+            throw LocalTierError.refused(refusal.message)
         } catch let error as PTYProviderError {
             switch error {
             case .notFound(let id): throw LocalTierError.notFound(id)
@@ -77,6 +79,15 @@ struct InProcessLocalTierClient: LocalTierClient {
 
     func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse {
         try await Self.map { try await tier.open(id, url: url, secret: secret) }
+    }
+
+    /// The caller is this process, as the socket's peer credentials would name it.
+    func clientRequest(_ id: String, _ request: ClientKindRequest, secret: String?) async throws -> ClientKindResponse {
+        try await Self.map { try await tier.request(id, request, secret: secret, caller: ClientRequestCaller(pid: getpid())) }
+    }
+
+    func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo {
+        try await Self.map { try await tier.controller(id, secret: secret) }
     }
 
     func setAttention(_ id: String, _ attention: TerminalAttention, secret: String?) async throws {

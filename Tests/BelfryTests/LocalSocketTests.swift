@@ -107,6 +107,12 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     func openLink(_ id: String, url: String, secret: String?) async throws -> OpenLinkResponse {
         try await base.openLink(id, url: url, secret: secret)
     }
+    func clientRequest(_ id: String, _ request: ClientKindRequest, secret: String?) async throws -> ClientKindResponse {
+        try await base.clientRequest(id, request, secret: secret)
+    }
+    func controller(_ id: String, secret: String?) async throws -> ClientControllerInfo {
+        try await base.controller(id, secret: secret)
+    }
     func updateLabels(_ id: String, _ request: LocalLabelsRequest, secret: String?) async throws -> [String: String] {
         try await base.updateLabels(id, request, secret: secret)
     }

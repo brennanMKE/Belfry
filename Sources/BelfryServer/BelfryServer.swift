@@ -395,7 +395,7 @@ public struct BelfryServer: Sendable {
             + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
             + (provider.numbersTerminals ? [ServerCapability.terminalNumbers] : [])
             + (provider.releasesControl ? [ServerCapability.terminalRelease] : [])
-            + [ServerCapability.openLink]
+            + [ServerCapability.openLink, ServerCapability.clientRequests]
     }
 
     func makeRouter() throws -> Router {
@@ -934,9 +934,14 @@ public struct BelfryServer: Sendable {
         if let refusal = error as? BelfryLimitRefusal { return try limitFailure(refusal) }
         if let refusal = error as? ClientRequestRefusal {
             logger.notice("\(LogText.refused(429, refusal.message), privacy: .public)")
-            var response = try json(ErrorBody(error: refusal.message, code: BelfryErrorCode.rateLimited), status: HTTPStatus(code: 429))
+            var response = try json(ErrorBody(error: refusal.message, code: BelfryErrorCode.rateLimited, reason: refusal.reason),
+                                    status: HTTPStatus(code: 429))
             response.headers.append(name: "Retry-After", value: "\(refusal.retryAfterSeconds)")
             return response
+        }
+        if let refusal = error as? ClientRequestCallerRefusal {
+            logger.notice("\(LogText.refused(409, refusal.message), privacy: .public)")
+            return try json(ErrorBody(error: refusal.message, code: BelfryErrorCode.notInTerminal), status: HTTPStatus(code: 409))
         }
         guard let error = error as? PTYProviderError else {
             logger.error("\(LogText.refused(500, "\(error)"), privacy: .public)")

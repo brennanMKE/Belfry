@@ -101,10 +101,16 @@ public struct ProcessAccess: Sendable {
 
     /// Throws `notFound` for an unknown process, `notPermitted` without a secret of the needed scope.
     public func authorize(_ id: String, secret: String?, needs scope: SecretScope) async throws(PTYProviderError) {
+        _ = try await heldScope(id, secret: secret, needs: scope)
+    }
+
+    /// `authorize`, answering which secret it was.
+    public func heldScope(_ id: String, secret: String?, needs scope: SecretScope) async throws(PTYProviderError) -> SecretScope {
         _ = try await BelfryServer.terminal(id, in: provider)
         guard let secret, let secrets = await provider.secrets(for: id), let held = secrets.scope(of: secret),
               held.satisfies(scope) else {
             throw .notPermitted("this needs the process's \(scope.rawValue) secret")
         }
+        return held
     }
 }

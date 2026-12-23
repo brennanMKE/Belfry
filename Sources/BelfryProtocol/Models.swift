@@ -124,6 +124,10 @@ public enum ServerCapability {
     /// (`BelfryLocalPaths.open`, `ClientRequestToken.open`, issue 0168). A controller lists the
     /// same token in its attach (`BelfryPaths.accept`) to be sent such requests.
     public static let openLink = ClientRequestToken.open
+    /// A process can send a request of a kind the client defines (`batty/1`) to the client in
+    /// control of its terminal, and ask what that client accepts (`BelfryLocalPaths.request`,
+    /// `BelfryLocalPaths.controller`, issue 0187). A server without it answers both 404.
+    public static let clientRequests = "client.requests"
 }
 
 extension ServerInfo {
@@ -701,10 +705,14 @@ public struct TerminalFilter: Sendable, Equatable {
 public struct ErrorBody: Codable, Sendable, Equatable {
     public var error: String
     public var code: String?
+    /// A client request's 429 (issues 0168, 0187): `pending` (another request is waiting at that
+    /// stage) or `rate` (too many in the minute).
+    public var reason: String?
 
-    public init(error: String, code: String? = nil) {
+    public init(error: String, code: String? = nil, reason: String? = nil) {
         self.error = error
         self.code = code
+        self.reason = reason
     }
 }
 
@@ -726,6 +734,9 @@ public enum BelfryErrorCode {
     public static let controlled = "controlled"
     /// 400 or 409: a stream attach refused with a `StreamRefusal` reason.
     public static let refused = "refused"
+    /// 409: a client request's caller isn't part of the terminal (issue 0187): it neither shares
+    /// the shell's session nor descends from the shell.
+    public static let notInTerminal = "not_in_terminal"
     /// 413: the request body is too large.
     public static let tooLarge = "too_large"
     /// 429: a terminal limit (`BelfryLimitRefusal.terminalLimit`).
@@ -741,8 +752,8 @@ public enum BelfryErrorCode {
     /// 500: anything else that went wrong on the server.
     public static let `internal` = "internal"
 
-    public static let all = [invalidRequest, unauthorized, notFound, notPermitted, conflict, controlled, refused, tooLarge,
-                             limitReached, rateLimited, atCapacity, unavailable, spawnFailed, `internal`]
+    public static let all = [invalidRequest, unauthorized, notFound, notPermitted, conflict, controlled, notInTerminal, refused,
+                             tooLarge, limitReached, rateLimited, atCapacity, unavailable, spawnFailed, `internal`]
 
     /// The code a server older than issue 0165 would have sent for `status`, from the status alone.
     public static func fallback(status: Int) -> String {
