@@ -47,7 +47,7 @@ struct AttachIfUncontrolledTests {
 
     @Test func theLocalTierAdvertisesItToo() async throws {
         let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription]
-        for (provider, expected) in [(EchoProvider() as any PTYProvider, both + [ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsInput]),
+        for (provider, expected) in [(EchoProvider() as any PTYProvider, both + [ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsInput, ServerCapability.localCreateAsParent]),
                                      (ForgetfulProvider(base: EchoProvider()), [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch])] {
             let server = try await LocalSocketServer.start(provider: provider)
             let response = try await rawRequest(server.path, .get, BelfryPaths.info)

@@ -153,6 +153,12 @@ public enum ServerCapability {
     /// (issue 0185). A server without it ignores `input`; one whose provider can't type input
     /// refuses a create that sends it with `409 conflict`.
     public static let terminalsInput = "terminals.input"
+    /// The local tier creates a terminal as the device that created the caller's terminal
+    /// (`LocalCreateRequest.asParent`, issue 0208): `belfry create --as-parent`. The new
+    /// terminal's `creator` is that device, its `client` the caller's own name, and
+    /// `TerminalInfo.parent` the parent's id. A server without it ignores `asParent` and creates
+    /// a local terminal, so a client checks for it first. Listed on the local tier only.
+    public static let localCreateAsParent = "local.createAsParent"
 }
 
 extension ServerInfo {
@@ -381,6 +387,11 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// freed once it is forgotten or evicted. Nil from servers without
     /// `ServerCapability.terminalNumbers`.
     public var number: Int?
+    /// The terminal it was created from with `LocalCreateRequest.asParent` (issue 0208), so a
+    /// client can group it under that terminal. Fixed for the terminal's life, kept after the
+    /// parent ends, in records and across hand-offs. Nil for any other terminal and from older
+    /// servers.
+    public var parent: String?
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
@@ -390,10 +401,11 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
                 foregroundPid: Int32? = nil, lastControlledAt: Date? = nil, number: Int? = nil,
-                lastControlledBy: TerminalCreator? = nil) {
+                lastControlledBy: TerminalCreator? = nil, parent: String? = nil) {
         self.lastControlledAt = lastControlledAt
         self.lastControlledBy = lastControlledBy
         self.number = number
+        self.parent = parent
         self.id = id
         self.title = title
         self.workingDirectory = workingDirectory
@@ -453,6 +465,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
         case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt, number, lastControlledBy
+        case parent
     }
 
     public init(from decoder: any Decoder) throws {
@@ -492,6 +505,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         lastControlledAt = try c.decodeIfPresent(Date.self, forKey: .lastControlledAt)
         lastControlledBy = try c.decodeIfPresent(TerminalCreator.self, forKey: .lastControlledBy)
         number = try c.decodeIfPresent(Int.self, forKey: .number)
+        parent = try c.decodeIfPresent(String.self, forKey: .parent)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -529,6 +543,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(lastControlledAt, forKey: .lastControlledAt)
         try c.encodeIfPresent(lastControlledBy, forKey: .lastControlledBy)
         try c.encodeIfPresent(number, forKey: .number)
+        try c.encodeIfPresent(parent, forKey: .parent)
     }
 }
 

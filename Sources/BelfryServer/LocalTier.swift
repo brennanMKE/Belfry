@@ -71,7 +71,10 @@ public struct LocalTier: Sendable {
         try await BelfryServer.terminal(id, in: provider)
     }
 
-    public func create(_ request: LocalCreateRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
+    /// A local spawn. With `asParent` (issue 0208), `secret` and `caller` must name the caller's
+    /// own terminal (see `parentCreator`) and the terminal is created as that terminal's device.
+    public func create(_ request: LocalCreateRequest, for client: ClientIdentity, secret: String? = nil,
+                       caller: ClientRequestCaller? = nil) async throws -> CreatedTerminal {
         if let problem = request.problem { throw PTYProviderError.invalidRequest(problem) }
         guard let local = provider as? any LocalPTYProvider else {
             throw PTYProviderError.conflict("this server can't spawn local processes")
@@ -79,9 +82,55 @@ public struct LocalTier: Sendable {
         var request = request
         let purpose = request.purpose ?? .agent
         request.purpose = purpose
+        request.parent = nil
+        var creator = client
+        if request.asParent == true {
+            let parent = try await parentCreator(for: client, secret: secret, caller: caller)
+            creator = parent.identity
+            request.parent = parent.id
+        }
         let spawn = request
-        return try await limiter.create(purpose, for: client, in: provider) { try await local.createLocal(spawn, for: client) }
+        let identity = creator
+        return try await limiter.create(purpose, for: identity, in: provider) { try await local.createLocal(spawn, for: identity) }
     }
+
+    /// The identity an `asParent` create runs as (issue 0208): the device that created the
+    /// parent terminal, with the caller's own client name. The parent is the running terminal
+    /// whose status or control secret `secret` is, `caller` must be part of it (the check
+    /// `request` makes), and its creator must be a device. The caller's name may be neither
+    /// `batty` nor the parent's own client: Batty takes a terminal with its Mac's key and client
+    /// `batty` for one it opened itself.
+    func parentCreator(for client: ClientIdentity, secret: String?, caller: ClientRequestCaller?) async throws
+        -> (id: String, identity: ClientIdentity) {
+        guard let name = client.localClient, !name.isEmpty else {
+            throw PTYProviderError.notPermitted("an as-parent create needs a local client")
+        }
+        var found: (terminal: TerminalInfo, scope: SecretScope)?
+        if let secret {
+            for terminal in await provider.terminals() {
+                guard let scope = await provider.secrets(for: terminal.id)?.scope(of: secret) else { continue }
+                if found == nil { found = (terminal, scope) }
+            }
+        }
+        guard let (parent, scope) = found else {
+            throw PTYProviderError.notPermitted("an as-parent create needs its terminal's status or control secret")
+        }
+        guard parent.state == .running else { throw PTYProviderError.conflict("terminal \(parent.id) has exited") }
+        guard let caller, requester(caller, of: parent, secret: scope) != nil else {
+            throw ClientRequestCallerRefusal(terminal: parent.id)
+        }
+        guard case .device(let deviceName, let keyHash) = parent.creator else {
+            throw PTYProviderError.conflict("terminal \(parent.id) wasn't created by a paired device, so there is no device to create as")
+        }
+        if name == Self.battyClient || name == parent.client {
+            throw PTYProviderError.invalidRequest(
+                "an as-parent terminal names its real caller as its client, not \(name); set BELFRY_CLIENT to this program's own name")
+        }
+        return (parent.id, ClientIdentity(deviceName: deviceName, keyHash: keyHash, localClient: name))
+    }
+
+    /// The client name Batty creates with, which an `asParent` caller may not take.
+    static let battyClient = "batty"
 
     /// A create with the provider's own shell (`POST /v1/terminals` on the local tier).
     public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal {

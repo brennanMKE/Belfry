@@ -175,6 +175,9 @@ public struct BelfryLocalServer: Sendable {
                 info.documentLimits = documents.limits
             }
             if tier.runs != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.projectsRuns] }
+            if tier.provider is any LocalPTYProvider {
+                info.capabilities = (info.capabilities ?? []) + [ServerCapability.localCreateAsParent]
+            }
             info.outputKeptBytes = info.outputKeptBytes ?? tier.provider.outputKeptBytes
             return info
         }()
@@ -362,7 +365,12 @@ public struct BelfryLocalServer: Sendable {
                 try await Self.respond {
                     let client = try Self.client(request)
                     let create: LocalCreateRequest = try await Self.body(request, limit: LocalCreateRequest.maxBodyBytes)
-                    let created = try await tier.create(create, for: client)
+                    var caller: ClientRequestCaller?
+                    if create.asParent == true {
+                        let pid = context.connection.peerCredentials?.pid
+                        caller = ClientRequestCaller(pid: pid, startTime: pid.flatMap { tier.processFacts($0)?.startTime })
+                    }
+                    let created = try await tier.create(create, for: client, secret: Self.secret(request), caller: caller)
                     await agentCreated.record(created, by: context.connection.peerCredentials?.pid, provider: provider)
                     return try BelfryServer.json(created, status: .created)
                 }

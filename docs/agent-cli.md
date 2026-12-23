@@ -182,6 +182,19 @@ annotate.
   check and 429 (one waiting plus four taken per terminal, 20 a minute). Ctrl-C withdraws it.
   `--json` prints `{answer, kind, received, body?, reason?, app?}`. Wire and Batty side:
   docs/batty-integration.md, "Client kinds".
+- `create --as-parent` (issue 0208) creates the terminal as the paired device that created the
+  terminal in `BELFRY_TERMINAL_ID` (its creator, not whoever controls it now), so that device sees
+  and controls it with `controlOwn` alone. It sends that terminal's status secret (else the control
+  secret) and passes the same caller check as `request`. The new terminal's `client` is the
+  caller's own `BELFRY_CLIENT` name (`belfry` by default; `batty` and the parent's own client name
+  are refused, so Batty never takes it for one it opened); the parent's labels are not copied;
+  `TerminalInfo.parent` is the parent's id, and `info` prints `parent:`. It counts toward that
+  device's limits and create rate, not the local client's. Usage error (exit 2) without
+  `BELFRY_TERMINAL_ID` or a secret; exit 1 when the parent has exited, no device created it, the
+  caller isn't part of it, or the host lacks `local.createAsParent` (checked before anything is
+  sent, since an older host would ignore the flag and make a local terminal). The trust step: any
+  process running inside a device's terminal can create terminals as that device, which it can
+  already approximate by typing into its own shell.
 - `documents` (issue 0182) reads and writes the server's document store over the local tier, as
   the `BELFRY_CLIENT` name: `list <collection>` prints the collection's revision and a row per
   document (`ID`, `REVISION`, `MODIFIED`, `BY`, `BYTES`, `SUMMARY`); `get <collection> <id>`
@@ -524,13 +537,21 @@ belfry create --instance prod \
   it only with `observeLocal` (or `controlOwn` + `controlOthers`) and types into it only with
   `controlOwn` + `controlOthers` (`belfry devices`, a person in a terminal). New devices get
   neither.
+- **From inside a device's terminal, `--as-parent`** (issue 0208) makes it that device's instead:
+  a coordinator agent in a terminal Batty on a MacBook opened runs
+  `BELFRY_CLIENT=dumont belfry create --as-parent ... -- /bin/zsh -lic claude`, and the MacBook
+  lists and controls the new terminal with `controlOwn` alone, grouped under the coordinator's
+  terminal (`TerminalInfo.parent`). Its `client` stays `dumont`, never `batty`, and it gets none of
+  the parent's labels. Refused when the parent terminal was opened on this Mac rather than by a
+  device, or has exited.
 - **`--controller creator-only`** leaves it controllable only by its local creator holding the
   control secret: every device, Batty included, only observes, and `send` from another shell
   needs `--secrets-file` at create and `--secret-file` on `send`. Leave the default (`any`) when a
   person should be able to type into it.
 - **Limits:** a local create is `purpose: agent`, so at most `agentPerCreator` (16) per local
   client name run at once, within `activePerCreator` and the server's `activeServer`; creates are
-  rate-limited per client (burst 3, 6 a minute) and per server. `belfry diagnostics` shows them.
+  rate-limited per client (burst 3, 6 a minute) and per server. An `--as-parent` create counts
+  toward the parent's device instead. `belfry diagnostics` shows them.
 - **Folders:** pick a project folder, not `~`, Desktop, Documents or Downloads: a program that
   reads a protected folder raises a macOS privacy dialog only a person at the screen can answer.
 

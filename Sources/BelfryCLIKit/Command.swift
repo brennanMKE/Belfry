@@ -187,6 +187,10 @@ struct Command {
     func create() async throws -> String {
         if let extra = parsed.positionals.first { throw UsageError("unexpected \(extra); argv goes after --") }
         guard !parsed.rest.isEmpty else { throw UsageError("create needs -- argv...") }
+        let asParent = parsed.has("as-parent")
+        if asParent, context.environment[BelfryEnvironment.terminalID]?.isEmpty ?? true {
+            throw UsageError("--as-parent acts for the terminal it runs in: BELFRY_TERMINAL_ID isn't set")
+        }
         var environment: [String: String] = [:]
         if parsed.has("env-inherit") {
             environment = context.environment
@@ -224,7 +228,19 @@ struct Command {
                                          tags: try tags(parsed.all("tag"), flag: "--tag"),
                                          terminalDescription: parsed.value("description"))
         if let problem = request.problem { throw UsageError(problem) }
-        let created = try await client.create(request)
+        let created: CreatedTerminal
+        if asParent {
+            guard let secret = try secret(.status), !secret.isEmpty else {
+                throw UsageError("--as-parent needs this terminal's BELFRY_STATUS_SECRET or BELFRY_CONTROL_SECRET")
+            }
+            do {
+                created = try await client.createAsParent(request, secret: secret)
+            } catch LocalTierError.unsupported {
+                throw CLIFailure(code: .failed, message: "this host's Belfry can't create terminals as the parent's device (it lacks \(ServerCapability.localCreateAsParent)); update it")
+            }
+        } else {
+            created = try await client.create(request)
+        }
         if let path = parsed.value("secrets-file") {
             do {
                 try context.writePrivateFile(path, try BelfryJSON.encoder().encode(created.secrets))

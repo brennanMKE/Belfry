@@ -69,6 +69,16 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try Self.decode(try await send(.post, BelfryLocalPaths.terminals, body: request))
     }
 
+    public func createAsParent(_ request: LocalCreateRequest, secret: String) async throws -> CreatedTerminal {
+        let info: ServerInfo = try Self.decode(try await send(.get, BelfryPaths.info))
+        guard info.offers(ServerCapability.localCreateAsParent) else {
+            throw LocalTierError.unsupported(ServerCapability.localCreateAsParent)
+        }
+        var request = request
+        request.asParent = true
+        return try Self.decode(try await send(.post, BelfryLocalPaths.terminals, body: request, secret: secret))
+    }
+
     public func createBatch(_ request: BatchCreateTerminalsRequest) async throws -> BatchCreateTerminalsResponse {
         let data = try BelfryJSON.encoder().encode(request)
         let http = HTTPClientRequest(method: .post, path: BelfryPaths.terminalsBatch, headers: headers(secret: nil, json: true),

@@ -251,6 +251,11 @@ Built and tested (issue 0009). Each paired device has `DevicePermissions`, kept 
   `controlOthers` granted to that Mac on the host. Without it the second Mac can only observe
   (and, without `observeLocal`, doesn't see terminals opened on the host). Read
   `BelfryClient.device().permissions` and say which bit to grant, and where, instead of failing.
+- A terminal created on the host with `belfry create --as-parent` (issue 0208, see "Local tier")
+  from inside a terminal a device created has that device as `creator`: the first row applies, so
+  the device lists and controls it with `controlOwn` alone, without `observeLocal` or
+  `controlOthers`. Its `client` is the local caller's name and `TerminalInfo.parent` names the
+  terminal it came from.
 - New devices get `.standard` (`controlOwn`, `observeOthers`, `logs`); never `controlOthers`. `observeLocal` is the
   opt-in for Batty's "Allow other Macs to observe terminals open here"; give it per device.
 - `logs` (issue 0053) gates `logs/1` together with `controlOwn`; it is on by default wherever
@@ -1810,6 +1815,10 @@ interprets output, screens or the status body.
   `invalidRequest` (400).
 - **Restore:** `restoreComplete` (local tier) reaps only unclaimed processes whose creator is the
   caller's own local client, so a Batty relaunch never kills kolo's processes.
+- **Parent** (issue 0208): `TerminalInfo.parent` (and `TerminalRecord.parent`) is the id of the
+  terminal a `LocalCreateRequest.asParent` create came from; nil for every other terminal and from
+  older servers. Fixed for the terminal's life: listed in `GET /v1/terminals` on both APIs, kept
+  after the parent ends, in records, and across hand-offs.
 
 ## Clients and tags (issue 0109)
 
@@ -1948,7 +1957,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `POST /v1/terminals/batch` | `BatchCreateTerminalsRequest` (≤ 512 KiB) → `201 BatchCreateTerminalsResponse` | as `POST /v1/terminals`, 1-16 items for one create-rate token; see "Batch create" |
 | `DELETE /v1/terminals/{id}` | → 204 | anyone (ending is never gated) |
 | `POST /v1/terminals/{id}/forget` | → 204, 409 while running | |
-| `POST /v1/local/terminals` | `LocalCreateRequest` (≤ 1 MiB) → `201 CreatedTerminal` | verbatim argv/env/cwd, client-chosen `id`, `clientMetadata` |
+| `POST /v1/local/terminals` | `LocalCreateRequest` (≤ 1 MiB) → `201 CreatedTerminal` | verbatim argv/env/cwd, client-chosen `id`, `clientMetadata`; with `asParent`, see below |
 | `POST /v1/local/terminals/{id}/signal` | `LocalSignalRequest` → 204 | control secret on `creatorOnly` |
 | `PUT /v1/local/terminals/{id}/attention` | `TerminalAttention` → 204 | status or control secret |
 | `PUT /v1/local/terminals/{id}/status` | `LocalStatusRequest` → 204 | status or control secret |
@@ -1967,6 +1976,23 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 
   Bodies other than local create are limited to 64 KiB. A refused stream gets an `error` frame
   (`no terminal <id>`, or the reason) and close 1008 before any replay.
+- **Create as the parent's device** (issue 0208, `ServerCapability.localCreateAsParent`,
+  `local.createAsParent`, listed in the local tier's `GET /v1/info` when the provider is a
+  `LocalPTYProvider`). A `LocalCreateRequest` with `asParent: true` (omitted otherwise) and the
+  caller's own terminal's status or control secret in `Belfry-Secret` is created as the device
+  that created that terminal. The parent is the terminal the secret belongs to (compared in
+  constant time; without a matching secret, 409 `not permitted: an as-parent create needs its terminal's status or control secret`, which never says which was
+  wrong). The caller must be part of it, as for `request` (409 `not_in_terminal`); it must be
+  running (409 `terminal <id> has exited`) and its `creator` a `.device` (409 `terminal <id> wasn't
+  created by a paired device, so there is no device to create as`): never a terminal that quietly
+  becomes local. The parent's device is its creator, not whoever controls it now. The new terminal
+  has `creator` = that device, `client` = the caller's `Belfry-Client` name, which may not be
+  `batty` or the parent's own `client` (400), none of the parent's labels, and `parent` = the
+  parent's id. It counts toward that device's limits and create rate (the limiter key
+  `device:<keyHash>`), not the local client's. An older server ignores `asParent` and makes a
+  local terminal, so a client checks the capability first; `belfry create --as-parent` does and
+  fails without it. Trust: any process inside a device's terminal can create terminals as that
+  device, which it can already approximate by typing into its own shell.
 - **Logging.** Never argv, env, secrets, pairing PINs, tokens or terminal input/output.
   `LocalCreateRequest`'s descriptions are redacted. See "Logging" under belfry-host.
 - **Provider.** Verbatim spawn, signals and metadata need `LocalPTYProvider`: `createLocal`,
@@ -3213,6 +3239,20 @@ revision of https://github.com/brennanMKE/Belfry.
   none needed. A Batty local terminal now also gets any base variable Batty doesn't send, notably
   `BELFRY_SOCKET`, `BELFRY_HOST` and `BELFRY_INSTANCE`; send a variable (an empty
   value counts) to override one.
+
+- 2026-12-23 (#0208): **a terminal created from inside a device's terminal can belong to that
+  device**: `belfry create --as-parent`, see "Create as the parent's device" under "Local tier"
+  and "Permissions". New: `LocalCreateRequest.asParent` (wire, omitted when not set) and
+  `LocalCreateRequest.parent` (server-set, never on the wire); `TerminalInfo.parent` and
+  `TerminalRecord.parent`; `ServerCapability.localCreateAsParent` (`local.createAsParent`, local
+  tier only); `LocalTier.create(_:for:secret:caller:)` (defaulted parameters);
+  `LocalTierClient.createAsParent(_:secret:)` (default throws `unsupported`). Wire: additive; older
+  clients ignore `parent`. **Batty changes:** none required. Batty may group a terminal whose
+  `parent` is set under that terminal (its Tab or Pane), and should treat it as its own device's
+  terminal only by `creator`, never by `client`: its `client` is the agent's name (`belfry`,
+  `dumont`), never `batty`, and it carries none of the parent's labels, so it is never counted as
+  a Project's terminal or typed a Project's startup command. `terminal.show` (Batty #1234) can
+  open it.
 
 ## Later: multiplexed connection
 

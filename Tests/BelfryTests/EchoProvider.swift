@@ -61,12 +61,16 @@ actor EchoProvider: LocalPTYProvider {
 
     func createLocal(_ request: LocalCreateRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
         localRequests.append(request)
-        let created = try await create(CreateTerminalRequest(workingDirectory: request.workingDirectory, command: request.displayName,
+        var created = try await create(CreateTerminalRequest(workingDirectory: request.workingDirectory, command: request.displayName,
                                                       columns: request.columns, rows: request.rows, labels: request.labels,
                                                       kind: request.kind, controllerPolicy: request.controllerPolicy,
                                                       exportSecrets: request.exportSecrets, purpose: request.purpose,
                                                       tags: request.tags, description: request.terminalDescription), for: client)
         metadata[created.id] = request.clientMetadata
+        if let parent = request.parent {
+            terminals[created.id]?.info.parent = parent
+            created.terminal.parent = parent
+        }
         return created
     }
 

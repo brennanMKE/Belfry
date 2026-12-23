@@ -391,7 +391,7 @@ public actor ShellProvider: LocalPTYProvider {
                                 creator: client.creator, client: client.appName(declared: nil), labels: request.labels,
                                 tags: TerminalTags.normalized(request.tags), description: request.terminalDescription,
                                 kind: request.kind, controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .agent,
-                                foregroundPid: process.pid, number: number)
+                                foregroundPid: process.pid, number: number, parent: request.parent)
         start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)

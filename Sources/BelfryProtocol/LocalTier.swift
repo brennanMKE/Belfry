@@ -92,15 +92,24 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
     /// `description` on the wire (`TerminalDescription`; issue 0110): this type's own
     /// `description` is its redacted log text.
     public var terminalDescription: String?
+    /// Create the terminal as the device that created the caller's own terminal (issue 0208,
+    /// `ServerCapability.localCreateAsParent`): the request carries that terminal's status or
+    /// control secret in `BelfryHeaders.secret`, and the caller must be part of it. Nil (omitted)
+    /// for an ordinary create; a server without the capability ignores it.
+    public var asParent: Bool?
+    /// The parent terminal's id, which the server fills in after checking an `asParent` create
+    /// so the provider records `TerminalInfo.parent`. Never on the wire.
+    public var parent: String?
 
     public init(arguments: [String], environment: [String: String] = [:], workingDirectory: String? = nil,
                 displayName: String? = nil, id: String? = nil, clientMetadata: String? = nil, columns: Int = 80,
                 rows: Int = 24, pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:],
                 kind: TerminalKind = .terminal, controllerPolicy: ControllerPolicy = .any,
                 exportSecrets: [SecretScope] = [.status], purpose: TerminalPurpose? = nil, tags: [String] = [],
-                terminalDescription: String? = nil) {
+                terminalDescription: String? = nil, asParent: Bool? = nil) {
         self.tags = tags
         self.terminalDescription = terminalDescription
+        self.asParent = asParent
         self.arguments = arguments
         self.environment = environment
         self.workingDirectory = workingDirectory
@@ -128,7 +137,7 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
 
     private enum CodingKeys: String, CodingKey {
         case arguments, environment, workingDirectory, displayName, id, clientMetadata, columns, rows, pixelWidth, pixelHeight
-        case labels, kind, controllerPolicy, exportSecrets, purpose, tags
+        case labels, kind, controllerPolicy, exportSecrets, purpose, tags, asParent
         case terminalDescription = "description"
     }
 
@@ -148,7 +157,8 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
                   exportSecrets: try c.decodeKnown([SecretScope].self, forKey: .exportSecrets),
                   purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
                   tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
-                  terminalDescription: try c.decodeIfPresent(String.self, forKey: .terminalDescription))
+                  terminalDescription: try c.decodeIfPresent(String.self, forKey: .terminalDescription),
+                  asParent: try c.decodeIfPresent(Bool.self, forKey: .asParent))
     }
 
     public var description: String {

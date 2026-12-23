@@ -99,6 +99,7 @@ enum Format {
         if let date = terminal.lastAttentionAt { lines.append("attention changed: \(date.formatted(.iso8601))") }
         if let date = terminal.lastControlledAt { lines.append("last controlled: \(date.formatted(.iso8601))") }
         if let by = terminal.lastControlledBy { lines.append("last controlled by: \(creator(by))") }
+        if let parent = terminal.parent { lines.append("parent: \(oneLine(parent))") }
         return lines.joined(separator: "\n") + "\n"
     }
 
