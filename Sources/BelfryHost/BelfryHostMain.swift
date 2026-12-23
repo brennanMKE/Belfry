@@ -1,5 +1,6 @@
 // BelfryHostMain.swift
 
+import BelfryIdentity
 import BelfryProtocol
 import BelfryServer
 import BelfryShell
@@ -77,6 +78,7 @@ public struct HostOptions: Sendable, Equatable {
         case unknown(String)
         case oidcNeedsBoth
         case instance(String)
+        case unknownPermission(String)
 
         public var description: String {
             switch self {
@@ -87,6 +89,8 @@ public struct HostOptions: Sendable, Equatable {
             case .badValue(let flag, let value): "bad \(flag) \(value)"
             case .unknown(let flag): "unknown option \(flag)"
             case .oidcNeedsBoth: "--oidc-issuer and --oidc-audience go together"
+            case .unknownPermission(let name):
+                "unknown permission \(name) in --permissions; one of \(DevicePermissions.named.map(\.name).joined(separator: ", ")) or none"
             }
         }
     }

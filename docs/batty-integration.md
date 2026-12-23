@@ -3358,6 +3358,20 @@ revision of https://github.com/brennanMKE/Belfry.
   Batty at `url` with `pin` as the pinned key. The paired device has the default permissions; to
   see terminals, create them over the API. SIGTERM it when done.
 
+- 2026-12-23 (#0217): **a test server's paired device gets the permissions you name**:
+  `belfry-host test-server --permissions <list>` (also through `belfry` / `belfry-beta
+  test-server`), comma-separated names as `belfry devices` prints them (`controlOwn`,
+  `observeOthers`, `observeLocal`, `mcp`, `logs`, `controlOthers`), or `none`; an unknown name is a
+  usage error. Without it, the defaults as before. Only the test server takes it. The `--json`
+  ready line gains `permissions` (the list the paired device gets; `[]` for none); every other key
+  and `hosts pair --pin`/`--pin -` are unchanged. New API: `TestServerOptions.permissions`,
+  `.parsePermissions(_:)`, `TestServerReady.permissions` (optional, nil from an older server),
+  `TestServer.permissions`, `HostConfiguration.API.pairedDevicePermissions`,
+  `PairingCoordinator.init(newDevicePermissions:)`, `HostOptions.ParseError.unknownPermission`.
+  Wire: unchanged. **Batty changes:** none required. To test an observe-only device, start
+  `belfry-beta test-server --json --exit-with-stdin --permissions observeOthers`; with
+  `observeLocal` the paired device sees terminals made on `socket`.
+
 ## Later: multiplexed connection
 
 Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and

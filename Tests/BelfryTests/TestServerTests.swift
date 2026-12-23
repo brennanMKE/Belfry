@@ -103,7 +103,8 @@ import Testing
         #expect(line.last == UInt8(ascii: "\n") && line.dropLast().allSatisfy { $0 != UInt8(ascii: "\n") })
         let object = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(Set(object.keys) == ["address", "url", "port", "pin", "socket", "pid", "instance", "home", "pairingCode",
-                                     "pairingExpiresAt", "variant", "version"])
+                                     "pairingExpiresAt", "variant", "version", "permissions"])
+        #expect(ready.permissions == ["controlOwn", "observeOthers", "logs"])
         #expect(String(decoding: line, as: UTF8.self).contains("\"socket\":\"\(ready.socket)\""))
 
         let status = try await UnixSocketLocalTierClient(socketPath: ready.socket, client: "tests").serverStatus()
@@ -201,6 +202,24 @@ import Testing
         #expect(throws: HostOptions.ParseError.badValue("--pairing-seconds", "0")) { try TestServerOptions.parse(["--pairing-seconds", "0"]) }
         #expect(throws: HostOptions.ParseError.unknown("--data")) { try TestServerOptions.parse(["--data", "/x"]) }
         #expect(throws: HostOptions.ParseError.help) { try TestServerOptions.parse(["--help"]) }
+        #expect(options.permissions == nil)
+    }
+
+    @Test func parsesPermissions() throws {
+        #expect(try TestServerOptions.parse(["--permissions", "controlOwn,observeLocal"]).permissions == [.controlOwn, .observeLocal])
+        #expect(try TestServerOptions.parse(["--permissions", " observeOthers , logs,"]).permissions == [.observeOthers, .logs])
+        #expect(try TestServerOptions.parse(["--permissions", "mcp,controlOthers"]).permissions == [.mcp, .controlOthers])
+        #expect(try TestServerOptions.parse(["--permissions", "none"]).permissions == [])
+        #expect(try TestServerOptions.parse(["--permissions", ""]).permissions == [])
+        #expect(throws: HostOptions.ParseError.unknownPermission("observeAll")) {
+            try TestServerOptions.parse(["--permissions", "controlOwn,observeAll"])
+        }
+        #expect(throws: HostOptions.ParseError.unknownPermission("none")) { try TestServerOptions.parse(["--permissions", "none,logs"]) }
+        #expect(throws: HostOptions.ParseError.missingValue("--permissions")) { try TestServerOptions.parse(["--permissions"]) }
+        #expect(HostOptions.ParseError.unknownPermission("observeAll").description
+                    == "unknown permission observeAll in --permissions; one of controlOwn, observeOthers, observeLocal, mcp, logs, controlOthers or none")
+        let usage = TestServerOptions.usage(.beta)
+        #expect(usage.contains("--permissions LIST") && usage.contains("default controlOwn,observeOthers,logs"))
     }
 
     @Test func theCLIBecomesTheHostBesideIt() async throws {
@@ -210,13 +229,16 @@ import Testing
                                      calls.append(executable, arguments)
                                      return ENOENT
                                  })
-        let result = await BelfryCLI.run(["test-server", "--json", "--pairing-seconds", "60"], context: context)
-        #expect(calls.all == [["/opt/belfry/belfry-host-beta", "test-server", "--json", "--pairing-seconds", "60"]])
+        let result = await BelfryCLI.run(["test-server", "--json", "--pairing-seconds", "60", "--permissions", "observeOthers"],
+                                         context: context)
+        #expect(calls.all == [["/opt/belfry/belfry-host-beta", "test-server", "--json", "--pairing-seconds", "60", "--permissions",
+                               "observeOthers"]])
         #expect(result.exitCode == .failed)
         #expect(result.stderr.contains("can't run /opt/belfry/belfry-host-beta"))
 
         let help = await BelfryCLI.run(["test-server", "--help"], context: context)
         #expect(help.exitCode == .ok && help.stdout.contains("usage: belfry-beta test-server"))
+        #expect(help.stdout.contains("--permissions"))
         #expect(calls.all.count == 1)
         let missing = await BelfryCLI.run(["test-server"], context: CLIContext(environment: [:], variant: .beta))
         #expect(missing.exitCode == .failed && missing.stderr.contains("no belfry-host-beta beside this belfry-beta"))
@@ -258,6 +280,7 @@ import Testing
         #expect(host.name == ready.instance)
         #expect(host.keyHash == ready.pin)
         #expect(running.server.host.devices?.all().map(\.name) == ["ci-runner"])
+        #expect(running.server.host.devices?.all().map(\.permissions) == [.standard])
         #expect(await running.server.host.pairing?.isOpen == false)
 
         let identity = try BelfryClientStore(folder: clientHome).identity(name: "ci-runner")
@@ -273,6 +296,76 @@ import Testing
         #expect(again.exitCode == .failed)
         try await running.shutdown()
         #expect(!FileManager.default.fileExists(atPath: ready.home))
+    }
+
+    /// Pairs a client store of the test's own with `running`'s code, as `hosts pair --pin` does.
+    static func pairClient(_ running: Running, in sandbox: Sandbox) async throws -> BelfryClient {
+        let ready = running.ready
+        let clientHome = sandbox.root.appendingPathComponent("client")
+        let context = CLIContext(environment: ["BELFRY_CLIENT_HOME": clientHome.path], variant: .beta,
+                                 localHostName: { "ci-runner" }, remote: RemoteRunner())
+        let paired = await BelfryCLI.run(["hosts", "pair", ready.address, "--pin", ready.pairingCode, "--key-pin", ready.pin],
+                                         context: context)
+        #expect(paired.exitCode == .ok, "\(paired.stderr)")
+        let identity = try BelfryClientStore(folder: clientHome).identity(name: "ci-runner")
+        return BelfryClient(baseURL: try #require(URL(string: ready.url)), serverPin: KeyPin(hex: ready.pin), identity: identity)
+    }
+
+    /// `--permissions observeOthers`: the paired device sees and reads another device's terminal
+    /// but may not create one, and doesn't see local ones.
+    @Test func anObserveOnlyDeviceWatchesButMayNotCreate() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        var options = sandbox.options
+        options.permissions = [.observeOthers]
+        let running = try await Running.start(try sandbox.make(options))
+        #expect(running.ready.permissions == ["observeOthers"])
+        let client = try await Self.pairClient(running, in: sandbox)
+        #expect(running.server.host.devices?.all().map(\.permissions) == [[.observeOthers]])
+        #expect(try await client.device().permissions == ["observeOthers"])
+
+        let other = ClientIdentity(deviceName: "other", keyHash: String(repeating: "a", count: 64))
+        let theirs = try await running.server.host.provider.create(CreateTerminalRequest(command: "/bin/sleep 600"), for: other)
+        let local = try await UnixSocketLocalTierClient(socketPath: running.ready.socket, client: "tests")
+            .create(LocalCreateRequest(arguments: ["/bin/sleep", "600"]))
+        #expect(try await client.terminals().map(\.id) == [theirs.terminal.id])
+        guard case .text(let output) = try await client.output(theirs.terminal.id) else {
+            Issue.record("no text output")
+            return
+        }
+        #expect(output.id == theirs.terminal.id)
+        do {
+            _ = try await client.output(local.terminal.id)
+            Issue.record("a local terminal's output was served without observeLocal")
+        } catch BelfryClientError.http(let status, _, _) {
+            #expect(status == 404)
+        }
+        await #expect(throws: BelfryClientError.http(status: 409, message: "not permitted: this device may not create terminals",
+                                                     code: BelfryErrorCode.notPermitted)) {
+            _ = try await client.create(CreateTerminalRequest(command: "/bin/sleep 600"))
+        }
+        try await running.shutdown()
+    }
+
+    /// `--permissions observeLocal`: the paired device sees a terminal made on the local socket.
+    @Test func anObserveLocalDeviceSeesLocalTerminals() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        var options = sandbox.options
+        options.permissions = try TestServerOptions.parsePermissions("observeLocal")
+        let running = try await Running.start(try sandbox.make(options))
+        #expect(running.ready.permissions == ["observeLocal"])
+        let client = try await Self.pairClient(running, in: sandbox)
+        let local = try await UnixSocketLocalTierClient(socketPath: running.ready.socket, client: "tests")
+            .create(LocalCreateRequest(arguments: ["/bin/sleep", "600"]))
+        #expect(try await client.terminals().map(\.id) == [local.terminal.id])
+        guard case .text(let output) = try await client.output(local.terminal.id) else {
+            Issue.record("no text output")
+            return
+        }
+        #expect(output.id == local.terminal.id)
+        await #expect(throws: BelfryClientError.self) { _ = try await client.create(CreateTerminalRequest(command: "/bin/sleep 600")) }
+        try await running.shutdown()
     }
 
     @Test func aWrongCodeFailsAtOnceWithoutAsking() async throws {

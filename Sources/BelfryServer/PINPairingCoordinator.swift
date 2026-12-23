@@ -161,7 +161,7 @@ extension PairingCoordinator {
         return PINPairingShareResponse(share: server.share, confirmation: server.confirmation)
     }
 
-    /// Step 3. With confirmP that verifies, saves the device with `DevicePermissions.standard`
+    /// Step 3. With confirmP that verifies, saves the device with `newDevicePermissions`
     /// (keeping a known key's permissions) and closes the window. A nil or wrong confirmation is
     /// a wrong PIN.
     public func confirmPIN(_ id: String, _ request: PINPairingConfirmRequest, connectionKey: Data?) throws(PINPairingFailure)
@@ -174,7 +174,7 @@ extension PairingCoordinator {
             throw tryFailed()
         }
         let pairedAt = now()
-        var device = PairedDevice(pin: state.keyPin, name: state.deviceName, pairedAt: pairedAt)
+        var device = PairedDevice(pin: state.keyPin, name: state.deviceName, pairedAt: pairedAt, permissions: newDevicePermissions)
         if let existing = devices.device(for: state.keyPin) {
             device.permissions = existing.permissions
             device.defaultsApplied = existing.defaultsApplied

@@ -33,13 +33,17 @@ public struct HostConfiguration: Sendable {
         public var keyStore: (any DeviceKeyStore)?
         /// The first window's PIN (`PairingCoordinator.init(presetPIN:)`); only the test server sets it.
         public var presetPIN: String?
+        /// What a newly paired device gets (`PairingCoordinator.init(newDevicePermissions:)`); nil is
+        /// `.standard`. Only the test server sets it (`--permissions`, issue 0217).
+        public var pairedDevicePermissions: DevicePermissions?
 
         public init(host: String = "0.0.0.0", port: UInt16, keyProtection: FileDeviceKeyStore.Protection = .preferSecureEnclave,
                     oidc: OIDCConfiguration? = nil, advertise: Bool = true, advertiseScope: DiscoveryScope = .allInterfaces,
                     pairingLimits: PairingCoordinator.Limits = PairingCoordinator.Limits(), opensPairingAtStart: Bool = false,
-                    keyStore: (any DeviceKeyStore)? = nil, presetPIN: String? = nil) {
+                    keyStore: (any DeviceKeyStore)? = nil, presetPIN: String? = nil, pairedDevicePermissions: DevicePermissions? = nil) {
             self.keyStore = keyStore
             self.presetPIN = presetPIN
+            self.pairedDevicePermissions = pairedDevicePermissions
             self.host = host
             self.port = port
             self.keyProtection = keyProtection
@@ -339,7 +343,8 @@ public final class BelfryHost: Sendable {
                                   instance: configuration.instance)
             let pairing = PairingCoordinator(serverName: configuration.serverName, serverPin: identity.pin, devices: devices,
                                              limits: options.pairingLimits, serverPublicKey: identity.publicKeyBytes,
-                                             presetPIN: options.presetPIN)
+                                             presetPIN: options.presetPIN,
+                                             newDevicePermissions: options.pairedDevicePermissions ?? .standard)
             api = BelfryServer(configuration: try .init(host: options.host, port: options.port, identity: identity, info: info,
                                                         limits: limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,

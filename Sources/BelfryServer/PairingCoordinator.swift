@@ -112,6 +112,8 @@ public actor PairingCoordinator {
     var pinsIssued = 0
     /// The PIN shown instead of a random one until a try fails or the first window ends.
     var presetPIN: String?
+    /// What a newly paired device is given; a known key keeps its own.
+    let newDevicePermissions: DevicePermissions
 
     static var logger: Logger { BelfryLogging.logger("Pairing") }
 
@@ -124,10 +126,14 @@ public actor PairingCoordinator {
     /// it at start, so no person reads it off a screen (issue 0215). It holds until a wrong PIN is
     /// tried (the next PIN is random) or the first window ends; a pairing cancelled before any try
     /// keeps it. Any other value is ignored.
+    ///
+    /// `newDevicePermissions` is what a device pairing for the first time gets; only the test
+    /// server sets anything but `.standard` (`--permissions`, issue 0217).
     public init(serverName: String, serverPin: KeyPin, devices: any PairedDeviceStore, limits: Limits = Limits(),
                 serverPublicKey: Data? = nil, now: @escaping @Sendable () -> Date = Date.init, schedulesExpiry: Bool = true,
-                presetPIN: String? = nil) {
+                presetPIN: String? = nil, newDevicePermissions: DevicePermissions = .standard) {
         self.presetPIN = presetPIN.flatMap { PINPairing.isPIN($0) ? $0 : nil }
+        self.newDevicePermissions = newDevicePermissions
         self.serverName = serverName
         self.serverPin = serverPin
         self.devices = devices
