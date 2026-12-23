@@ -64,17 +64,24 @@ public enum Handoff {
             append(UInt32(bitPattern: orphan.masterFD), to: &bytes)
         }
         append(UInt64(payload.count), to: &bytes)
-        bytes += payload
         guard fchmod(fd, 0o600) == 0 else { return try fail(fd, "fchmod") }
-        var offset = 0
-        while offset < bytes.count {
-            let written = bytes[offset...].withUnsafeBytes { SystemCall.write(fd, $0.baseAddress, $0.count) }
-            if written < 0, errno == EINTR { continue }
-            guard written > 0 else { return try fail(fd, "write") }
-            offset += written
+        // The payload is written from where it is: it holds every terminal's scrollback.
+        guard bytes.withUnsafeBytes({ writeAll(fd, $0) }), payload.withUnsafeBytes({ writeAll(fd, $0) }) else {
+            return try fail(fd, "write")
         }
         guard lseek(fd, 0, SEEK_SET) == 0 else { return try fail(fd, "lseek") }
         return fd
+    }
+
+    private static func writeAll(_ fd: Int32, _ buffer: UnsafeRawBufferPointer) -> Bool {
+        var offset = 0
+        while offset < buffer.count {
+            let written = SystemCall.write(fd, buffer.baseAddress.map { $0 + offset }, buffer.count - offset)
+            if written < 0, errno == EINTR { continue }
+            guard written > 0 else { return false }
+            offset += written
+        }
+        return true
     }
 
     /// A close-on-exec fd on a file in `folder` with no name left: O_TMPFILE where the system and
@@ -113,13 +120,15 @@ public enum Handoff {
     public static func readState(fd: Int32) -> ReadResult {
         defer { close(fd) }
         var data = [UInt8]()
-        var buffer = [UInt8](repeating: 0, count: 1 << 16)
+        var info = stat()
+        if fstat(fd, &info) == 0, info.st_size > 0 { data.reserveCapacity(Int(info.st_size)) }
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
         while true {
             let count = SystemCall.read(fd, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
             if count < 0 { return .unreadable("read failed: \(String(cString: strerror(errno)))") }
             if count == 0 { break }
-            data += buffer[0..<count]
+            buffer.withUnsafeBufferPointer { data.append(contentsOf: $0.prefix(count)) }
         }
         var cursor = data[...]
         guard cursor.count >= magic.count, Array(cursor.prefix(magic.count)) == magic else { return .unreadable("not a hand-off file") }

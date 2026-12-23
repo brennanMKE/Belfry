@@ -24,6 +24,8 @@ public actor ShellProvider: LocalPTYProvider {
         public var loginShell: Bool
         public var environment: [String: String]
         public var homeDirectory: String
+        /// How much of each terminal's newest output is kept for replay and `since` (issue 0192),
+        /// clamped to `scrollbackRange`. Output may run a quarter over it between cuts.
         public var scrollbackLimit: Int
         /// Time between SIGHUP, SIGTERM and SIGKILL when a terminal is ended.
         public var terminateGrace: Duration
@@ -57,9 +59,13 @@ public actor ShellProvider: LocalPTYProvider {
         /// A paste is admitted at its `ESC[200~` only if a paste this large still fits under
         /// `inputLimit`; then all of it is written, else none of it.
         public var maxPasteBytes: Int = ShellProvider.defaultMaxPasteBytes
+        /// The most scrollback a hand-off carries, all terminals together (issue 0192): every
+        /// terminal is paused while the state is encoded, which takes about a second per 300 MiB.
+        /// Past it the largest scrollbacks are cut to an equal share, newest output kept.
+        public var handoffScrollbackBudget: Int = ShellProvider.defaultHandoffScrollbackBudget
 
         public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
-                    scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
+                    scrollbackLimit: Int = ShellProvider.defaultScrollbackLimit, terminateGrace: Duration = .seconds(2),
                     outputLimits: FrameOutlet.Limits = FrameOutlet.Limits(), maxTerminals: Int = 128,
                     endedRetention: EndedTerminalRetention = EndedTerminalRetention(),
                     processSampling: ProcessSampling = ProcessSampling(),
@@ -110,6 +116,17 @@ public actor ShellProvider: LocalPTYProvider {
 
     public static let defaultInputLimit = 64 << 20
     public static let defaultMaxPasteBytes = 16 << 20
+    /// Output kept per terminal by default (issue 0192): a program like Claude Code prints 1 MiB
+    /// quickly. 64 terminals at 4 MiB is 256 MiB at worst.
+    public static let defaultScrollbackLimit = 4 << 20
+    /// 64 terminals at the default `scrollbackLimit`.
+    public static let defaultHandoffScrollbackBudget = 256 << 20
+    /// What `Configuration.scrollbackLimit` may be.
+    public static let scrollbackRange = 1...(16 << 20)
+
+    static func clampScrollback(_ bytes: Int) -> Int {
+        min(max(bytes, scrollbackRange.lowerBound), scrollbackRange.upperBound)
+    }
 
     private struct Session {
         var info: TerminalInfo
@@ -120,6 +137,11 @@ public actor ShellProvider: LocalPTYProvider {
         var scrollback = Data()
         /// Output was dropped from the front of `scrollback`.
         var trimmed = false
+        /// The modes as of `scrollback`'s first byte: followed through the output dropped from
+        /// its front (issue 0192).
+        var modes = TerminalModes()
+        /// Each client's `sequencedInput` progress (issue 0192).
+        var inputLedger = InputLedger()
         /// Every byte of output ever appended to `scrollback`; `scrollback` ends at this offset.
         var outputOffset: UInt64 = 0
         var attachments: [UUID: ShellAttachment] = [:]
@@ -170,6 +192,8 @@ public actor ShellProvider: LocalPTYProvider {
     private var logger: Logger { BelfryLogging.logger("ShellProvider") }
 
     public init(configuration: Configuration = .currentUser()) {
+        var configuration = configuration
+        configuration.scrollbackLimit = Self.clampScrollback(configuration.scrollbackLimit)
         self.configuration = configuration
     }
 
@@ -487,6 +511,12 @@ public actor ShellProvider: LocalPTYProvider {
 
     public nonisolated var tracksOutputOffsets: Bool { true }
 
+    public nonisolated var restoresModes: Bool { true }
+
+    public nonisolated var reportsInputProgress: Bool { true }
+
+    public nonisolated var outputKeptBytes: Int? { configuration.scrollbackLimit }
+
     public nonisolated var keepsTerminalRecords: Bool { configuration.records?.url != nil }
 
     public func terminalRecords(_ ids: [String]) async -> [String: TerminalRecord] {
@@ -557,9 +587,12 @@ public actor ShellProvider: LocalPTYProvider {
         let full = maxObservers.map { session.info.observerCount >= $0 } ?? false
         if role == .observer, full, let maxObservers { throw PTYProviderError.tooManyObservers(id, max: maxObservers) }
         trimScrollback(&session)
+        let key = InputLedger.key(for: client)
         let attachment = ShellAttachment(provider: self, terminal: id, role: role, replay: session.scrollback,
-                                         replayEndOffset: session.outputOffset, grid: session.grid,
-                                         statusReport: session.info.statusReportIfSet, limits: configuration.outputLimits)
+                                         replayEndOffset: session.outputOffset, replayRestore: session.modes.restore,
+                                         inputKey: key, inputProgress: role == .controller ? key.map(session.inputLedger.progress) : nil,
+                                         grid: session.grid, statusReport: session.info.statusReportIfSet,
+                                         limits: configuration.outputLimits)
         if role == .controller {
             if let previous = session.controller, let replaced = session.attachments[previous] {
                 if full {
@@ -617,6 +650,26 @@ public actor ShellProvider: LocalPTYProvider {
             /// `CreateTerminalRequest.input` not typed yet (issue 0185); the next image types it
             /// after the terminal's next output, or `typedInputFallback` after adopting it.
             public var typedInput: Data? = nil
+            /// The modes as of `scrollback`'s first byte (issue 0192). Nil from older images,
+            /// which then restore none.
+            public var modes: TerminalModes? = nil
+            /// Each client's `sequencedInput` progress, by `InputLedger.key` (issue 0192).
+            public var inputProgress: [String: InputProgress]? = nil
+            /// The `sequencedInput` frames in `unwrittenInput`, each with the offset just past
+            /// its last byte, so the next image counts them written when it writes them.
+            public var unwrittenMarks: [UnwrittenMark]? = nil
+        }
+
+        public struct UnwrittenMark: Codable, Sendable, Equatable {
+            public var client: String
+            public var seq: UInt64
+            public var end: Int
+
+            public init(client: String, seq: UInt64, end: Int) {
+                self.client = client
+                self.seq = seq
+                self.end = end
+            }
         }
 
         public var exits: Int
@@ -678,7 +731,11 @@ public actor ShellProvider: LocalPTYProvider {
             sessions[id] = session
         }
         var terminals: [HandoffState.Terminal] = []
-        for session in sessions.values.sorted(by: { $0.info.createdAt < $1.info.createdAt }) {
+        let caps = Self.handoffCaps(sessions.mapValues(\.scrollback.count), budget: configuration.handoffScrollbackBudget)
+        for live in sessions.values.sorted(by: { $0.info.createdAt < $1.info.createdAt }) {
+            // Only the state is cut to the budget: if the hand-off doesn't happen, nothing is lost.
+            var session = live
+            if let cap = caps[session.info.id] { Self.keepNewest(cap, of: &session) }
             let running = session.info.state == .running
             var terminal = HandoffState.Terminal(info: session.info, masterFD: running ? session.process?.masterDescriptor : nil,
                                                  secrets: session.secrets, clientMetadata: session.clientMetadata,
@@ -686,9 +743,14 @@ public actor ShellProvider: LocalPTYProvider {
                                                  outputOffset: session.outputOffset, grid: session.grid,
                                                  endedOrder: session.endedOrder, terminating: running && session.ending != nil,
                                                  endedAt: session.endedAt, signal: session.exitSignal)
+            terminal.modes = session.modes
+            let progress = session.inputLedger.all
+            terminal.inputProgress = progress.isEmpty ? nil : progress
             if running, let process = session.process {
                 let unwritten = await process.unwrittenInput()
-                terminal.unwrittenInput = unwritten.isEmpty ? nil : unwritten
+                terminal.unwrittenInput = unwritten.bytes.isEmpty ? nil : unwritten.bytes
+                let marks = unwritten.marks.map { HandoffState.UnwrittenMark(client: $0.mark.client, seq: $0.mark.seq, end: $0.end) }
+                terminal.unwrittenMarks = marks.isEmpty ? nil : marks
                 terminal.typedInput = session.pendingInput
             }
             terminals.append(terminal)
@@ -772,13 +834,17 @@ public actor ShellProvider: LocalPTYProvider {
                                   clientMetadata: terminal.clientMetadata, grid: terminal.grid)
             session.scrollback = terminal.scrollback
             session.trimmed = terminal.trimmed
+            session.modes = terminal.modes ?? TerminalModes()
+            session.inputLedger = InputLedger(terminal.inputProgress ?? [:])
             session.outputOffset = terminal.outputOffset ?? UInt64(terminal.scrollback.count)
             session.endedOrder = endedOrder
             session.endedAt = info.state == .running ? nil : (endedAt ?? Date())
             session.exitSignal = terminal.signal ?? kept?.signal
             start(session)
             if let process {
-                if let unwritten = terminal.unwrittenInput, !unwritten.isEmpty { process.write(unwritten) }
+                if let unwritten = terminal.unwrittenInput, !unwritten.isEmpty {
+                    Self.write(unwritten, marks: terminal.unwrittenMarks ?? [], to: process, ledger: session.inputLedger)
+                }
                 if let typed = terminal.typedInput {
                     sessions[info.id]?.pendingInput = typed
                     sessions[info.id]?.inputFallback = typeInputWhenSilent(info.id)
@@ -853,11 +919,19 @@ public actor ShellProvider: LocalPTYProvider {
             sessions[id] = session
             recordActivityIfDue(id)
         case .sequencedInput(let seq, let bytes):
-            guard let outlet = session.attachments[attachment]?.outlet else { return }
+            guard let sender = session.attachments[attachment] else { return }
+            let outlet = sender.outlet
             let outcome = session.inputGate.admit(bytes, waiting: session.process?.unwrittenCount ?? 0)
             if outcome.refusedAny {
                 if !outcome.write.isEmpty { session.process?.write(outcome.write) }
                 if let refusal = refusal(outcome, seq: seq) { outlet.yield(.error(refusal)) }
+            } else if let key = sender.inputKey {
+                let ledger = session.inputLedger
+                ledger.accepted(seq, by: key)
+                session.process?.write(outcome.write, mark: PTYProcess.InputMark(client: key, seq: seq)) {
+                    ledger.written(seq, by: key)
+                    outlet.yield(.inputAck(seq: seq))
+                }
             } else {
                 session.process?.write(outcome.write) { outlet.yield(.inputAck(seq: seq)) }
             }
@@ -959,11 +1033,7 @@ public actor ShellProvider: LocalPTYProvider {
             Self.releaseControl(&session)
             Self.updateCounts(&session)
             trimScrollback(&session)
-            let keep = configuration.endedRetention.scrollbackBytes
-            if session.scrollback.count > keep {
-                session.scrollback = ReplayCut.trimmed(Data(session.scrollback.suffix(keep)))
-                session.trimmed = true
-            }
+            Self.keepNewest(configuration.endedRetention.scrollbackBytes, of: &session)
             exits += 1
             session.endedOrder = exits
             logger.notice("\(LogText.terminalExited(id, code: code, seconds: Int(runtime / 1000)), privacy: .public)")
@@ -985,10 +1055,47 @@ public actor ShellProvider: LocalPTYProvider {
     /// the limit between cuts, so a cut costs once per quarter of the limit rather than per
     /// chunk (issue 0210); everything that reads the scrollback cuts it first.
     private func trimScrollback(_ session: inout Session) {
-        let limit = configuration.scrollbackLimit
-        guard session.scrollback.count > limit else { return }
-        session.scrollback = ReplayCut.trimmed(Data(session.scrollback.suffix(limit)))
+        Self.keepNewest(configuration.scrollbackLimit, of: &session)
+    }
+
+    /// Cuts the scrollback to its newest `limit` bytes, less a partial sequence or line at their
+    /// front (`ReplayCut`), following the modes through what is dropped.
+    private static func keepNewest(_ limit: Int, of session: inout Session) {
+        let excess = session.scrollback.count - max(0, limit)
+        guard excess > 0 else { return }
+        let drop = excess + ReplayCut.dropCount(session.scrollback.suffix(max(0, limit)))
+        session.modes.feed(session.scrollback.prefix(drop))
+        session.scrollback = Data(session.scrollback.dropFirst(drop))
         session.trimmed = true
+    }
+
+    /// The cap for each scrollback in `sizes` that a hand-off must cut so they total at most
+    /// `budget`: the smaller ones are kept whole and the rest share what is left equally.
+    static func handoffCaps(_ sizes: [String: Int], budget: Int) -> [String: Int] {
+        guard sizes.values.reduce(0, +) > budget else { return [:] }
+        let sorted = sizes.sorted { $0.value < $1.value }
+        var left = max(0, budget)
+        for (index, entry) in sorted.enumerated() {
+            let share = left / (sorted.count - index)
+            guard entry.value <= share else {
+                return Dictionary(uniqueKeysWithValues: sorted[index...].map { ($0.key, share) })
+            }
+            left -= entry.value
+        }
+        return [:]
+    }
+
+    /// Writes input a hand-off carried, counting each `sequencedInput` frame in it written once
+    /// its last byte is.
+    private static func write(_ unwritten: Data, marks: [HandoffState.UnwrittenMark], to process: PTYProcess,
+                              ledger: InputLedger) {
+        var start = 0
+        for mark in marks where mark.end >= start && mark.end <= unwritten.count {
+            ledger.accepted(mark.seq, by: mark.client)
+            process.write(Data(unwritten.dropFirst(start).prefix(mark.end - start))) { ledger.written(mark.seq, by: mark.client) }
+            start = mark.end
+        }
+        if start < unwritten.count { process.write(Data(unwritten.dropFirst(start))) }
     }
 
     // MARK: - Foreground process sampling
@@ -1168,6 +1275,10 @@ final class ShellAttachment: TerminalAttachment, @unchecked Sendable {
     let terminal: String
     let replay: Data
     let replayEndOffset: UInt64?
+    let replayRestore: Data
+    /// `InputLedger.key` of the client that attached.
+    let inputKey: String?
+    let inputProgress: InputProgress?
     let grid: TerminalGrid
     let statusReport: TerminalStatusReport?
     let outlet: FrameOutlet
@@ -1175,12 +1286,16 @@ final class ShellAttachment: TerminalAttachment, @unchecked Sendable {
     private var currentRole: TerminalRole
 
     init(provider: ShellProvider, terminal: String, role: TerminalRole, replay: Data, replayEndOffset: UInt64,
+         replayRestore: Data, inputKey: String?, inputProgress: InputProgress?,
          grid: TerminalGrid, statusReport: TerminalStatusReport?, limits: FrameOutlet.Limits) {
         self.provider = provider
         self.terminal = terminal
         self.currentRole = role
         self.replay = replay
         self.replayEndOffset = replayEndOffset
+        self.replayRestore = replayRestore
+        self.inputKey = inputKey
+        self.inputProgress = inputProgress
         self.grid = grid
         self.statusReport = statusReport
         self.outlet = FrameOutlet(limits: limits)

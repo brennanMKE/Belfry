@@ -296,10 +296,12 @@ public final class BelfryHost: Sendable {
         self.documents = documents
         self.records = records
         shell.records = records
+        let settings = HostLimitSettings.current(data: data, logger: logger)
+        shell.scrollbackLimit = settings.outputKept(shell.scrollbackLimit, logger: logger)
         provider = ShellProvider(configuration: shell)
         shell.onChange?([])
 
-        let limits = HostLimitSettings.effective(configuration.limits, data: data, logger: logger)
+        let limits = settings.applied(to: configuration.limits, logger: logger)
         let limitsURL = HostLimitSettings.url(in: data)
         let limiter = TerminalLimiter(limits: limits)
         self.limiter = limiter
@@ -359,7 +361,7 @@ public final class BelfryHost: Sendable {
                                  webSetupCode: { renew in
                                      renew ? await authenticator.renewSetupCode() : await authenticator.setupCodeStatus()
                                  },
-                                 saveLimits: { try HostLimitSettings($0).save(to: limitsURL) }),
+                                 saveLimits: { try HostLimitSettings.save($0, to: limitsURL) }),
             provider: provider, limiter: limiter, api: api, clientRequests: clientRequests, documents: documents, runs: runs)
         executablePath = configuration.executablePath ?? Self.ownExecutablePath()
         relay.host.withLock { $0.host = self }

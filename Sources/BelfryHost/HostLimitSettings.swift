@@ -2,6 +2,7 @@
 
 import BelfryProtocol
 import BelfryServer
+import BelfryShell
 import Foundation
 #if canImport(os)
 import os
@@ -14,9 +15,16 @@ public struct HostLimitSettings: Codable, Sendable, Equatable {
     public static let fileName = "limits.json"
 
     public var activePerCreator: Int?
+    /// The output kept per terminal for replay and `since`, in bytes (issue 0192); the default is
+    /// `ShellProvider.defaultScrollbackLimit`. Read at start, a hand-off's included.
+    public var outputKeptBytes: Int?
 
-    public init(activePerCreator: Int? = nil) {
+    /// What `outputKeptBytes` may be: 64 KiB to 16 MiB.
+    public static let outputKeptRange = (64 << 10)...ShellProvider.scrollbackRange.upperBound
+
+    public init(activePerCreator: Int? = nil, outputKeptBytes: Int? = nil) {
         self.activePerCreator = activePerCreator
+        self.outputKeptBytes = outputKeptBytes
     }
 
     /// The default value is stored as none, so a later build's default applies to it.
@@ -52,14 +60,38 @@ public struct HostLimitSettings: Codable, Sendable, Equatable {
         return limits
     }
 
+    /// `bytes` (the configured output kept per terminal) with this setting; a value outside
+    /// `outputKeptRange` is left out and logged.
+    public func outputKept(_ bytes: Int, logger: Logger) -> Int {
+        guard let value = outputKeptBytes else { return bytes }
+        guard Self.outputKeptRange.contains(value) else {
+            logger.error("\(Self.fileName, privacy: .public): outputKeptBytes \(value, privacy: .public) is outside \(Self.outputKeptRange.lowerBound, privacy: .public)...\(Self.outputKeptRange.upperBound, privacy: .public); using \(bytes, privacy: .public)")
+            return bytes
+        }
+        return value
+    }
+
+    /// The data folder's settings; an unreadable file is logged and read as none, and left as it is.
+    static func current(data: URL, logger: Logger) -> HostLimitSettings {
+        do {
+            return try load(from: url(in: data))
+        } catch {
+            logger.error("Can't read \(fileName, privacy: .public): \(String(describing: error), privacy: .public); using the defaults")
+            return HostLimitSettings()
+        }
+    }
+
     /// The configured limits with the data folder's settings; an unreadable file is logged and
     /// left as it is.
     static func effective(_ limits: TerminalLimits, data: URL, logger: Logger) -> TerminalLimits {
-        do {
-            return try load(from: url(in: data)).applied(to: limits, logger: logger)
-        } catch {
-            logger.error("Can't read \(fileName, privacy: .public): \(String(describing: error), privacy: .public); using the defaults")
-            return limits
-        }
+        current(data: data, logger: logger).applied(to: limits, logger: logger)
+    }
+
+    /// Saves `limits`' `activePerCreator`, keeping the file's other settings. A file that can't
+    /// be read is replaced.
+    static func save(_ limits: TerminalLimits, to url: URL) throws {
+        var settings = (try? load(from: url)) ?? HostLimitSettings()
+        settings.activePerCreator = HostLimitSettings(limits).activePerCreator
+        try settings.save(to: url)
     }
 }

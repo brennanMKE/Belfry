@@ -175,6 +175,7 @@ public struct BelfryLocalServer: Sendable {
                 info.documentLimits = documents.limits
             }
             if tier.runs != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.projectsRuns] }
+            info.outputKeptBytes = info.outputKeptBytes ?? tier.provider.outputKeptBytes
             return info
         }()
         let status = configuration.status

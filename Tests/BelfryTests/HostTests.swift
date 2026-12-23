@@ -184,7 +184,8 @@ import Testing
             let info = try await client.info()
             #expect(info.keyHash == serverPin.hex)
             #expect(info.platform == ServerPlatform.current() && info.platform?.os == .macOS)
-            #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRecords, ServerCapability.terminalNumbers, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsInput]
+            #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRecords, ServerCapability.terminalNumbers, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsInput,
+                                         ServerCapability.streamModes, ServerCapability.streamInputProgress]
                 + Self.hostCapabilities + [ServerCapability.projectsRuns, ServerCapability.serverInstanceID, ServerCapability.serverInstance,
                                            ServerCapability.pairingPIN])
             #expect(info.instance == "prod")

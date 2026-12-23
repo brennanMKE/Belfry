@@ -553,6 +553,9 @@ Server to client, always in this order:
    screen first (issue 0089, `ServerCapability.streamGeometryFirst`, `"stream.geometryFirst"`).
    An observer draws the replay at this grid.
 1. `replay(Data)`: scrollback captured at attach, in chunks of at most 64 KiB. Zero or more.
+   Without `since`, the first one may instead carry the escape sequences that put a just-reset
+   emulator into the terminal's input modes as of the replay's first byte (issue 0192, see
+   "Terminal modes on reattach").
 2. `replayEnd`: exactly one, even when there was no replay. **Batty must feed `replay` bytes
    through its replay path, which suppresses terminal query replies (DA, DSR), and switch to the
    live path at `replayEnd`.**
@@ -560,6 +563,8 @@ Server to client, always in this order:
    that read it here. `TerminalGrid` is columns, rows, pixel
    width and pixel height (UInt16 each; pixels 0 when unknown).
 4. `status(TerminalStatusReport)`, only when the terminal has attention or a status.
+4. `inputProgress(InputProgress)`, only to a controller, from servers with
+   `ServerCapability.streamInputProgress` (issue 0192, see "Input progress on reattach").
 5. Live frames: `output(Data)`, `geometry` (on every controller resize; observers render that
    exact grid), `metadata(TerminalMetadata)` (title, working directory, foreground process
    group `foregroundPid`, the full new `labels`, the full new `tags` and/or the `description` changed; JSON, nil fields unchanged,
@@ -573,7 +578,7 @@ Frame kinds (1 byte): `output` 1, `input` 2, `resize` 3, `geometry` 4, `exited` 
 `closeInput` 13, `status` 14, `replayPosition` 15 (sent only to a client that asked), `refusal`
 16 (just before a refusal's `error` frame, issue 0087), `clientRequest` 17 (server to the
 controller only, for a token it listed) and `clientReply` 18 (its answer), see "Client requests"
-(issue 0168). Kinds are only ever added, never renumbered; **a client skips a kind
+(issue 0168), `inputProgress` 19 (server to a controller, once on attach; issue 0192). Kinds are only ever added, never renumbered; **a client skips a kind
 it doesn't know** (`BelfryStream` does; the web UI does), **and a frame whose payload it can't
 decode** (`StreamFrame.DecodeError.malformed`: a JSON payload it can't read, a role it doesn't
 know; `BelfryStream` does since issue 0164, logging only the frame type). Neither ends the
@@ -689,7 +694,8 @@ change.
 Every byte a terminal outputs has an **output offset**: the count of bytes it output before that
 one, from the start of the process. Offsets never go back, and survive a `belfry-host` restart
 (the hand-off carries the counter with the scrollback). The replay buffer holds the newest output
-(1 MiB in `belfry-host`), so the oldest bytes fall out of it as the terminal prints.
+(4 MiB by default in `belfry-host`, up to 16 MiB; `ServerInfo.outputKeptBytes`, issue 0192), so the
+oldest bytes fall out of it as the terminal prints.
 
 `GET /v1/stream?terminal=<id>&role=...&since=<offset>[&resume=1]` (`BelfryPaths.since`,
 `BelfryPaths.resume`, `StreamReplayRequest`):
@@ -769,6 +775,108 @@ replay buffer, including bytes the buffer later drops.
 
 Lifecycle: closing a stream detaches; the terminal keeps running. `DELETE` ends it; attached
 clients receive `exited(code)` and the stream finishes.
+
+### Terminal modes on reattach (issue 0192)
+
+A replay is raw output, so a mode the program set before the replay's first byte (bracketed paste
+at its start, say) is not in it; a client that rebuilt its screen from the replay alone would
+send pastes, keys and mouse events the program no longer expects. `ShellProvider` follows the
+**input modes** through every byte that falls out of its buffer, so it knows them as of the
+replay's first byte, and sends them with the replay:
+
+- DEC private modes 1 (cursor keys), 9, 1000, 1002, 1003 (mouse tracking), 1005, 1006, 1015,
+  1016 (mouse encodings), 1004 (focus events), 2004 (bracketed paste) and 66 / `ESC =` / `ESC >`
+  (keypad);
+- the alternate screen (47, 1047, 1049);
+- the kitty keyboard flags of each screen (`CSI > f u` push, `CSI < n u` pop, `CSI = f ; m u`
+  set; eight entries kept); the alternate screen's are cleared when the program leaves it;
+- xterm's modifyOtherKeys (`CSI > 4 ; n m`).
+
+`ESC c` (RIS) resets them all; `CSI ! p` (DECSTR) resets the cursor keys and keypad. Sequences
+inside an OSC, DCS, APC, PM or SOS payload don't count; as in a terminal, an `ESC` other than the
+terminator ends the payload. Not followed: cursor visibility, colors, the title and anything else
+a replay redraws or that doesn't change what the client sends.
+
+**The rule.** The restore is the state **at the start of the replay**, so it goes **before** the
+replay: the replay then plays every later change (a mode set and cleared inside it, a kitty pop,
+leaving the alternate screen) exactly as the program did, and the client ends in the program's
+current modes. It is, in order: the main screen's kitty flags (`CSI < 8 u`, then `CSI = b ; 1 u`
+and one `CSI > f u` per entry), `CSI ? 1049 h` and the alternate screen's flags when the program
+was in the alternate screen, then `CSI ? n h` per set mode (`ESC =` for the keypad) in the order the
+program set them (so of two mouse modes that exclude each other, the later wins), then
+`CSI > 4 ; n m`. Only what differs from a just-reset emulator is sent; nothing when nothing does.
+
+- **Alternate screen.** When the program entered the alternate screen inside the replay, the
+  replay holds the switch and draws the main screen first, as the program did; nothing is added.
+  When the switch fell outside the kept output, the replay's content belongs to the alternate
+  screen, and the restore's `CSI ? 1049 h` puts the client there before the replay draws. The main
+  screen's content from before the switch is gone either way, as it would be for any output that
+  fell out of the buffer.
+- **Where it travels.** A client that sent `since` gets it in `ReplayPosition.restore` (a string
+  of escape sequences, ASCII), so the `replay` frames still carry exactly `end - start` bytes and
+  `StreamOutputCursor` stays exact: **feed `restore` to the emulator after resetting it and
+  before the replay, and don't count it.** A client without `since` (the web UI, `belfry
+  control`) can't follow offsets, and gets it as the first `replay` frame, which needs no change.
+- **Resume.** A `resume=1` that isn't `truncated` gets **no restore** (`restore` is absent): the
+  client kept its emulator, which is already in the modes as of `since`, and the bytes after
+  `since` carry every change since. That holds even when `since` is the buffer's start. Sending
+  it would not be harmless: `CSI ? 1049 h` clears the alternate screen. A truncated resume, or
+  `since` without `resume`, replays the whole buffer: the client resets and applies `restore`.
+- **Hand-off.** The modes travel in `HandoffState.Terminal.modes`; an older image's state has
+  none, and its terminals replay raw output as before.
+- **Support check.** `ServerCapability.streamModes` (`"stream.modes"`). Older servers send raw
+  replays only.
+
+Never logged. API: `TerminalModes` (BelfryShell; `feed(_:)`, `restore`), `TerminalAttachment.replayRestore`
+(default empty), `PTYProvider.restoresModes`.
+
+**Batty changes:** when attaching with `since` and the replay isn't a resume continuation, feed
+`ReplayPosition.restore` (when present) after the reset and before the replay bytes, outside the
+offset count. A Batty that ignores it keeps today's behavior.
+
+### Input progress on reattach (issue 0192)
+
+A controller attach gets one `inputProgress` frame (kind 19) after `replayEnd`, `geometry` and
+any `status`, JSON `InputProgress {written?, accepted?}`, about the same client's `sequencedInput`
+on this terminal from earlier streams: the same device key, or the same local client name.
+
+- `written`: the highest seq whose bytes were all written to the PTY (an `inputAck` was sent, or
+  would have been had the stream lasted).
+- `accepted`: the highest seq the terminal took and didn't refuse: written, or still waiting
+  behind earlier input (a program that isn't reading), and written unless the process ends first.
+  Never below `written`. **Resend only seqs after `accepted`**; those in `written+1...accepted`
+  are on their way. Refused frames (`error … (seq N)`) count in neither.
+- Both absent: no `sequencedInput` from this client reached the terminal. Observers get no frame.
+- Seqs are compared as numbers, so a client should keep them increasing for a terminal across its
+  streams. Plain `input` isn't counted.
+- **Hand-off.** The progress, and which `sequencedInput` frames are in the input still waiting,
+  travel in `HandoffState.Terminal.inputProgress` and `unwrittenMarks`; the new image counts each
+  frame written when it writes its last byte.
+- **Support check.** `ServerCapability.streamInputProgress` (`"stream.inputProgress"`). Older
+  clients skip the kind.
+
+API: `StreamFrame.inputProgress(InputProgress)`, `TerminalAttachment.inputProgress` (default nil),
+`PTYProvider.reportsInputProgress`.
+
+### Output kept (issue 0192)
+
+`belfry-host` keeps the newest **4 MiB** of each terminal's output for replay and `since`
+(`ShellProvider.defaultScrollbackLimit`; it was 1 MiB), up to a quarter more between cuts. The
+server's user can set 64 KiB to 16 MiB as `outputKeptBytes` in `limits.json` in the data folder,
+read at every start, a hand-off's included (a value out of bounds is logged and the default used;
+changing `activePerCreator` keeps it). `ServerInfo.outputKeptBytes` (`GET /v1/info`, both tiers)
+says how far back `since` can reach; nil from older servers. At 64 terminals that is 256 MiB of
+scrollback at worst by default, 1 GiB at 16 MiB. `ShellProvider.Configuration.scrollbackLimit` is
+clamped to `ShellProvider.scrollbackRange` (1 byte to 16 MiB).
+
+**Across a hand-off** at most **256 MiB** of scrollback travels, all terminals together
+(`Configuration.handoffScrollbackBudget`): every terminal is paused while the state is encoded,
+and encoding 1 GiB (16 MiB × 64) took 3.5 to 5.5 s in a release build on a loaded Mac, with
+about 2 s more to write, read and decode it, against 0.4 s to encode 256 MiB and 0.2 s for the
+rest. Past the budget the largest scrollbacks are cut, in the
+state only, to an equal share of what the smaller ones leave (newest output kept, modes followed
+through the cut). Nothing is cut at the default 4 MiB with up to 64 terminals; with 16 MiB, after a
+hand-off a `since` may come back `truncated` sooner. A cancelled hand-off loses nothing.
 
 ## Client requests (issue 0168)
 
@@ -2972,6 +3080,22 @@ revision of https://github.com/brennanMKE/Belfry.
   `DataFrame.DecodeError.paramsTooDeep`. Wire: nothing Belfry or Batty sends nests that deep.
   Source: a new `DataFrame.DecodeError` case breaks an exhaustive `switch` over it. **Batty
   changes:** none needed.
+
+- 2026-12-22 (#0192): **reattach keeps terminal modes**; see "Terminal modes on reattach". Every
+  non-resume attach puts the client into the program's input modes as of the replay's first byte:
+  in `ReplayPosition.restore` (new optional string) for a client that sent `since`, else in a first
+  `replay` frame. A `resume` that isn't truncated gets none. `ServerCapability.streamModes`. A
+  controller attach gets a new **`inputProgress` frame (kind 19)**, JSON `{written?, accepted?}`,
+  for the same client's earlier `sequencedInput` (see "Input progress on reattach");
+  `ServerCapability.streamInputProgress`. `belfry-host` keeps **4 MiB** of output per terminal
+  (was 1 MiB), `outputKeptBytes` in `limits.json` up to 16 MiB, stated in the new
+  `ServerInfo.outputKeptBytes`; a hand-off carries at most 256 MiB of scrollback (see "Output
+  kept"). `HandoffState.Terminal` gains `modes`, `inputProgress` and `unwrittenMarks`. New API:
+  `TerminalModes`, `InputProgress`, `StreamFrame.inputProgress`, `TerminalAttachment.replayRestore`
+  and `inputProgress`, `PTYProvider.restoresModes`, `reportsInputProgress`, `outputKeptBytes`
+  (all with defaults). Source: a new `StreamFrame` case breaks an exhaustive `switch` over it.
+  **Batty changes:** feed `ReplayPosition.restore` before a non-resume replay, outside the offset
+  count; optionally read `inputProgress` to resend only seqs after `accepted`.
 
 - 2026-12-22 (#0202): `ShellProvider` holds a created terminal's `columns` and `rows` to
   `StreamGate.maxGridCells` (4096), as a `resize` already was; a larger size is lowered, not

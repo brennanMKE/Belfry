@@ -77,6 +77,12 @@ public enum ServerCapability {
     /// Every `/v1/stream` attach sends `geometry` before any `replay` frame (after
     /// `replayPosition`), as well as after `replayEnd`. A server without it sends it only after.
     public static let streamGeometryFirst = "stream.geometryFirst"
+    /// Every attach puts the client into the terminal's input modes as they were where its replay
+    /// starts (issue 0192): in `ReplayPosition.restore` for a client that sent `since`, else in
+    /// the first `.replay` frame. A server without it replays raw output only.
+    public static let streamModes = "stream.modes"
+    /// A controller's attach gets an `.inputProgress` frame after `.replayEnd` (issue 0192).
+    public static let streamInputProgress = "stream.inputProgress"
     /// `logs/1` `show` honours `LogShowParams.until`. Listed only alongside a `logs/1` entry.
     public static let logsShowUntil = "logs.showUntil"
     /// A `git/1` `status` subscription takes `GitService.Request.rescan`. Listed only alongside a
@@ -182,6 +188,10 @@ public struct ServerInfo: Codable, Sendable, Equatable {
     public var instance: String?
     /// The caps of the document store (issue 0182), when the server keeps one.
     public var documentLimits: DocumentLimits?
+    /// How much of each terminal's newest output the server keeps for replay (issue 0192): a
+    /// `since` more than this far behind the terminal's output comes back `truncated`. Nil from
+    /// older servers and providers that don't say.
+    public var outputKeptBytes: Int?
 
     public init(name: String, serverVersion: String, protocolRange: ClosedRange<Int> = BelfryProtocolVersion.supported,
                 keyHash: String, account: AccountRequirements? = nil, platform: ServerPlatform? = nil, capabilities: [String]? = nil,

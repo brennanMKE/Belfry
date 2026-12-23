@@ -193,6 +193,15 @@ public protocol PTYProvider: Sendable {
     /// `ServerCapability.terminalsInput`; otherwise the server refuses a create with `input`.
     /// The default is false.
     var typesInput: Bool { get }
+    /// True when attachments carry `replayRestore`, so the server advertises
+    /// `ServerCapability.streamModes`. The default is false.
+    var restoresModes: Bool { get }
+    /// True when controller attachments carry `inputProgress`, so the server advertises
+    /// `ServerCapability.streamInputProgress`. The default is false.
+    var reportsInputProgress: Bool { get }
+    /// How much of each terminal's newest output is kept for replay (`ServerInfo.outputKeptBytes`).
+    /// The default is nil.
+    var outputKeptBytes: Int? { get }
 }
 
 extension PTYProvider {
@@ -233,6 +242,12 @@ extension PTYProvider {
     public var numbersTerminals: Bool { false }
 
     public var typesInput: Bool { false }
+
+    public var restoresModes: Bool { false }
+
+    public var reportsInputProgress: Bool { false }
+
+    public var outputKeptBytes: Int? { nil }
 }
 
 /// Answers `GET /v1/terminals/{id}` and `POST /v1/terminals/status` from a provider's list and
@@ -314,6 +329,14 @@ public protocol TerminalAttachment: Sendable {
     /// taken in the same step as `replay`; the first live `.output` starts here. Nil when the
     /// provider doesn't track offsets (the default).
     var replayEndOffset: UInt64? { get }
+    /// Escape sequences that put a just-reset emulator into the terminal's modes as they were at
+    /// `replay`'s first byte (issue 0192); the server sends them ahead of the replay unless the
+    /// client resumes. Empty when there are none (the default).
+    var replayRestore: Data { get }
+    /// For a controller: how far the same client's `sequencedInput` from earlier streams got,
+    /// taken at attach (issue 0192). The server sends it after `.replayEnd`. Nil for observers and
+    /// by default.
+    var inputProgress: InputProgress? { get }
     /// The PTY's grid at attach.
     var grid: TerminalGrid { get }
     /// Attention and status at attach, sent after `.geometry` when non-nil. Nil when neither is set.
@@ -333,6 +356,10 @@ extension TerminalAttachment {
     public var statusReport: TerminalStatusReport? { nil }
 
     public var replayEndOffset: UInt64? { nil }
+
+    public var replayRestore: Data { Data() }
+
+    public var inputProgress: InputProgress? { nil }
 }
 
 extension TerminalInfo {
@@ -350,7 +377,7 @@ public enum StreamGate {
         switch frame {
         case .output, .geometry, .metadata, .exited, .role, .error, .inputAck, .status: true
         case .replay, .replayEnd, .replayPosition, .refusal, .input, .resize, .sequencedInput, .closeInput,
-             .clientRequest, .clientReply: false
+             .clientRequest, .clientReply, .inputProgress: false
         }
     }
 

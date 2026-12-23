@@ -78,12 +78,35 @@ public struct ReplayPosition: Sendable, Hashable, Codable {
     public var truncated: Bool
     /// How many bytes were lost: `start - since` when `truncated`, else 0.
     public var droppedBytes: UInt64
+    /// Escape sequences that put a just-reset emulator into the terminal's modes as they were at
+    /// `start` (issue 0192): feed them before the replay, and don't count them as output. Nil when
+    /// a fresh emulator is already in those modes, on a `resume` that isn't `truncated` (the
+    /// client kept its screen and its modes), and from older servers.
+    public var restore: String?
 
-    public init(start: UInt64, end: UInt64, truncated: Bool, droppedBytes: UInt64) {
+    public init(start: UInt64, end: UInt64, truncated: Bool, droppedBytes: UInt64, restore: String? = nil) {
         self.start = start
         self.end = end
         self.truncated = truncated
         self.droppedBytes = droppedBytes
+        self.restore = restore
+    }
+}
+
+/// How far a client's `sequencedInput` from earlier streams got (issue 0192), sent to a
+/// controller once on attach. Counts the same client: the same device key, or the same local
+/// client name. Nil fields: no such input reached this terminal.
+public struct InputProgress: Sendable, Hashable, Codable {
+    /// The highest seq whose bytes were all written to the PTY.
+    public var written: UInt64?
+    /// The highest seq the terminal took (not refused): written, or still waiting to be written,
+    /// which it will be unless the process ends first. Never below `written`. A client resends
+    /// only what comes after this.
+    public var accepted: UInt64?
+
+    public init(written: UInt64? = nil, accepted: UInt64? = nil) {
+        self.written = written
+        self.accepted = accepted
     }
 }
 
@@ -241,11 +264,14 @@ public enum StreamFrame: Sendable, Equatable {
     /// Client → server: the answer to a `.clientRequest`. Only the stream it was sent to may
     /// answer it; any other is ignored. JSON.
     case clientReply(ClientRequestReply)
+    /// Server → client: how far this client's earlier `sequencedInput` got, once, to a controller
+    /// on attach, after `.replayEnd` (issue 0192). JSON.
+    case inputProgress(InputProgress)
 
     enum Kind: UInt8 {
         case output = 1, input, resize, geometry, exited, role, error, replay, replayEnd, metadata
         case sequencedInput, inputAck, closeInput, status, replayPosition, refusal
-        case clientRequest, clientReply
+        case clientRequest, clientReply, inputProgress
     }
 
     public enum DecodeError: Error, Equatable {
@@ -311,6 +337,9 @@ public enum StreamFrame: Sendable, Equatable {
         case .clientReply(let reply):
             data.append(Kind.clientReply.rawValue)
             data.append((try? BelfryJSON.encoder().encode(reply)) ?? Data("{}".utf8))
+        case .inputProgress(let progress):
+            data.append(Kind.inputProgress.rawValue)
+            data.append((try? BelfryJSON.encoder().encode(progress)) ?? Data("{}".utf8))
         }
         return data
     }
@@ -386,6 +415,11 @@ public enum StreamFrame: Sendable, Equatable {
                 throw .malformed(first)
             }
             self = .clientReply(reply)
+        case .inputProgress:
+            guard let progress = try? BelfryJSON.decoder().decodeUntrusted(InputProgress.self, from: payload) else {
+                throw .malformed(first)
+            }
+            self = .inputProgress(progress)
         }
     }
 

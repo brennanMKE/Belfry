@@ -389,6 +389,7 @@ public struct BelfryServer: Sendable {
         if let documents = dataHub.services.lazy.compactMap({ $0 as? DocumentsDataService }).first {
             info.documentLimits = documents.store.limits
         }
+        info.outputKeptBytes = info.outputKeptBytes ?? provider.outputKeptBytes
         return info
     }
 
@@ -406,6 +407,8 @@ public struct BelfryServer: Sendable {
             + (provider.releasesControl ? [ServerCapability.terminalRelease] : [])
             + [ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch]
             + (provider.typesInput ? [ServerCapability.terminalsInput] : [])
+            + (provider.restoresModes ? [ServerCapability.streamModes] : [])
+            + (provider.reportsInputProgress ? [ServerCapability.streamInputProgress] : [])
     }
 
     func makeRouter() throws -> Router {
@@ -988,17 +991,29 @@ public struct BelfryServer: Sendable {
     /// Replay in chunks, `.replayEnd`, then the grid: what every client gets before live frames.
     /// With a `StreamReplayRequest` (checked by `verifyReplay`), a `.replayPosition` comes first,
     /// and with `resume` the replay is cut to what follows `since` when that is all buffered.
+    /// The attachment's `replayRestore` (issue 0192) goes in `ReplayPosition.restore` when there
+    /// is a position, so the replay's bytes still count from `start`; else in a first `.replay`
+    /// frame. A resume that isn't truncated gets none: the client kept its modes. A controller's
+    /// `inputProgress` comes last.
     static func openingFrames(for attachment: any TerminalAttachment, replay request: StreamReplayRequest? = nil) -> [StreamFrame] {
         var replay = attachment.replay
+        let restore = attachment.replayRestore
         var frames: [StreamFrame] = []
+        var leading: Data?
         if let request, let end = attachment.replayEndOffset {
-            let position = request.position(buffered: replay.count, end: end)
+            var position = request.position(buffered: replay.count, end: end)
+            if !restore.isEmpty, !request.resume || position.truncated {
+                position.restore = String(decoding: restore, as: UTF8.self)
+            }
             frames.append(.replayPosition(position))
             replay = replay.suffix(Int(end - position.start))
+        } else if !restore.isEmpty {
+            leading = restore
         }
         // First so a client sizes its screen before drawing the replay; again after `replayEnd`
         // for clients that read it there.
         frames.append(.geometry(attachment.grid))
+        if let leading { frames.append(.replay(leading)) }
         frames += stride(from: 0, to: replay.count, by: replayChunkSize).map { offset in
             let start = replay.startIndex + offset
             return .replay(Data(replay[start..<min(start + replayChunkSize, replay.endIndex)]))
@@ -1006,6 +1021,7 @@ public struct BelfryServer: Sendable {
         frames.append(.replayEnd)
         frames.append(.geometry(attachment.grid))
         if let report = attachment.statusReport { frames.append(.status(report)) }
+        if let progress = attachment.inputProgress { frames.append(.inputProgress(progress)) }
         return frames
     }
 

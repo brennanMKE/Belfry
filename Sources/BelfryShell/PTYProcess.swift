@@ -54,7 +54,7 @@ final class PTYProcess: @unchecked Sendable {
     /// Bytes ever queued and ever written, and the callbacks waiting for a byte count.
     private var queuedTotal: UInt64 = 0
     private var writtenTotal: UInt64 = 0
-    private var writeWaiters: [(UInt64, @Sendable () -> Void)] = []
+    private var writeWaiters: [(UInt64, InputMark?, @Sendable () -> Void)] = []
     private var finished = false
     /// Set by `finish`; reported once the master and the exit watch are closed.
     private var exitCode: Int32?
@@ -161,9 +161,16 @@ final class PTYProcess: @unchecked Sendable {
         }
     }
 
+    /// A `sequencedInput` frame's client and seq, kept with its bytes while they wait, so a
+    /// hand-off can say which frames are still to be written (issue 0192).
+    struct InputMark: Sendable, Equatable {
+        var client: String
+        var seq: UInt64
+    }
+
     /// Queues `data` for the PTY; `onWritten` runs on the process queue once all of it has been
     /// written to the master, and never if the process ends first. While paused it is only queued.
-    func write(_ data: Data, onWritten: (@Sendable () -> Void)? = nil) {
+    func write(_ data: Data, mark: InputMark? = nil, onWritten: (@Sendable () -> Void)? = nil) {
         unwritten.add(data.count, ordering: .relaxed)
         queue.async {
             guard !self.finished else {
@@ -172,7 +179,7 @@ final class PTYProcess: @unchecked Sendable {
             }
             self.pending.append(data)
             self.queuedTotal += UInt64(data.count)
-            if let onWritten { self.writeWaiters.append((self.queuedTotal, onWritten)) }
+            if let onWritten { self.writeWaiters.append((self.queuedTotal, mark, onWritten)) }
             if !self.paused { self.flush() }
         }
     }
@@ -180,11 +187,17 @@ final class PTYProcess: @unchecked Sendable {
     /// Bytes given to `write` that haven't reached the PTY yet.
     var unwrittenCount: Int { unwritten.load(ordering: .relaxed) }
 
-    /// After `pause()`: the input queued and not yet written, in order, for a hand-off. It stays
-    /// queued, to be written if the hand-off doesn't happen.
-    func unwrittenInput() async -> Data {
+    /// After `pause()`: the input queued and not yet written, in order, for a hand-off, with the
+    /// marks of the frames in it and where each one's bytes end. It stays queued, to be written
+    /// if the hand-off doesn't happen.
+    func unwrittenInput() async -> (bytes: Data, marks: [(end: Int, mark: InputMark)]) {
         await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: self.pending) }
+            queue.async {
+                let marks = self.writeWaiters.compactMap { target, mark, _ in
+                    mark.map { (end: Int(target - self.writtenTotal), mark: $0) }
+                }
+                continuation.resume(returning: (self.pending, marks))
+            }
         }
     }
 
@@ -341,7 +354,7 @@ final class PTYProcess: @unchecked Sendable {
     }
 
     private func notifyWritten() {
-        while let (target, callback) = writeWaiters.first, target <= writtenTotal {
+        while let (target, _, callback) = writeWaiters.first, target <= writtenTotal {
             writeWaiters.removeFirst()
             callback()
         }
