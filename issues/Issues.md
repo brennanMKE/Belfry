@@ -313,3 +313,4 @@ Work milestones in order; the issue number is only filing order. Each issue's No
 | M8 CLI without a server | 0155, 0157, 0159, 0156, 0158 (in that order); bundling `belfry` in Batty is a Batty follow-up |
 | M9 Compatibility | 0166, 0164, 0163, 0165 (in that order); from Batty #0998; then a release so Batty can re-pin |
 | M10 Coordinator agent terminals | 0208, 0207, 0209, then 0212 (release and prod install on cameron), in that order; 0187 and 0016 are done on main and ship with 0212. For Dumont (~/Developer/Dumont); Batty side: Batty #1234 `terminal.show`, which needs 0208 and 0187 installed on cameron prod |
+| M11 Automation and feedback loops | 0213, then whatever the Beta loop shows is missing. Brennan, 2026-12-23: automate Belfry and Batty through the Beta builds and CLIs, with plain text or JSON state an agent can act on |
