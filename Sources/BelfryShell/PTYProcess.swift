@@ -10,6 +10,7 @@ import Glibc
 import Musl
 #endif
 import Foundation
+import Synchronization
 
 /// One spawned process on a PTY. Every use of the master fd and the pid runs on one serial
 /// queue, so nothing touches the fd after it is closed or signals a pid after it is reaped.
@@ -39,6 +40,8 @@ final class PTYProcess: @unchecked Sendable {
     private var writeSource: (any DispatchSourceWrite)?
     private var exitSource: (any DispatchSourceRead)?
     private var pending = Data()
+    /// Bytes given to `write` and not yet written or dropped, readable from any thread.
+    private let unwritten = Atomic<Int>(0)
     /// Bytes ever queued and ever written, and the callbacks waiting for a byte count.
     private var queuedTotal: UInt64 = 0
     private var writtenTotal: UInt64 = 0
@@ -145,18 +148,34 @@ final class PTYProcess: @unchecked Sendable {
             self.readSource?.resume()
             self.writeSource?.resume()
             self.exitSource?.resume()
+            if !self.finished { self.flush() }
         }
     }
 
     /// Queues `data` for the PTY; `onWritten` runs on the process queue once all of it has been
-    /// written to the master, and never if the process ends first.
+    /// written to the master, and never if the process ends first. While paused it is only queued.
     func write(_ data: Data, onWritten: (@Sendable () -> Void)? = nil) {
+        unwritten.add(data.count, ordering: .relaxed)
         queue.async {
-            guard !self.finished else { return }
+            guard !self.finished else {
+                self.unwritten.subtract(data.count, ordering: .relaxed)
+                return
+            }
             self.pending.append(data)
             self.queuedTotal += UInt64(data.count)
             if let onWritten { self.writeWaiters.append((self.queuedTotal, onWritten)) }
-            self.flush()
+            if !self.paused { self.flush() }
+        }
+    }
+
+    /// Bytes given to `write` that haven't reached the PTY yet.
+    var unwrittenCount: Int { unwritten.load(ordering: .relaxed) }
+
+    /// After `pause()`: the input queued and not yet written, in order, for a hand-off. It stays
+    /// queued, to be written if the hand-off doesn't happen.
+    func unwrittenInput() async -> Data {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: self.pending) }
         }
     }
 
@@ -244,6 +263,7 @@ final class PTYProcess: @unchecked Sendable {
             let count = pending.withUnsafeBytes { SystemCall.write(master, $0.baseAddress, $0.count) }
             if count > 0 {
                 pending.removeFirst(count)
+                unwritten.subtract(count, ordering: .relaxed)
                 writtenTotal += UInt64(count)
                 notifyWritten()
                 continue
@@ -259,6 +279,7 @@ final class PTYProcess: @unchecked Sendable {
                 }
                 return
             }
+            unwritten.subtract(pending.count, ordering: .relaxed)
             pending.removeAll()
             writeWaiters.removeAll()
         }
@@ -288,6 +309,7 @@ final class PTYProcess: @unchecked Sendable {
         guard !finished else { return }
         _ = drain()
         finished = true
+        unwritten.subtract(pending.count, ordering: .relaxed)
         pending.removeAll()
         writeWaiters.removeAll()
         readSource?.cancel()

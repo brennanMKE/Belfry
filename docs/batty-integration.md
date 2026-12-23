@@ -598,6 +598,33 @@ master or pipe (written, not acted on; never sent if the process ends first); `r
 `closeInput` (EOF on a pipe's stdin; a terminal answers with an `error` frame). `StreamGate`
 refuses them from observers with an `error` frame even if a provider forgets to.
 
+**Input limit and bracketed paste (issue 0191).** Input waits in the host until the PTY takes it.
+`ShellProvider` (`belfry-host`) holds at most **64 MiB** of unwritten input per terminal
+(`Configuration.inputLimit`, `ShellProvider.defaultInputLimit`):
+
+- **A paste is admitted or refused whole, at its `ESC[200~`.** It is admitted only if a paste of
+  **16 MiB** (`Configuration.maxPasteBytes`) would still fit on top of what is waiting; then every
+  byte through its `ESC[201~` is written, even past the limit. Otherwise none of it is written,
+  markers included. **Keep each paste at 16 MiB or less**, and send it as one run of frames from
+  `ESC[200~` to `ESC[201~`.
+- **Input outside a paste is refused frame by frame**: a frame whose bytes would take the waiting
+  input over the limit is not written at all.
+- A refusal is an `error` frame on the sender's stream; the stream stays open. The texts start
+  `input refused:` (a frame outside a paste) or `paste refused:` (a paste, at its start frame);
+  with `sequencedInput`, every refused frame gets its own `error` ending `(seq N)`, including each
+  later frame of a refused paste (`paste refused: this frame is part of a refused paste and is not
+  written (seq N)`), and **gets no `inputAck`**. A frame refused in part (input after a paste's end
+  in the same frame, say) is not acked either. Plain `input` gets one `error` per refused frame
+  outside a paste and one per refused paste.
+- The markers are found even when split across frames. When the controller's stream ends, it is
+  demoted (`role(.observer)`), displaced, released (`belfry control release`) or the host hands
+  off, **while a paste it opened is still open, the host writes `ESC[201~`** before any other
+  client's input, so the program leaves paste mode. It never writes one when no paste is open. A
+  refused paste wrote nothing, so it needs no close; if the start of its `ESC[200~` had already been
+  written in an earlier frame, the host completes the marker and closes it at once (an empty
+  paste). Likewise, bytes outside a paste that spell `ESC[200~` around refused input are closed at
+  once.
+
 Liveness is WebSocket ping/pong, not a frame: the server pings a stream that has been silent for
 20 s and drops it if nothing arrives within 10 s (`Configuration.streamKeepalive`,
 `BelfryServer.defaultStreamKeepalive`), so a dead controller is detached within about 30 s.
@@ -2229,8 +2256,10 @@ secret, not from an agent's process tree), but the CLI doesn't need a terminal f
    reason **"server restarting"** (WebSocket 1013), and refuses creates and attaches with 409
    "server restarting". The servers stop listening.
 3. The state (per terminal: `TerminalInfo` with ids, pids, creators, labels, purpose, kind, policy,
-   attention, status, title, cwd, grid and dates; secrets; client metadata; scrollback; ended
-   records too; plus browser sign-in sessions) goes to a 0600 file in the data folder that never
+   attention, status, title, cwd, grid and dates; secrets; client metadata; scrollback; input
+   accepted but not yet written to the PTY, with the `ESC[201~` that closes a paste the ended
+   stream left open (issue 0191); `CreateTerminalRequest.input` not typed yet; ended records too;
+   plus browser sign-in sessions) goes to a 0600 file in the data folder that never
    has a name (O_TMPFILE on Linux) or is unlinked as soon as it is created (macOS, or a Linux
    filesystem without O_TMPFILE), so its secrets never sit in a named file. Its header lists
    each running terminal's pid and master fd, so a later build that can't read the rest still
@@ -2243,7 +2272,9 @@ secret, not from an agent's process tree), but the CLI doesn't need a terminal f
    race.
 5. The new image reads the state, adopts each PTY (a fresh exit watch, then `waitpid(WNOHANG)`, so
    a shell that exited meanwhile is reported with its real code; a pidfd opens on such a zombie
-   too, and is closed once it is reaped), then listens. A terminal that
+   too, and is closed once it is reaped), writes each terminal's carried input before any new
+   input, and re-arms typed input (typed after the next output, or `typedInputFallback` after the
+   adoption), then listens. A terminal that
    can't be adopted is logged and kept as an ended record (code 129). If exec fails, the host
    undoes it all and serves on.
 

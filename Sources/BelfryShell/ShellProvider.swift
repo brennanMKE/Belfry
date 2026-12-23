@@ -51,6 +51,12 @@ public actor ShellProvider: LocalPTYProvider {
         public var typedInputFallback: Duration = .seconds(2)
         /// The clock for `typedInputFallback`.
         public var typedInputClock: any DataClock = ContinuousDataClock()
+        /// The most input a terminal may have waiting to be written to its PTY (issue 0191).
+        /// Input outside a bracketed paste that would go over it is refused frame by frame.
+        public var inputLimit: Int = ShellProvider.defaultInputLimit
+        /// A paste is admitted at its `ESC[200~` only if a paste this large still fits under
+        /// `inputLimit`; then all of it is written, else none of it.
+        public var maxPasteBytes: Int = ShellProvider.defaultMaxPasteBytes
 
         public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
                     scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
@@ -102,6 +108,9 @@ public actor ShellProvider: LocalPTYProvider {
         #endif
     }
 
+    public static let defaultInputLimit = 64 << 20
+    public static let defaultMaxPasteBytes = 16 << 20
+
     private struct Session {
         var info: TerminalInfo
         /// Nil for a record restored from a hand-off after its process had ended.
@@ -135,6 +144,8 @@ public actor ShellProvider: LocalPTYProvider {
         /// is printed. Never logged.
         var pendingInput: Data?
         var inputFallback: Task<Void, Never>?
+        /// The controller's input so far: an open paste, the limit (issue 0191).
+        var inputGate = InputGate(limit: ShellProvider.defaultInputLimit, maxPaste: ShellProvider.defaultMaxPasteBytes)
 
         mutating func stopSampling() {
             quietWait?.cancel()
@@ -296,6 +307,8 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     private func start(_ session: Session) {
+        var session = session
+        session.inputGate = InputGate(limit: configuration.inputLimit, maxPaste: configuration.maxPasteBytes)
         let id = session.info.id
         sessions[id] = session
         saveRecord(id)
@@ -553,6 +566,7 @@ public actor ShellProvider: LocalPTYProvider {
                     send(.role(.observer), to: [previous], in: &session)
                 }
             }
+            Self.closePaste(&session)
             session.controller = attachment.id
             session.info.controller = client.deviceName
             session.info.controlledBy = client.creator
@@ -591,6 +605,12 @@ public actor ShellProvider: LocalPTYProvider {
             /// When it exited and the signal that ended it; nil from images before issue 0097.
             public var endedAt: Date?
             public var signal: Int32?
+            /// Input queued and not yet written to the PTY, in order; the next image writes it
+            /// first (issue 0191). Nil from older images, and when there is none.
+            public var unwrittenInput: Data? = nil
+            /// `CreateTerminalRequest.input` not typed yet (issue 0185); the next image types it
+            /// after the terminal's next output, or `typedInputFallback` after adopting it.
+            public var typedInput: Data? = nil
         }
 
         public var exits: Int
@@ -646,16 +666,25 @@ public actor ShellProvider: LocalPTYProvider {
             Self.releaseControl(&session)
             Self.updateCounts(&session)
             session.stopSampling()
+            session.inputFallback?.cancel()
+            session.inputFallback = nil
             sessions[id] = session
         }
-        let terminals = sessions.values.sorted { $0.info.createdAt < $1.info.createdAt }.map { session in
+        var terminals: [HandoffState.Terminal] = []
+        for session in sessions.values.sorted(by: { $0.info.createdAt < $1.info.createdAt }) {
             let running = session.info.state == .running
-            return HandoffState.Terminal(info: session.info, masterFD: running ? session.process?.masterDescriptor : nil,
-                                         secrets: session.secrets, clientMetadata: session.clientMetadata,
-                                         scrollback: session.scrollback, trimmed: session.trimmed,
-                                         outputOffset: session.outputOffset, grid: session.grid,
-                                         endedOrder: session.endedOrder, terminating: running && session.ending != nil,
-                                         endedAt: session.endedAt, signal: session.exitSignal)
+            var terminal = HandoffState.Terminal(info: session.info, masterFD: running ? session.process?.masterDescriptor : nil,
+                                                 secrets: session.secrets, clientMetadata: session.clientMetadata,
+                                                 scrollback: session.scrollback, trimmed: session.trimmed,
+                                                 outputOffset: session.outputOffset, grid: session.grid,
+                                                 endedOrder: session.endedOrder, terminating: running && session.ending != nil,
+                                                 endedAt: session.endedAt, signal: session.exitSignal)
+            if running, let process = session.process {
+                let unwritten = await process.unwrittenInput()
+                terminal.unwrittenInput = unwritten.isEmpty ? nil : unwritten
+                terminal.typedInput = session.pendingInput
+            }
+            terminals.append(terminal)
         }
         // The next image reads the same records file; bring running terminals' offsets up to date.
         for terminal in terminals where terminal.info.state == .running { saveRecord(terminal.info.id) }
@@ -688,7 +717,10 @@ public actor ShellProvider: LocalPTYProvider {
     public func cancelHandoff() {
         handingOff = false
         endingStreams.removeAll()
-        for session in sessions.values where session.info.state == .running { session.process?.resume() }
+        for session in sessions.values where session.info.state == .running {
+            session.process?.resume()
+            if session.pendingInput != nil { sessions[session.info.id]?.inputFallback = typeInputWhenSilent(session.info.id) }
+        }
     }
 
     /// Serves the terminals of a previous image of this process. A terminal that can't be
@@ -739,6 +771,11 @@ public actor ShellProvider: LocalPTYProvider {
             session.exitSignal = terminal.signal ?? kept?.signal
             start(session)
             if let process {
+                if let unwritten = terminal.unwrittenInput, !unwritten.isEmpty { process.write(unwritten) }
+                if let typed = terminal.typedInput {
+                    sessions[info.id]?.pendingInput = typed
+                    sessions[info.id]?.inputFallback = typeInputWhenSilent(info.id)
+                }
                 if terminal.terminating { sessions[info.id]?.ending = escalate(process) }
                 report.running.append(info.id)
             } else if info.state != .running {
@@ -795,13 +832,21 @@ public actor ShellProvider: LocalPTYProvider {
         guard var session = sessions[id], session.controller == attachment, session.info.state == .running else { return }
         switch frame {
         case .input(let bytes):
-            session.process?.write(bytes)
+            let outcome = session.inputGate.admit(bytes, waiting: session.process?.unwrittenCount ?? 0)
+            if !outcome.write.isEmpty { session.process?.write(outcome.write) }
+            if let refusal = refusal(outcome, seq: nil) { session.attachments[attachment]?.outlet.yield(.error(refusal)) }
             session.info.lastInputAt = Date()
             sessions[id] = session
             recordActivityIfDue(id)
         case .sequencedInput(let seq, let bytes):
             guard let outlet = session.attachments[attachment]?.outlet else { return }
-            session.process?.write(bytes) { outlet.yield(.inputAck(seq: seq)) }
+            let outcome = session.inputGate.admit(bytes, waiting: session.process?.unwrittenCount ?? 0)
+            if outcome.refusedAny {
+                if !outcome.write.isEmpty { session.process?.write(outcome.write) }
+                if let refusal = refusal(outcome, seq: seq) { outlet.yield(.error(refusal)) }
+            } else {
+                session.process?.write(outcome.write) { outlet.yield(.inputAck(seq: seq)) }
+            }
             session.info.lastInputAt = Date()
             sessions[id] = session
             recordActivityIfDue(id)
@@ -820,6 +865,30 @@ public actor ShellProvider: LocalPTYProvider {
         default:
             return
         }
+    }
+
+    /// The `error` frame's text for input the gate refused; nil when nothing was, or for plain
+    /// `input` when only more of an already reported paste was dropped. With `seq`, it names the
+    /// `sequencedInput` that gets no `inputAck`.
+    private func refusal(_ outcome: InputGate.Outcome, seq: UInt64?) -> String? {
+        let limit = Self.size(configuration.inputLimit)
+        var text: String
+        if outcome.refusedPaste {
+            text = "paste refused: the terminal has too much input waiting to take a paste of up to "
+                + "\(Self.size(configuration.maxPasteBytes)) (limit \(limit)); none of the paste is written"
+        } else if outcome.refusedInput {
+            text = "input refused: the terminal has too much input waiting (limit \(limit)); this frame's input is not written"
+        } else if outcome.droppedPaste, seq != nil {
+            text = "paste refused: this frame is part of a refused paste and is not written"
+        } else {
+            return nil
+        }
+        if let seq { text += " (seq \(seq))" }
+        return text
+    }
+
+    private static func size(_ bytes: Int) -> String {
+        bytes > 0 && bytes % (1 << 20) == 0 ? "\(bytes >> 20) MiB" : "\(bytes) bytes"
     }
 
     func detach(_ attachment: UUID, terminal id: String) {
@@ -993,8 +1062,10 @@ public actor ShellProvider: LocalPTYProvider {
         }
     }
 
-    /// Drops the controller, if any, and stamps `lastControlledAt` (issue 0111).
+    /// Drops the controller, if any, closing a paste it left open, and stamps `lastControlledAt`
+    /// (issue 0111).
     private static func releaseControl(_ session: inout Session) {
+        closePaste(&session)
         guard session.controller != nil else { return }
         session.controller = nil
         session.info.controller = nil
@@ -1003,7 +1074,14 @@ public actor ShellProvider: LocalPTYProvider {
         session.info.lastControlledAt = Date()
     }
 
-        private static func updateCounts(_ session: inout Session) {
+    /// The controller's input ends here: an open paste is closed with `ESC[201~`, queued before
+    /// any other client's input (issue 0191).
+    private static func closePaste(_ session: inout Session) {
+        let close = session.inputGate.controllerChanged()
+        if !close.isEmpty { session.process?.write(close) }
+    }
+
+    private static func updateCounts(_ session: inout Session) {
         session.info.observerCount = session.attachments.count - (session.controller == nil ? 0 : 1)
     }
 
