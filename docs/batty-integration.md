@@ -3200,6 +3200,20 @@ revision of https://github.com/brennanMKE/Belfry.
   in `/` while `workingDirectory` reported the requested folder. Wire unchanged. **Batty changes:**
   none needed; a create that used to start in `/` now fails like a missing folder.
 
+- 2026-12-23 (#0207): a **local-tier create** (`POST /v1/local/terminals`, `belfry create`) now
+  starts its process in the host's base environment, the one its shells get
+  (`ShellProvider.Configuration.environment`: `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`,
+  `TERM`, `COLORTERM`, `TERM_PROGRAM`, `LANG`, `TMPDIR` when set, and from belfry-host
+  `BELFRY_SOCKET`, `BELFRY_HOST`, `BELFRY_INSTANCE`, `BROWSER` and the CLI's folder first on
+  `PATH`), with the request's `environment` layered on top: a value the request sends wins.
+  `BELFRY_TERMINAL_ID`, `BELFRY_TERMINAL_NUMBER` and the exported secrets are still set by the
+  server last; secret names are never taken from the base. A bare `argv[0]` is looked up on the
+  resulting `PATH`. Before, the process got exactly the request's environment. Wire unchanged;
+  additive (variables only appear, none change for a caller that sent them). **Batty changes:**
+  none needed. A Batty local terminal now also gets any base variable Batty doesn't send, notably
+  `BELFRY_SOCKET`, `BELFRY_HOST`, `BELFRY_INSTANCE` and `BROWSER`; send a variable (an empty
+  value counts) to override one.
+
 ## Later: multiplexed connection
 
 Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and

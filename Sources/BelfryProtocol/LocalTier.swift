@@ -60,13 +60,14 @@ public enum BelfryLocalPaths {
     public static func metadata(_ id: String) -> String { "\(terminal(id))/metadata" }
 }
 
-/// A local spawn: argv, env and cwd are used verbatim, with nothing added but the
-/// `BelfryEnvironment` names. Never logged and never returned; its descriptions are redacted.
+/// A local spawn: argv and cwd are used verbatim; env is layered over the host's base shell
+/// environment (issue 0207), then the `BelfryEnvironment` names. Never logged and never
+/// returned; its descriptions are redacted.
 public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
     /// argv can be long (a Seatbelt profile inline), so the local body limit is macOS `ARG_MAX`.
     public static let maxBodyBytes = 1024 * 1024
 
-    /// `argv[0]` is the program, found on `environment`'s `PATH` when it has no slash.
+    /// `argv[0]` is the program, found on the resulting `PATH` when it has no slash.
     public var arguments: [String]
     public var environment: [String: String]
     public var workingDirectory: String?

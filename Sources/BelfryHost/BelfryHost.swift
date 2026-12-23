@@ -187,8 +187,8 @@ public final class BelfryHost: Sendable {
     /// and in `BROWSER` (issue 0168): tools that honor it run `$BROWSER <url>`, and `belfry <url>`
     /// is `belfry open <url>`, which asks the client in control of the terminal to open the link
     /// and exits non-zero when it can't, so list-aware tools fall back. Only shells the host
-    /// spawns get this base environment; a local-tier create passes its own environment
-    /// verbatim, so a `BROWSER` it sets wins and a local Batty gets none.
+    /// spawns and local-tier creates get this base environment (issue 0207); a create's own
+    /// values are layered on top, so a `BROWSER` or `PATH` it sets wins.
     public static func addCLI(at cliPath: String, to environment: inout [String: String]) {
         let folder = (cliPath as NSString).deletingLastPathComponent
         environment["PATH"] = folder + ":" + (environment["PATH"] ?? "/usr/bin:/bin")

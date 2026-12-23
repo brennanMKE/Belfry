@@ -15,7 +15,7 @@ public struct ClientRequestCaller: Sendable, Equatable {
     }
 }
 
-/// A provider that can do the local tier's verbatim spawn and signals. Providers that don't
+/// A provider that can do the local tier's argv spawn and signals. Providers that don't
 /// adopt it answer those routes with `conflict`.
 public protocol LocalPTYProvider: PTYProvider {
     /// Like `create`, but spawns `request.arguments` with exactly `request.environment` (plus

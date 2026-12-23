@@ -425,8 +425,8 @@ public enum BelfryEnvironment {
     public static let statusSecret = "BELFRY_STATUS_SECRET"
     /// The control secret, only when the creator exports it.
     public static let controlSecret = "BELFRY_CONTROL_SECRET"
-    /// The local tier's socket, for the `belfry` CLI. A host sets it in the shells it starts;
-    /// a local create's environment is used as given.
+    /// The local tier's socket, for the `belfry` CLI. A host sets it in the base environment of
+    /// the shells and local creates it starts; a local create's own value wins.
     public static let socket = "BELFRY_SOCKET"
     /// `TerminalInfo.number` (issue 0143), for `belfry control <n>` from another machine.
     public static let terminalNumber = "BELFRY_TERMINAL_NUMBER"

@@ -44,7 +44,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `help <verb>`, `<verb> --help` | usage, every flag, two or three examples. Kept short: an agent pays for each line it reads |
 | `list [--label k=v]... [--tag name]... [--client name] [--creator name] [--kind terminal\|pipe]` | processes; filters AND together. Columns add `CLIENT` (the creating app) and `TAGS` (issue 0109), and `DESCRIPTION` after `TITLE` (issue 0110) |
 | `info [id]` | one `TerminalInfo`: description, client, labels, tags, creator, controller, kind, attention, status, grid; `last controlled:` once a controller has detached (issue 0111) |
-| `create [--label k=v]... [--tag name]... [--description text] [--display name] [--controller creator-only] [--cwd dir] -- argv...` | local spawn, verbatim argv/env/cwd (the CLI passes its own env only with `--env-inherit`, else `--env K=V`...). Prints the id |
+| `create [--label k=v]... [--tag name]... [--description text] [--display name] [--controller creator-only] [--cwd dir] -- argv...` | local spawn, verbatim argv/cwd, in the host's base environment with `--env K=V`... (or the CLI's own env with `--env-inherit`) on top (issue 0207). Prints the id |
 | `output [id] [--lines N \| --bytes N] [--raw]` | recent output, plain text, through `GET /v1/terminals/{id}/output` (issue 0022): never attaches, works after exit; `--raw` writes the buffer's bytes unaltered |
 | `send [id] <text> [--enter] [--stdin]` | an `input` frame; returns after `inputAck`, which means written, not acted on |
 | `wait [id] (--exit \| --attention \| --match <regex> \| --quiet <seconds>) [--timeout s]` | blocks on stream frames, never polls |
@@ -71,7 +71,8 @@ annotate.
   verbs use `BELFRY_CONTROL_SECRET`. There is no flag that takes a secret in argv.
 - `create` never prints secrets; `--secrets-file <path>` writes both to a new 0600 file (it fails
   if the file exists). Also `--kind`, `--export-secret status|control` (repeatable, default
-  status), `--env-inherit` (drops `BELFRY_TERMINAL_ID` and both secrets), `--display` (default
+  status), `--env-inherit` (the CLI's env over the base, without `BELFRY_TERMINAL_ID` and both
+  secrets), `--display` (default
   argv[0]). `--json` prints the `TerminalInfo`.
 - `BELFRY_CLIENT` names the CLI's local client (default `belfry`): who it creates processes as,
   and who `creatorOnly` checks. kolo sets it to `kolo` so its agent counts as the creator.
@@ -500,15 +501,20 @@ after the first run.
 belfry create --instance prod \
   --cwd ~/Developer/<Project> \
   --description "claude: <Project>" --tag claude \
-  --env HOME="$HOME" --env USER="$USER" --env TERM=xterm-256color --env LANG=en_US.UTF-8 \
   -- /bin/zsh -lic claude
 ```
 
-- **The environment is only what you pass** (issue 0207). `create` spawns argv verbatim with
-  `--env` values and `BELFRY_TERMINAL_ID`, `BELFRY_TERMINAL_NUMBER` and the status secret: no
-  `HOME`, `PATH`, `TERM` or `LANG`. Without `TERM` a full-screen program falls back to a dumb
-  terminal. A bare program name is looked up in the `PATH` you pass (else `/usr/bin:/bin`), so
-  `-- claude` alone fails with `program not found`; `zsh -lic` gives the login `PATH`.
+- **The environment is the host's base** (issue 0207): the same `HOME`, `USER`, `LOGNAME`,
+  `SHELL`, `PATH`, `TERM`, `COLORTERM`, `TERM_PROGRAM`, `LANG` (and `TMPDIR`) a shell terminal
+  starts with, plus `BELFRY_SOCKET` and the CLI on `PATH`, then your `--env` values on top, then
+  `BELFRY_TERMINAL_ID`, `BELFRY_TERMINAL_NUMBER` and the status secret. The base `PATH` is the
+  system one (`/usr/bin:/bin:/usr/sbin:/sbin` after the CLI's folder), not your login `PATH`, so
+  run the agent through `/bin/zsh -lic`: the login shell's profile adds `~/.local/bin`,
+  `/opt/homebrew/bin` and the rest, as in a new Terminal window. A bare `-- claude` works only
+  when `claude` is on the base `PATH`.
+- **Hosts older than this change** (before 2026-12-23) start the process with only the `--env`
+  values: add `--env HOME="$HOME" --env USER="$USER" --env TERM=xterm-256color --env
+  LANG=en_US.UTF-8` there, or a full-screen program falls back to a dumb terminal.
 - **Don't use `--env-inherit` from inside an agent session.** It drops Belfry's id and secrets but
   passes on everything else, including the session's own agent variables (Claude Code's among
   them), which the new agent would take as its own.

@@ -346,9 +346,9 @@ public actor ShellProvider: LocalPTYProvider {
         }
     }
 
-    /// Runs `request.arguments` as given, with exactly `request.environment` plus the
-    /// `BelfryEnvironment` names. `argv[0]` without a slash is looked up on that environment's
-    /// `PATH`. Never logs argv or env.
+    /// Runs `request.arguments` as given, with `createEnvironment` plus the `BelfryEnvironment`
+    /// names. `argv[0]` without a slash is looked up on that environment's `PATH`. Never logs
+    /// argv or env.
     public func createLocal(_ request: LocalCreateRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
         if let problem = request.problem { throw PTYProviderError.invalidRequest(problem) }
         guard request.kind == .terminal else {
@@ -372,7 +372,7 @@ public actor ShellProvider: LocalPTYProvider {
                                 pixelHeight: Self.clamp(request.pixelHeight, default: 0))
         let secrets = ProcessSecrets.generate()
         let number = nextNumber()
-        var environment = request.environment
+        var environment = createEnvironment(request.environment)
         environment[BelfryEnvironment.terminalID] = id
         environment[BelfryEnvironment.terminalNumber] = String(number)
         for scope in Set(request.exportSecrets) {
@@ -380,7 +380,7 @@ public actor ShellProvider: LocalPTYProvider {
         }
         let directory = Self.workingDirectory(request.workingDirectory, home: configuration.homeDirectory)
         if let problem = Self.startFolderProblem(directory) { throw PTYProviderError.invalidRequest(problem) }
-        guard let program = Self.resolve(request.arguments[0], path: request.environment["PATH"], in: directory) else {
+        guard let program = Self.resolve(request.arguments[0], path: environment["PATH"], in: directory) else {
             throw PTYProviderError.invalidRequest("program not found")
         }
         let process = try spawn(program, request.arguments, environment, directory, grid)
@@ -395,6 +395,17 @@ public actor ShellProvider: LocalPTYProvider {
         start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)
+    }
+
+    /// A local create's environment (issue 0207): the base a shell gets, without Belfry's id,
+    /// number and secrets, with the request's values on top.
+    func createEnvironment(_ requested: [String: String]) -> [String: String] {
+        var environment = configuration.environment
+        for name in [BelfryEnvironment.terminalID, BelfryEnvironment.terminalNumber,
+                     BelfryEnvironment.statusSecret, BelfryEnvironment.controlSecret] {
+            environment[name] = nil
+        }
+        return environment.merging(requested) { _, request in request }
     }
 
     public func signal(_ id: String, _ signal: Int32, by client: ClientIdentity) async throws {

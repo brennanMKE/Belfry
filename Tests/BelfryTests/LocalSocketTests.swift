@@ -380,12 +380,12 @@ func rawRequest(_ path: String, _ method: HTTPMethod, _ target: String, client: 
         throw LoopbackError.streamEnded
     }
 
-    @Test func runsArgvWithExactlyTheGivenEnvironment() async throws {
+    @Test func runsArgvWithTheGivenEnvironmentOverTheBase() async throws {
         let provider = makeProvider()
         let request = LocalCreateRequest(
             arguments: ["sh", "-c", #"read line; echo "[$FOO|${HOME-unset}|${SECRET_HOST_VAR-unset}|$BELFRY_TERMINAL_ID|$PWD]""#],
-            environment: ["PATH": "/usr/bin:/bin", "FOO": "a b"], workingDirectory: "/usr", displayName: "agent",
-            id: "agent-1", clientMetadata: "m")
+            environment: ["PATH": "/usr/bin:/bin", "FOO": "a b", "HOME": "/elsewhere"], workingDirectory: "/usr",
+            displayName: "agent", id: "agent-1", clientMetadata: "m")
         let created = try await provider.createLocal(request, for: client)
         #expect(created.id == "agent-1")
         #expect(created.terminal.command == "agent")
@@ -394,7 +394,7 @@ func rawRequest(_ path: String, _ method: HTTPMethod, _ target: String, client: 
         let attachment = try await provider.attach(created.id, role: .controller, for: client)
         await attachment.receive(.input(Data("\n".utf8)))
         let text = try await read(attachment) { _, text in text.contains("]") }
-        #expect(text.contains("[a b|unset|unset|agent-1|/usr]"))
+        #expect(text.contains("[a b|/elsewhere|x|agent-1|/usr]"))
 
         await #expect(throws: PTYProviderError.conflict("terminal agent-1 exists")) {
             _ = try await provider.createLocal(request, for: client)
@@ -405,6 +405,66 @@ func rawRequest(_ path: String, _ method: HTTPMethod, _ target: String, client: 
         }
         await #expect(throws: PTYProviderError.invalidRequest("an id is 1-64 letters, digits, - or _")) {
             _ = try await provider.createLocal(LocalCreateRequest(arguments: ["sh"], id: "../x"), for: client)
+        }
+    }
+
+    func makeBaseProvider(path: String = "/usr/bin:/bin") -> ShellProvider {
+        ShellProvider(configuration: .init(shell: "/bin/sh", loginShell: false,
+                                           environment: ["PATH": path, "HOME": "/base-home", "TERM": "xterm-256color",
+                                                         "LANG": "en_US.UTF-8",
+                                                         BelfryEnvironment.statusSecret: "base-status",
+                                                         BelfryEnvironment.controlSecret: "base-control",
+                                                         BelfryEnvironment.terminalID: "base-id"],
+                                           homeDirectory: NSTemporaryDirectory(), terminateGrace: .milliseconds(200)))
+    }
+
+    func echo(_ provider: ShellProvider, _ script: String, environment: [String: String] = [:],
+              exports: [SecretScope] = [.status]) async throws -> (CreatedTerminal, String) {
+        let created = try await provider.createLocal(
+            LocalCreateRequest(arguments: ["sh", "-c", "read line; echo \"[\(script)]\""], environment: environment,
+                               exportSecrets: exports),
+            for: client)
+        let attachment = try await provider.attach(created.id, role: .controller, for: client)
+        await attachment.receive(.input(Data("\n".utf8)))
+        let text = try await read(attachment) { _, text in text.contains("]") }
+        return (created, text)
+    }
+
+    @Test func aCreatedProcessGetsTheBaseEnvironment() async throws {
+        let (created, text) = try await echo(makeBaseProvider(), "$HOME|$TERM|$LANG|$PATH|$BELFRY_TERMINAL_ID")
+        #expect(text.contains("[/base-home|xterm-256color|en_US.UTF-8|/usr/bin:/bin|\(created.id)]"))
+    }
+
+    @Test func aRequestValueOverridesTheBase() async throws {
+        let (_, text) = try await echo(makeBaseProvider(), "$HOME|$TERM|$LANG",
+                                       environment: ["HOME": "/mine", "TERM": "dumb"])
+        #expect(text.contains("[/mine|dumb|en_US.UTF-8]"))
+    }
+
+    @Test func belfryValuesWinAndBaseSecretsNeverLeak() async throws {
+        let (created, text) = try await echo(makeBaseProvider(),
+                                             "$BELFRY_TERMINAL_ID|$BELFRY_TERMINAL_NUMBER|${BELFRY_STATUS_SECRET-unset}|${BELFRY_CONTROL_SECRET-unset}",
+                                             environment: [BelfryEnvironment.terminalID: "forged"])
+        #expect(text.contains("[\(created.id)|\(created.terminal.number ?? -1)|\(created.secrets.status.value)|unset]"))
+        #expect(!text.contains("base-"))
+        #expect(!text.contains("forged"))
+    }
+
+    @Test func aBareProgramIsFoundOnTheBasePath() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("belfry-0207-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tool = folder.appendingPathComponent("belfry-0207-tool")
+        try Data("#!/bin/sh\nread line\necho base-path-tool-ran\n".utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        let provider = makeBaseProvider(path: folder.path + ":/usr/bin:/bin")
+        let created = try await provider.createLocal(LocalCreateRequest(arguments: ["belfry-0207-tool"]), for: client)
+        let attachment = try await provider.attach(created.id, role: .controller, for: client)
+        await attachment.receive(.input(Data("\n".utf8)))
+        _ = try await read(attachment) { _, text in text.contains("base-path-tool-ran") }
+        await #expect(throws: PTYProviderError.invalidRequest("program not found")) {
+            _ = try await provider.createLocal(LocalCreateRequest(arguments: ["belfry-0207-tool"],
+                                                                  environment: ["PATH": "/usr/bin:/bin"]), for: client)
         }
     }
 
