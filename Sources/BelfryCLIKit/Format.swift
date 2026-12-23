@@ -32,7 +32,7 @@ enum Format {
 
     static func attention(_ attention: TerminalAttention) -> String {
         let level = oneLine(attention.level.rawValue)
-        return attention.reason.map { "\(level): \($0)" } ?? level
+        return attention.reason.map { "\(level): \(oneLine($0))" } ?? level
     }
 
     static func labels(_ labels: [String: String]) -> String {
@@ -47,6 +47,11 @@ enum Format {
     /// replaced (issue 0120): names, titles, descriptions.
     static func oneLine(_ text: String) -> String {
         DisplayText.oneLine(text)
+    }
+
+    /// Text another process wrote, kept to its lines, each made inert as `oneLine`.
+    static func lines(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).map { oneLine(String($0)) }.joined(separator: "\n")
     }
 
     static func row(_ terminal: TerminalInfo, now: Date) -> [String] {

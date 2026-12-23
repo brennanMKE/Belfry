@@ -820,9 +820,19 @@ public actor RunStore {
         }
         guard let documents else { throw RunStoreError.conflict("this server keeps no Projects", reason: RunRefusal.Reason.changed) }
         var document: Document?
-        for spelling in [projectId, projectId.uppercased()] where document == nil {
+        var spellings = [projectId, projectId.uppercased()]
+        var listed = false
+        while document == nil {
+            if spellings.isEmpty {
+                // A Project's id is a UUID in any case (issue 0231): one stored in mixed case is found by listing.
+                guard !listed else { break }
+                listed = true
+                let stored = try? await documents.list(BelfryProject.collection).documents.map(\.id)
+                spellings = (stored ?? []).filter { ProjectRuns.normalizedID($0) == projectId && $0 != projectId && $0 != projectId.uppercased() }
+                continue
+            }
             do {
-                document = try await documents.get(BelfryProject.collection, spelling)
+                document = try await documents.get(BelfryProject.collection, spellings.removeFirst())
             } catch .notFound {
                 continue
             } catch {

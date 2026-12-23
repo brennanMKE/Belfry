@@ -226,6 +226,19 @@ import Testing
         #expect(await documentsOnly.provider.typed.isEmpty)
     }
 
+    @Test func aProjectStoredUnderAMixedCaseIDOpens() async throws {
+        let fixture = try await CLIFixture.make(.inProcess, projects: true)
+        let upper = UUID().uuidString
+        let id = upper.prefix(18).lowercased() + upper.dropFirst(18)
+        let project = BelfryProject(id: id, name: "Mixed", folder: "~", tabs: [BelfryProject.Tab(command: "make")])
+        _ = try await #require(fixture.documents).put(
+            DocumentPutParams(collection: BelfryProject.collection, id: id, body: project.json, summary: project.summary,
+                              ifAbsent: true, writeId: "w"), by: .local("batty"))
+        let opened = await fixture.run(["project", "open", upper, "--yes"])
+        #expect(opened.exitCode == .ok, "\(opened.stderr)")
+        #expect(await fixture.provider.typed == ["make\n"])
+    }
+
     @Test func hostileNamesFoldersAndCommandsAreShownInert() async throws {
         // A store without the Project check, as an older server's: names may hold escapes too.
         let provider = EchoProvider()

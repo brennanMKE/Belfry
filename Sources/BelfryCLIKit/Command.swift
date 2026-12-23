@@ -505,7 +505,7 @@ struct Command {
             guard let current else {
                 throw CLINotice(message: "no status set for terminal \(id); `\(context.cliName) diagnostics` shows the server")
             }
-            return "\(current.schema)\n\(current.body)\n"
+            return "\(Format.oneLine(current.schema))\n\(Format.lines(current.body))\n"
         }
         guard let schema = parsed.value("schema") else { throw UsageError("--set needs --schema <name>") }
         let body: Data

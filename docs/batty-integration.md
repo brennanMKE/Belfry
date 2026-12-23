@@ -2975,6 +2975,10 @@ revision of https://github.com/brennanMKE/Belfry.
   after a person approved the commands it shows (`definition: {revision}` plus `commandsHash`).
   Wire: unchanged. **Batty changes:** none; Projects the CLI adds have uppercase UUID ids, and a
   run the CLI starts names `local:belfry` (or `$BELFRY_CLIENT`) in `startedBy`.
+- 2026-12-22 (#0230, #0231): a start from `definition: {revision}` finds a Project stored under a
+  mixed-case id (it looked only for the lowercase and uppercase spellings and answered `changed`);
+  `belfry wait --attention` and `belfry status` print attention reasons and status blobs inert.
+  Wire: unchanged. **Batty changes:** none.
 
 ## Later: multiplexed connection
 
