@@ -80,7 +80,7 @@ import Testing
         #expect(terminals.count == 3)
         let server = try #require(terminals.first { $0.labels[ProjectRuns.slotLabel] == tabs[0].id })
         #expect(server.workingDirectory == "/tmp/belfry/srv" && server.purpose == .interactive && server.description == "Server")
-        #expect(server.labels[ProjectRuns.runLabel] == started.run.id && server.labels[ProjectRuns.projectLabel] == projectID)
+        #expect(server.labels[ProjectRuns.runLabel] == started.run.id && server.labels[ProjectRuns.projectLabel] == projectID.lowercased())
         #expect(server.client == "batty")
 
         let again = try await runs.start(projectID, RunStartRequest(definition: inline, commandsHash: hash), for: local)
@@ -209,7 +209,7 @@ import Testing
                                                                   purpose: .interactive), for: Self.batty)
         var status = try await runs.status(projectID, for: local)
         #expect(status.membersRevision == 2 && status.slots.last?.slot == slot && status.slots.last?.terminal == created.terminal.id)
-        #expect(await provider.info(created.terminal.id)?.labels[ProjectRuns.projectLabel] == projectID)
+        #expect(await provider.info(created.terminal.id)?.labels[ProjectRuns.projectLabel] == projectID.lowercased())
 
         let unknownRun = await refusal { try await tier.create(CreateTerminalRequest(labels: [ProjectRuns.runLabel: "nope"]), for: Self.batty) }
         #expect(unknownRun?.reason == RunRefusal.Reason.notRunning)
@@ -322,12 +322,12 @@ import Testing
         _ = try await runs.start(other, RunStartRequest(definition: RunDefinition(inline: second.json)), for: local)
         let list = await runs.list(for: local)
         #expect(list.runs.count == 2)
-        let mine = try #require(list.runs.first { $0.projectId == projectID })
+        let mine = try #require(list.runs.first { $0.projectId == projectID.lowercased() })
         #expect(mine.name == "Belfry" && mine.state == .running && mine.members == RunMemberCounts(total: 3, running: 3))
         #expect(mine.icon == RunIcon(symbol: "bell") && mine.arrangementRevision == 0)
         #expect(await runs.list(for: device("air", "c", .standard)).runs.count == 2)
         let watcher = device("tv", "d", [.observeOthers])
-        #expect(await runs.list(for: watcher).runs.map(\.projectId) == [projectID])
+        #expect(await runs.list(for: watcher).runs.map(\.projectId) == [projectID.lowercased()])
         #expect(await runs.list(for: device("tv", "d", [])).runs.isEmpty)
         #expect(await refusal { try await runs.status(other, for: watcher) }?.code == BelfryErrorCode.notFound)
     }
@@ -398,7 +398,7 @@ import Testing
             #expect(await server.provider.typed == ["make serve\n"])
 
             // air sees it (controlOwn) but may control none of book's terminals.
-            #expect(try await airClient.runs().runs.map(\.projectId) == [projectID])
+            #expect(try await airClient.runs().runs.map(\.projectId) == [projectID.lowercased()])
             let put = RunArrangementPut(arrangement: "{}", ifRevision: 0, writeId: "air1")
             await #expect(throws: RunRefusal.self) { try await airClient.putRunArrangement(projectID, put) }
             let partial = try await airClient.endRun(projectID, membersRevision: 1)

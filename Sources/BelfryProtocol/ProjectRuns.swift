@@ -53,9 +53,22 @@ public enum ProjectRuns {
         project.tabs.compactMap { tab in tab.command.map { (tab.id, $0) } }
     }
 
-    /// Whether `labels` mark a terminal as belonging to Project `projectId`.
+    /// A start's own `labels` and `slotLabels` may not use keys with this prefix.
+    public static let reservedLabelPrefix = "belfry."
+
+    /// A Project id in the form the server uses for it everywhere (issue 0196): the lowercase
+    /// form of the UUID it spells, in any case. Nil for anything but a UUID.
+    public static func normalizedID(_ id: String) -> String? {
+        guard id.utf8.count == 36, let uuid = UUID(uuidString: id) else { return nil }
+        return uuid.uuidString.lowercased()
+    }
+
+    /// Whether `labels` mark a terminal as belonging to Project `projectId`, in any case.
     public static func isLabelled(_ labels: [String: String], for projectId: String) -> Bool {
-        labels[projectLabel] == projectId || labels[legacyProjectLabel] == projectId
+        let wanted = normalizedID(projectId) ?? projectId
+        return [labels[projectLabel], labels[legacyProjectLabel]].contains { value in
+            value.map { (normalizedID($0) ?? $0) == wanted } ?? false
+        }
     }
 
     /// The slot a terminal's labels name, if any.
@@ -123,9 +136,26 @@ public struct RunStartRequest: Codable, Sendable, Equatable {
     public var client: String?
     public var columns: Int?
     public var rows: Int?
+    /// Labels for every terminal the start (or a later restart of a slot) creates, checked as a
+    /// create's together with the run's own; no `belfry.` keys (issue 0196).
+    public var labels: [String: String]?
+    /// Labels for one slot's terminal, by slot, over `labels`; each must name a slot the start makes.
+    public var slotLabels: [String: [String: String]]?
+    /// Tags for every terminal the start (or a later restart) creates.
+    public var tags: [String]?
+    /// The run's first arrangement, written with the start (revision 1, or the kept one plus 1
+    /// for `from: "arrangement"`); checked as `RunArrangementPut.arrangement`. Ignored when a live
+    /// run is returned.
+    public var arrangement: String?
 
     public init(definition: RunDefinition? = nil, commandsHash: String? = nil, commands: Bool? = nil, adopt: Bool? = nil,
-                from: String? = nil, client: String? = nil, columns: Int? = nil, rows: Int? = nil) {
+                from: String? = nil, client: String? = nil, columns: Int? = nil, rows: Int? = nil,
+                labels: [String: String]? = nil, slotLabels: [String: [String: String]]? = nil, tags: [String]? = nil,
+                arrangement: String? = nil) {
+        self.labels = labels
+        self.slotLabels = slotLabels
+        self.tags = tags
+        self.arrangement = arrangement
         self.definition = definition
         self.commandsHash = commandsHash
         self.commands = commands
@@ -161,8 +191,10 @@ public enum RunState: BelfryOpenEnum {
     public var isLive: Bool { self == .running || self == .ending }
 }
 
-/// A slot's terminal: `running`, `exited` (with `RunSlot.exitCode`), `lost` (gone with a
-/// restart, or no longer known), or `empty` (no terminal: adopted Tabs, failed creates).
+/// A slot's terminal: `running`, `exited` (with `RunSlot.exitCode` when known; also a terminal
+/// that ended and was forgotten or whose record was dropped), `lost` (it vanished with no exit
+/// recorded, as after a restart without a hand-off), or `empty` (no terminal: adopted Tabs,
+/// failed creates).
 public enum RunSlotState: BelfryOpenEnum {
     case running, exited, lost, empty
     case unknown(String)
@@ -228,10 +260,15 @@ public struct RunSlot: Codable, Sendable, Equatable {
     public var creator: TerminalCreator?
     /// False when this device may not see the slot's terminal: only `slot` and `state` are given.
     public var visible: Bool
+    /// The Tab's command from the run's snapshot, for a caller with `controlOwn` (issue 0196), so
+    /// any of them can show it before a restart. Nil for a slot that isn't a Tab or has none.
+    public var command: String?
 
     public init(slot: String, terminal: String? = nil, state: RunSlotState, exitCode: Int32? = nil, title: String? = nil,
                 controller: String? = nil, controlledBy: TerminalCreator? = nil, lastControlledAt: Date? = nil,
-                lastControlledBy: TerminalCreator? = nil, creator: TerminalCreator? = nil, visible: Bool = true) {
+                lastControlledBy: TerminalCreator? = nil, creator: TerminalCreator? = nil, visible: Bool = true,
+                command: String? = nil) {
+        self.command = command
         self.slot = slot
         self.terminal = terminal
         self.state = state
@@ -246,7 +283,7 @@ public struct RunSlot: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case slot, terminal, state, exitCode, title, controller, controlledBy, lastControlledAt, lastControlledBy, creator, visible
+        case slot, terminal, state, exitCode, title, controller, controlledBy, lastControlledAt, lastControlledBy, creator, visible, command
     }
 
     public init(from decoder: any Decoder) throws {
@@ -259,7 +296,8 @@ public struct RunSlot: Codable, Sendable, Equatable {
                   lastControlledAt: try c.decodeIfPresent(Date.self, forKey: .lastControlledAt),
                   lastControlledBy: try c.decodeIfPresent(TerminalCreator.self, forKey: .lastControlledBy),
                   creator: try c.decodeIfPresent(TerminalCreator.self, forKey: .creator),
-                  visible: try c.decodeIfPresent(Bool.self, forKey: .visible) ?? true)
+                  visible: try c.decodeIfPresent(Bool.self, forKey: .visible) ?? true,
+                  command: try c.decodeIfPresent(String.self, forKey: .command))
     }
 }
 
@@ -373,9 +411,16 @@ public struct RunSummary: Codable, Sendable, Equatable {
     public var members: RunMemberCounts
     public var membersRevision: UInt64
     public var arrangementRevision: UInt64
+    /// As `RunStatus.connected` (issue 0196); nil from older servers.
+    public var connected: [RunConnection]?
+    /// As `RunStatus.lastConnectedAt`.
+    public var lastConnectedAt: Date?
 
     public init(id: String, projectId: String, name: String, color: String? = nil, icon: RunIcon? = nil, state: RunState,
-                members: RunMemberCounts, membersRevision: UInt64, arrangementRevision: UInt64) {
+                members: RunMemberCounts, membersRevision: UInt64, arrangementRevision: UInt64,
+                connected: [RunConnection]? = nil, lastConnectedAt: Date? = nil) {
+        self.connected = connected
+        self.lastConnectedAt = lastConnectedAt
         self.id = id
         self.projectId = projectId
         self.name = name

@@ -1334,12 +1334,26 @@ writer named by `Belfry-Client`.
 Bodies are at most 6 × 64 KiB + 4 KiB and may nest at most 3 levels (the Project and the
 arrangement are JSON strings in them).
 
+**Project ids** (issue 0196) are UUIDs in any case: the server parses `{projectId}` as a UUID and
+uses its lowercase form everywhere (`RunStatus.projectId`, `RunSummary.projectId`, the
+`belfry.project` label, the stored runs), so `ABC...` and `abc...` name one run. Labels marking
+a terminal for a Project (`belfry.project`, `batty.project`) match in either case
+(`ProjectRuns.isLabelled`, `ProjectRuns.normalizedID`). Anything but a UUID is `400`.
+
 **`RunStartRequest`:** `definition` (exactly one of `{"revision": N}`, the `belfry.projects`
 document's revision the client read and showed, or `{"inline": "<Project JSON text>"}` in 0184's
 format, checked by `BelfryProject`, whose `id` must be the route's), `commandsHash`, `commands`
 (default true; false opens the shells without typing anything and needs no hash), `adopt`,
 `from` (`"arrangement"`), `client` (`CreateTerminalRequest.client` for its terminals), `columns`,
-`rows`.
+`rows`, and (issue 0196) `labels` (`{key: value}` on every terminal it creates), `slotLabels`
+(`{slot: {key: value}}`, one slot's terminal, over `labels`; each must name a slot the start
+makes), `tags` (on every terminal it creates) and `arrangement` (the run's first arrangement,
+checked as a `PUT .../arrangement`'s, written with the run at revision 1, or the kept revision
+plus 1 for `from: "arrangement"`; ignored when a live run is returned). Labels and tags are
+checked as a create's, together with the run's three labels (at most 32 in all); a key starting
+`belfry.` is refused `400`, so they can't change the run's own labels. A slot restart puts the
+same labels and tags on its new terminal. Adopted and joined terminals keep their own. Batty sends
+`batty.project` and `batty.slot` here, so an older Batty recognises the terminals.
 
 **`RunStartResponse`:** `started`, `adopted`, `run` (`RunStatus`), `results` (one
 `RunSlotResult {slot, status, terminal?, error?}` per terminal it created, in slot order; each
@@ -1355,12 +1369,15 @@ after an end), `arrangementRevision`, `startedAt`, `startedBy` (a `DocumentWrite
 `endedAt`. Each `RunSlot`: `slot`, `terminal`, `state` (`running`, `exited` with `exitCode`,
 `lost`, `empty`), `title` (the terminal's description, else the name it was started with, else the
 Tab's title, else its title), `controller`, `controlledBy`, `lastControlledAt`, `lastControlledBy`,
-`creator`, and `visible` (false for a terminal this device may not see: only `slot`, `state` and
-`exitCode` are given).
+`creator`, `visible` (false for a terminal this device may not see: only `slot`, `state`,
+`exitCode` and `command` are given), and `command` (issue 0196: the Tab's command from the run's
+snapshot, for a caller with `controlOwn` only, so any Mac can show it before it sends a restart's
+`commandsHash`; nil for a slot that isn't a Tab or has no command).
 
 **`RunSummary`** (`GET /v1/runs`): `id`, `projectId`, `name`, `color`, `icon`, `state`, `members`
-(`{total, running, exited, lost, empty}`), `membersRevision`, `arrangementRevision`. Every kept run
-is listed, live or not; a client shows "Running" for `running` and `ending`.
+(`{total, running, exited, lost, empty}`), `membersRevision`, `arrangementRevision`, and (issue
+0196) `connected` and `lastConnectedAt` as in its `RunStatus` (nil from older servers). Every kept
+run is listed, live or not; a client shows "Running" for `running` and `ending`.
 
 ### `commandsHash`
 
@@ -1383,7 +1400,9 @@ place. A start or restart that would type anything needs the hash: missing or di
 ### Start
 
 In order, holding the Project's lock (two concurrent starts can't both create; the second gets
-the first's run with `started: false`):
+the first's run with `started: false`). So a start whose answer was lost (a dropped connection, a
+timeout) may simply be sent again: it waits for the first, then returns its run with `started:
+false` and runs nothing.
 
 1. A live run (`running` or `ending`) is returned with `started: false`; nothing runs.
 2. `from: "arrangement"` needs a `lost` run (else `conflict`, reason `notLost`).
@@ -1397,8 +1416,10 @@ the first's run with `started: false`):
    runs a command**. Each must be one the caller may control (`Caller.check(.control)` on the
    device API; on the local tier only another creator's `creatorOnly` process is refused), else
    `409 not_permitted` listing those it may not. A terminal keeps its `belfry.slot` (or
-   `batty.slot`) as its slot when the slot is free; when several share one, the oldest keeps it;
-   the rest, and terminals without a slot, get a new one (a UUID). Slots are the definition's Tabs
+   `batty.slot`) as its slot when that is a valid slot (1 to 64 of A-Z a-z 0-9 - _, such as a Tab
+   id) and free; when several share one, the oldest keeps it; the rest, terminals without a slot
+   and those whose slot isn't valid (Batty 1.6.x's positions such as `0.1` aren't) get a new one
+   (a UUID), in order of creation. Slots are the definition's Tabs
    in order (a Tab with no terminal is `empty` until restarted), then the others by creation. Each
    adopted terminal is labelled with the run (below).
 6. Otherwise the hash is checked, and the terminals are made with `TerminalBatch.create` (16 per
@@ -1406,7 +1427,8 @@ the first's run with `started: false`):
    the Project's `folder` plus the Tab's (`~` expands on the host), the Tab's title as
    `description`, `input` the command plus `\n` (unless `commands: false`), and the run's labels.
    Per-item failures come back in `results` and leave that slot `empty`; when none could be
-   made, the start answers the first failure's status and body and keeps no run. `from:
+   made, the start answers the first failure's status and body and keeps no run. A Project with
+   no Tabs (or a lost run with no slots) has nothing to start: `400`. `from:
    "arrangement"` makes the lost run's slots, in order, named as last seen (the description in the
    old terminal's record), with the definition's commands (or the snapshot's when the start names
    none), and carries the arrangement and its revision into the new run.
@@ -1428,7 +1450,11 @@ no room for three more labels keeps its own).
 - **`membersRevision`** starts at 1 and goes up whenever a member joins or leaves: a join, a
   restart (the slot's terminal changes) or a removed slot. Exiting doesn't change it.
 - **Slot states** are read live from the provider and its records: `running`, `exited` (with
-  `exitCode`), `lost` (gone with a restart, or no longer known), `empty` (no terminal).
+  `exitCode` when known), `lost`, `empty` (no terminal). A terminal the server no longer lists
+  and has no record of reads `exited` when the run saw it exit or the server saw it during this
+  start (it ended and was forgotten or its record was cleaned up), and `lost` only otherwise: it
+  vanished with no exit recorded, as after a restart without a hand-off (issue 0196). Exits the
+  run sees are kept in it, so they outlast the terminal and its record.
 - **Restart** (`POST .../slots/{slot}/restart`, `controlOwn`) starts an `exited`, `lost` or
   `empty` slot of a running run again, under the approval rule for that slot's command (from the
   snapshot), in its Tab's folder (or where its terminal started), named as before. `conflict`
@@ -1451,7 +1477,9 @@ no room for three more labels keeps its own).
   members. `ended`: ended, or every member exited (Batty's "the last program ends"); the next
   start begins a fresh run. `lost`: a member was lost (the server restarted without a hand-off)
   and none runs; slots, snapshot and arrangement are kept for `from: "arrangement"`. A hand-off
-  keeps the run running: runs are on disk and the terminals are adopted.
+  keeps the run running: runs are on disk and the terminals are adopted. A run left `ending` by
+  a server that stopped during an end is settled before the next request: `ended` when none of its
+  members runs, else `running` again (issue 0196).
 - A live run is `running` or `ending`; a start returns it instead of starting.
 
 ### Arrangement
@@ -1495,7 +1523,7 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 
 | Status, `code` | `reason` | When |
 |---|---|---|
-| 400 `invalid_request` | | a bad body, id, definition, hash format or `writeId` |
+| 400 `invalid_request` | | a bad body, id (not a UUID), definition, hash format, `writeId`, start labels or tags (or a `belfry.` key), or a Project with no Tabs |
 | 404 `not_found` | | no run of that Project, no such slot, a hidden terminal |
 | 409 `not_permitted` | | no `controlOwn`; adopting or adding terminals the caller may not control (`terminals`) |
 | 409 `conflict` | `running` | the Project's terminals run without a run (`terminals`) |
@@ -1515,8 +1543,9 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 folder, replaced atomically after every change, nesting checked before decoding, read at start.
 Each run keeps its id, Project id, the snapshot (name, look, folder, Tabs with their commands),
 its slots (slot, terminal id, folder, name), phase, `membersRevision`, arrangement and its
-revision and last `writeId`. At most 256 runs (`ProjectRuns.maxRuns`); a new one drops the oldest
-that isn't active. A file that can't be read is moved aside (`project-runs.unreadable-<time>.json`)
+revision and last `writeId`, the start's own labels and tags, and the exits it has seen. At most
+256 runs (`ProjectRuns.maxRuns`); a new one drops the oldest that has ended (by an end or because
+every member exited), else the oldest `lost` one; with all 256 live it is `429`. A file that can't be read is moved aside (`project-runs.unreadable-<time>.json`)
 and logged, and the store starts empty. Logs name Project and run ids, counts and outcomes; never
 commands, names, folders or arrangements.
 
@@ -2876,6 +2905,16 @@ revision of https://github.com/brennanMKE/Belfry.
   fields); older servers answer the routes 404 and leave `lastControlledBy` out. Source:
   additive. **Batty changes:** follow "On the Batty side" under "Running Projects"; keep the
   `reattach` convention there.
+- 2026-12-22 (#0196): running Projects, Batty's gaps. Project ids are UUIDs in any case and are
+  kept in lowercase (`ProjectRuns.normalizedID`; `isLabelled` ignores case); a non-UUID id is
+  `400`. New: `RunStartRequest.labels`, `slotLabels`, `tags` and `arrangement`;
+  `RunSlot.command` (for `controlOwn`); `RunSummary.connected` and `lastConnectedAt`;
+  `ProjectRuns.reservedLabelPrefix`. Changed: a member that ended and was forgotten or cleaned up
+  reads `exited`, not `lost`; a leftover `ending` is settled at start; at the run limit a run that
+  ended by itself makes room; a Project with no Tabs is `400`, not `500`; no write undoes another
+  made meanwhile. Wire: additive (optional fields); `projectId` in answers is now lowercase.
+  Source: additive. **Batty changes:** send `batty.project`/`batty.slot` in `slotLabels`; read
+  `RunSlot.command` for a restart's approval; compare Project ids without regard to case.
 - 2026-12-22 (#0188): untrusted JSON is checked for nesting before it is decoded. An `open` or
   `request` whose params nest deeper than `DataFrame.maxParamsDepth` (32) is refused `badParams`
   (`refused` for an open, a `response` error for a request) and the data connection stays up;
