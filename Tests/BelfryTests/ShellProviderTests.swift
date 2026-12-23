@@ -35,6 +35,20 @@ struct ShellProviderTests {
         #expect(await provider.terminals().isEmpty)
     }
 
+    @Test func refusesAWorkingDirectoryItCantEnter() async throws {
+        let provider = makeProvider()
+        let locked = NSTemporaryDirectory() + "belfry-locked-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: locked, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o000])
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked)
+            try? FileManager.default.removeItem(atPath: locked)
+        }
+        await #expect(throws: PTYProviderError.invalidRequest("working directory can't be entered")) {
+            _ = try await provider.create(CreateTerminalRequest(workingDirectory: locked, command: "pwd"), for: client)
+        }
+        #expect(await provider.terminals().isEmpty)
+    }
+
     @Test func aLeadingTildeIsThisHostsHome() async throws {
         #expect(ShellProvider.workingDirectory("~/Developer/x", home: "/Users/a") == "/Users/a/Developer/x")
         #expect(ShellProvider.workingDirectory("~/Developer/x", home: "/Users/a/") == "/Users/a/Developer/x")

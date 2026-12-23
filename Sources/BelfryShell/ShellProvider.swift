@@ -228,9 +228,7 @@ public actor ShellProvider: LocalPTYProvider {
             environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
         }
         let directory = Self.workingDirectory(request.workingDirectory, home: configuration.homeDirectory)
-        guard Self.isDirectory(directory) else {
-            throw PTYProviderError.invalidRequest("working directory not found")
-        }
+        if let problem = Self.startFolderProblem(directory) { throw PTYProviderError.invalidRequest(problem) }
         let process = try spawn(configuration.shell, arguments, environment, directory, grid)
         let info = TerminalInfo(id: id, title: request.command ?? shellName, workingDirectory: directory,
                                 command: request.command ?? shellName, pid: process.pid, createdAt: Date(),
@@ -381,9 +379,7 @@ public actor ShellProvider: LocalPTYProvider {
             environment[BelfryEnvironment.name(for: scope)] = secrets.secret(scope).value
         }
         let directory = Self.workingDirectory(request.workingDirectory, home: configuration.homeDirectory)
-        guard Self.isDirectory(directory) else {
-            throw PTYProviderError.invalidRequest("working directory not found")
-        }
+        if let problem = Self.startFolderProblem(directory) { throw PTYProviderError.invalidRequest(problem) }
         guard let program = Self.resolve(request.arguments[0], path: request.environment["PATH"], in: directory) else {
             throw PTYProviderError.invalidRequest("program not found")
         }
@@ -1300,6 +1296,13 @@ public actor ShellProvider: LocalPTYProvider {
     private static func isDirectory(_ path: String) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// Nil when `directory` can be the start folder, else why not (issue 0198).
+    private static func startFolderProblem(_ directory: String) -> String? {
+        guard isDirectory(directory) else { return "working directory not found" }
+        guard access(directory, X_OK) == 0 else { return "working directory can't be entered" }
+        return nil
     }
 }
 

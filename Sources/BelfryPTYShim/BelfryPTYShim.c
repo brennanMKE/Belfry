@@ -173,9 +173,8 @@ int belfry_pty_spawn(const char *path, char *const argv[], char *const envp[], c
             mode.c_iflag |= IUTF8;
             tcsetattr(STDIN_FILENO, TCSANOW, &mode);
         }
-        if (cwd == NULL || chdir(cwd) != 0) {
-            if (chdir("/") != 0) report_and_exit(handshake[1], errno);
-        }
+        // A folder that can't be entered fails the spawn: a shell in / would run a startup command there.
+        if (chdir(cwd == NULL ? "/" : cwd) != 0) report_and_exit(handshake[1], errno);
         execve(path, argv, envp);
         report_and_exit(handshake[1], errno);
     }

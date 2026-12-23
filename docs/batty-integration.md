@@ -392,7 +392,7 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `GET /v1/terminals[?label=k=v...][&tag=name...][&client=name]` | `[TerminalInfo]` the calling device may see; repeated `label` and `tag` filters and one `client` AND together (`400` if a label isn't `key=value` with a valid key, a tag isn't valid, or `client` repeats); see "Clients and tags" |
 | `PATCH /v1/terminals/{id}/tags` with `{"add": [...], "remove": [...]}` | `200 {"tags": [...]}`, the full new set; own terminals with `controlOwn` (`409` otherwise, `404` when hidden); `400` for an invalid tag or more than 32; see "Clients and tags" |
 | `PATCH /v1/terminals/{id}/description` with `{"description": "..." \| null}` | `200 {"description": "..." \| null}`; null clears. The same permission as the tags PATCH (`409` / `404`); `409 terminal <id> has exited` once ended; `400` for an invalid description or a body without the key; see "Descriptions" |
-| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` and `usage`; `400 working directory not found` when `workingDirectory` isn't a directory on the server (no fallback to home; omit it for home); `429` / `503` when a limit refuses it (see "Limits") |
+| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` and `usage`; `400 working directory not found` when `workingDirectory` isn't a directory on the server, `400 working directory can't be entered` when the host may not enter it (no fallback to home or `/`; omit it for home); `429` / `503` when a limit refuses it (see "Limits") |
 | `POST /v1/terminals/batch` with `{"terminals": [CreateTerminalRequest...]}` | `201 {"results": [...], "usage": {...}}`: 1 to 16 creates for one create-rate token, a result per item in order; see "Batch create" |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
@@ -3193,6 +3193,12 @@ revision of https://github.com/brennanMKE/Belfry.
   `PTYProvider.reportsControl` (default false). Source: a new `StreamFrame` case breaks an
   exhaustive `switch` over it. **Batty changes:** on `control`, update the terminal's controller
   and `controlledBy` (and whether it may take control) from the frame.
+
+- 2026-12-23 (#0198): a terminal whose folder exists but can't be entered is refused with `400
+  working directory can't be entered`, and one whose folder can't be entered when the shell
+  starts (removed or locked after the check) fails with `500 spawnFailed`. Before, the shell started
+  in `/` while `workingDirectory` reported the requested folder. Wire unchanged. **Batty changes:**
+  none needed; a create that used to start in `/` now fails like a missing folder.
 
 ## Later: multiplexed connection
 

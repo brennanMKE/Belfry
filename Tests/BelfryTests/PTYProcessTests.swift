@@ -92,5 +92,20 @@ struct PTYProcessTests {
     @Test func reportsAnExecFailure() {
         #expect(throws: PTYProcess.SpawnError.self) { try Self.spawn("/nonexistent/belfry", ["belfry"]) }
     }
+
+    @Test func failsWhenTheFolderCantBeEntered() throws {
+        let folder = NSTemporaryDirectory() + "belfry-locked-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o000])
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+            try? FileManager.default.removeItem(atPath: folder)
+        }
+        let error = #expect(throws: PTYProcess.SpawnError.self) {
+            try PTYProcess(path: "/bin/sh", arguments: ["sh", "-c", "pwd"], environment: ["PATH=/usr/bin:/bin"],
+                           workingDirectory: folder, grid: TerminalGrid(columns: 80, rows: 24))
+        }
+        guard case .failed(let code) = error else { return }
+        #expect(code == EACCES)
+    }
 }
 
