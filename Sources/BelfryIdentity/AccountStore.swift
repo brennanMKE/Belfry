@@ -75,7 +75,7 @@ public final class FileAccountStore: AccountStore, @unchecked Sendable {
             return
         }
         do {
-            record = try JSONDecoder().decode(AccountRecord.self, from: data)
+            record = try JSONDecoder().decodeUntrusted(AccountRecord.self, from: data)
         } catch {
             throw .unreadable("\(error)")
         }

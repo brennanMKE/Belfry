@@ -160,7 +160,7 @@ public final class FilePairedDeviceStore: PairedDeviceStore, @unchecked Sendable
             return
         }
         do {
-            let list = try JSONDecoder.pairedDevices.decode([PairedDevice].self, from: data)
+            let list = try JSONDecoder.pairedDevices.decodeUntrusted([PairedDevice].self, from: data)
             devices = Dictionary(list.map { ($0.pin, $0) }, uniquingKeysWith: { _, new in new })
         } catch {
             throw .unreadable("\(error)")

@@ -465,7 +465,7 @@ public actor WebAuthenticator {
     private static func load(_ url: URL?) throws(Failure) -> [PasskeyCredential] {
         guard let url, FileManager.default.fileExists(atPath: url.path) else { return [] }
         do {
-            return try BelfryWebJSON.decoder().decode([PasskeyCredential].self, from: Data(contentsOf: url))
+            return try BelfryWebJSON.decoder().decodeUntrusted([PasskeyCredential].self, from: Data(contentsOf: url))
         } catch {
             throw .storage("can't read \(url.path): \(error)")
         }

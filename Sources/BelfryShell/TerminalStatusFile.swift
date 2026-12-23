@@ -93,7 +93,7 @@ public struct TerminalStatusFile: Sendable {
     }
 
     public func read() throws -> Status {
-        try JSONDecoder().decode(Status.self, from: Data(contentsOf: url))
+        try JSONDecoder().decodeUntrusted(Status.self, from: Data(contentsOf: url))
     }
 
     public func remove() {

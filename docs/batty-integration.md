@@ -2876,6 +2876,17 @@ revision of https://github.com/brennanMKE/Belfry.
   fields); older servers answer the routes 404 and leave `lastControlledBy` out. Source:
   additive. **Batty changes:** follow "On the Batty side" under "Running Projects"; keep the
   `reattach` convention there.
+- 2026-12-22 (#0188): untrusted JSON is checked for nesting before it is decoded. An `open` or
+  `request` whose params nest deeper than `DataFrame.maxParamsDepth` (32) is refused `badParams`
+  (`refused` for an open, a `response` error for a request) and the data connection stays up;
+  before, such a frame could crash belfry-host. Any other frame, REST or local-tier body and
+  stored file nesting deeper than `JSONNesting.maxDepth` (64) is refused as malformed (400
+  `invalid_request` for a body, unreadable for a file), and `JSONValue` refuses to decode deeper
+  than 64 levels wherever it is decoded. New: `JSONDecoder.decodeUntrusted(_:from:maxDepth:)`,
+  `JSONNesting.maxDepth`, `JSONNesting.TooDeep`, `DataFrame.maxParamsDepth`,
+  `DataFrame.DecodeError.paramsTooDeep`. Wire: nothing Belfry or Batty sends nests that deep.
+  Source: a new `DataFrame.DecodeError` case breaks an exhaustive `switch` over it. **Batty
+  changes:** none needed.
 
 ## Later: multiplexed connection
 

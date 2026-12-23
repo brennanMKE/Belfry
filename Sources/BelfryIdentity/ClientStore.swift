@@ -155,7 +155,7 @@ public struct BelfryClientStore: Sendable {
     public func hosts() throws(Failure) -> PairedHosts {
         guard FileManager.default.fileExists(atPath: hostsURL.path) else { return PairedHosts() }
         do {
-            return try BelfryJSON.decoder().decode(PairedHosts.self, from: Data(contentsOf: hostsURL))
+            return try BelfryJSON.decoder().decodeUntrusted(PairedHosts.self, from: Data(contentsOf: hostsURL))
         } catch {
             throw .unreadable("\(hostsURL.path): \(error.localizedDescription)")
         }

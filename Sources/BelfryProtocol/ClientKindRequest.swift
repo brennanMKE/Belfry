@@ -167,6 +167,18 @@ public struct ClientControllerInfo: Codable, Sendable, Equatable {
 /// A scan of JSON bytes for nesting depth, run before decoding untrusted input so a deeply
 /// nested document is refused instead of recursing the decoder off its stack.
 public enum JSONNesting {
+    /// The depth untrusted JSON may nest to when nothing tighter applies: deeper than anything
+    /// Belfry writes, and far short of the roughly 300 levels at which decoding a `JSONValue`
+    /// overflows a 512 KB concurrency thread's stack (issue 0188).
+    public static let maxDepth = 64
+
+    /// Thrown by `decodeUntrusted` for bytes nested deeper than its limit.
+    public struct TooDeep: Error, Equatable {
+        public let limit: Int
+
+        public init(limit: Int) { self.limit = limit }
+    }
+
     /// Whether `bytes` nest arrays and objects deeper than `depth`. Strings are skipped,
     /// escapes included; malformed input is left for the decoder to refuse.
     public static func exceeds(_ bytes: some Sequence<UInt8>, depth: Int) -> Bool {
@@ -189,10 +201,19 @@ public enum JSONNesting {
             case UInt8(ascii: "["), UInt8(ascii: "{"):
                 level += 1
                 if level > depth { return true }
-            case UInt8(ascii: "]"), UInt8(ascii: "}"): level -= 1
+            case UInt8(ascii: "]"), UInt8(ascii: "}"): level = max(level - 1, 0)
             default: break
             }
         }
         return false
+    }
+}
+
+extension JSONDecoder {
+    /// `type` from bytes a device, the local tier or a file supplied: refused with
+    /// `JSONNesting.TooDeep` before parsing when they nest deeper than `maxDepth`.
+    public func decodeUntrusted<T: Decodable>(_ type: T.Type, from data: Data, maxDepth: Int = JSONNesting.maxDepth) throws -> T {
+        guard !JSONNesting.exceeds(data, depth: maxDepth) else { throw JSONNesting.TooDeep(limit: maxDepth) }
+        return try decode(type, from: data)
     }
 }

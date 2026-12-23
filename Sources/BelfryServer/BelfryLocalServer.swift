@@ -606,7 +606,7 @@ public struct BelfryLocalServer: Sendable {
         let body = try await request.body.collect(upTo: limit)
         let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
         do {
-            return try BelfryJSON.decoder().decode(T.self, from: Data(bytes))
+            return try BelfryJSON.decoder().decodeUntrusted(T.self, from: Data(bytes))
         } catch {
             throw PTYProviderError.invalidRequest("invalid request body")
         }
@@ -619,8 +619,8 @@ public struct BelfryLocalServer: Sendable {
     static func envelope(_ request: HTTPRequest) async throws -> ClientKindRequest {
         let body = try await request.body.collect(upTo: maxRequestEnvelopeBytes)
         let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
-        guard !JSONNesting.exceeds(bytes, depth: ClientKindRequests.maxRequestDepth),
-              let decoded = try? BelfryJSON.decoder().decode(ClientKindRequest.self, from: Data(bytes)) else {
+        guard let decoded = try? BelfryJSON.decoder().decodeUntrusted(ClientKindRequest.self, from: Data(bytes),
+                                                                     maxDepth: ClientKindRequests.maxRequestDepth) else {
             throw PTYProviderError.invalidRequest("invalid request body")
         }
         return decoded
@@ -636,8 +636,7 @@ public struct BelfryLocalServer: Sendable {
     static func documentPut(_ request: HTTPRequest, limits: DocumentLimits) async throws -> LocalDocumentPut {
         let body = try await request.body.collect(upTo: 6 * limits.documentBytes + 4096)
         let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
-        guard !JSONNesting.exceeds(bytes, depth: 2),
-              let decoded = try? BelfryJSON.decoder().decode(LocalDocumentPut.self, from: Data(bytes)) else {
+        guard let decoded = try? BelfryJSON.decoder().decodeUntrusted(LocalDocumentPut.self, from: Data(bytes), maxDepth: 2) else {
             throw DocumentStoreError.invalid("invalid request body")
         }
         return decoded

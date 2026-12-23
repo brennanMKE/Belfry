@@ -346,7 +346,7 @@ public enum StreamFrame: Sendable, Equatable {
         case .error:
             self = .error(String(decoding: payload, as: UTF8.self))
         case .metadata:
-            guard let metadata = try? BelfryJSON.decoder().decode(TerminalMetadata.self, from: payload) else {
+            guard let metadata = try? BelfryJSON.decoder().decodeUntrusted(TerminalMetadata.self, from: payload) else {
                 throw .malformed(first)
             }
             self = .metadata(metadata)
@@ -360,29 +360,29 @@ public enum StreamFrame: Sendable, Equatable {
             guard payload.isEmpty else { throw .malformed(first) }
             self = .closeInput
         case .status:
-            guard let report = try? BelfryJSON.decoder().decode(TerminalStatusReport.self, from: payload) else {
+            guard let report = try? BelfryJSON.decoder().decodeUntrusted(TerminalStatusReport.self, from: payload) else {
                 throw .malformed(first)
             }
             self = .status(report)
         case .replayPosition:
-            guard let position = try? BelfryJSON.decoder().decode(ReplayPosition.self, from: payload) else {
+            guard let position = try? BelfryJSON.decoder().decodeUntrusted(ReplayPosition.self, from: payload) else {
                 throw .malformed(first)
             }
             self = .replayPosition(position)
         case .refusal:
-            guard let refusal = try? BelfryJSON.decoder().decode(StreamRefusal.self, from: payload) else {
+            guard let refusal = try? BelfryJSON.decoder().decodeUntrusted(StreamRefusal.self, from: payload) else {
                 throw .malformed(first)
             }
             self = .refusal(refusal)
         case .clientRequest:
-            guard !JSONNesting.exceeds(payload, depth: ClientKindRequests.maxFrameDepth),
-                  let request = try? BelfryJSON.decoder().decode(ClientRequest.self, from: payload) else {
+            guard let request = try? BelfryJSON.decoder().decodeUntrusted(ClientRequest.self, from: payload,
+                                                                           maxDepth: ClientKindRequests.maxFrameDepth) else {
                 throw .malformed(first)
             }
             self = .clientRequest(request)
         case .clientReply:
-            guard !JSONNesting.exceeds(payload, depth: ClientKindRequests.maxFrameDepth),
-                  let reply = try? BelfryJSON.decoder().decode(ClientRequestReply.self, from: payload) else {
+            guard let reply = try? BelfryJSON.decoder().decodeUntrusted(ClientRequestReply.self, from: payload,
+                                                                         maxDepth: ClientKindRequests.maxFrameDepth) else {
                 throw .malformed(first)
             }
             self = .clientReply(reply)

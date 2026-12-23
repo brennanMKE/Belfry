@@ -460,7 +460,7 @@ public struct BelfryServer: Sendable {
             POST(BelfryPaths.terminals) { request, context in
                 let body = try await request.body.collect(upTo: 64 * 1024)
                 let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
-                guard var create = try? BelfryJSON.decoder().decode(CreateTerminalRequest.self, from: Data(bytes)) else {
+                guard var create = try? BelfryJSON.decoder().decodeUntrusted(CreateTerminalRequest.self, from: Data(bytes)) else {
                     return try Self.json(ErrorBody(error: "invalid request body", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
@@ -488,7 +488,7 @@ public struct BelfryServer: Sendable {
                 } catch {
                     return try Self.json(ErrorBody(error: "request body too large", code: BelfryErrorCode.tooLarge), status: HTTPStatus(code: 413))
                 }
-                guard let batch = try? BelfryJSON.decoder().decode(BatchCreateTerminalsRequest.self, from: Data(bytes)) else {
+                guard let batch = try? BelfryJSON.decoder().decodeUntrusted(BatchCreateTerminalsRequest.self, from: Data(bytes)) else {
                     return try Self.json(ErrorBody(error: "invalid request body", code: BelfryErrorCode.invalidRequest), status: .badRequest)
                 }
                 do {
@@ -1159,7 +1159,7 @@ public struct BelfryServer: Sendable {
     static func decode<T: Decodable>(_ request: HTTPRequest) async throws -> T? {
         let body = try await request.body.collect(upTo: 64 * 1024)
         let bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
-        return try? BelfryJSON.decoder().decode(T.self, from: Data(bytes))
+        return try? BelfryJSON.decoder().decodeUntrusted(T.self, from: Data(bytes))
     }
 
     static var logger: Logger { BelfryLogging.logger("Server") }

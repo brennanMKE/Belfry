@@ -260,7 +260,7 @@ enum Web {
     static func decode<T: Decodable>(_ type: T.Type, _ request: HTTPRequest) async throws -> T? {
         let body = try await request.body.collect(upTo: maxBody).makeData()
         guard !body.isEmpty else { return nil }
-        return try? BelfryWebJSON.decoder().decode(type, from: body)
+        return try? BelfryWebJSON.decoder().decodeUntrusted(type, from: body)
     }
 
     static func json(_ value: some Encodable, status: HTTPStatus = .ok) throws -> HTTPResponse {

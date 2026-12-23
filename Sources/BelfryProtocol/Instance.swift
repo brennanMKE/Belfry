@@ -288,7 +288,7 @@ public struct BelfryInstanceRegistry: Sendable, Equatable {
         let url = configURL(tag)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         do {
-            let config = try BelfryJSON.decoder().decode(BelfryInstanceConfig.self, from: Data(contentsOf: url))
+            let config = try BelfryJSON.decoder().decodeUntrusted(BelfryInstanceConfig.self, from: Data(contentsOf: url))
             guard config.tag == tag else { throw Error.failed("\(url.path) is for \(config.tag), not \(tag)") }
             return config
         } catch let error as Error {
@@ -427,7 +427,7 @@ public struct BelfryInstanceRegistry: Sendable, Equatable {
 
     public func readRunning(_ tag: String) -> BelfryInstanceRunning? {
         guard let data = try? Data(contentsOf: runningURL(tag)) else { return nil }
-        return try? BelfryJSON.decoder().decode(BelfryInstanceRunning.self, from: data)
+        return try? BelfryJSON.decoder().decodeUntrusted(BelfryInstanceRunning.self, from: data)
     }
 
     public func writeRunning(_ running: BelfryInstanceRunning) throws {

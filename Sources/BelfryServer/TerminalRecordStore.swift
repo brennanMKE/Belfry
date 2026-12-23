@@ -60,7 +60,7 @@ public final class TerminalRecordStore: @unchecked Sendable {
         }
         let file: File
         do {
-            file = try Self.decoder.decode(File.self, from: contents)
+            file = try Self.decoder.decodeUntrusted(File.self, from: contents)
         } catch {
             throw .unreadable("not a terminal records file")
         }

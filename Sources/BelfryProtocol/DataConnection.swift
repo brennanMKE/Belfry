@@ -403,7 +403,13 @@ public enum DataFrame: Sendable, Equatable {
         case truncated
         case unknownType(UInt8)
         case malformed(UInt8)
+        /// An open (`requestID` nil) or request whose params nest deeper than
+        /// `DataFrame.maxParamsDepth`; refused with `badParams` while the connection stays up.
+        case paramsTooDeep(channel: UInt32, requestID: UInt32?)
     }
+
+    /// How deep the params of an open or request may nest.
+    public static let maxParamsDepth = 32
 
     public var channel: UInt32 {
         switch self {
@@ -428,7 +434,7 @@ public enum DataFrame: Sendable, Equatable {
     /// The JSON of a snapshot or events frame decoded as `type`; nil for other frames.
     public func decodePayload<T: Decodable>(_ type: T.Type) throws -> T? {
         switch self {
-        case .snapshot(_, _, let json), .events(_, _, let json): try BelfryJSON.decoder().decode(type, from: json)
+        case .snapshot(_, _, let json), .events(_, _, let json): try BelfryJSON.decoder().decodeUntrusted(type, from: json)
         default: nil
         }
     }
@@ -477,7 +483,12 @@ public enum DataFrame: Sendable, Equatable {
         let payload = Data(data.dropFirst(5))
 
         func decode<T: Decodable>(_: T.Type, _ bytes: Data = payload) throws(DecodeError) -> T {
-            do { return try BelfryJSON.decoder().decode(T.self, from: bytes) } catch { throw .malformed(type) }
+            do { return try BelfryJSON.decoder().decodeUntrusted(T.self, from: bytes) } catch { throw .malformed(type) }
+        }
+        func checkParams(_ bytes: Data, requestID: UInt32? = nil) throws(DecodeError) {
+            if JSONNesting.exceeds(bytes, depth: Self.maxParamsDepth + 1) {
+                throw .paramsTooDeep(channel: channel, requestID: requestID)
+            }
         }
         func empty() throws(DecodeError) { guard payload.isEmpty else { throw .malformed(type) } }
 
@@ -485,7 +496,9 @@ public enum DataFrame: Sendable, Equatable {
         case .hello:
             guard channel == 0 else { throw .malformed(type) }
             self = .hello(try decode(DataHello.self))
-        case .open: self = .open(channel: channel, try decode(DataOpen.self))
+        case .open:
+            try checkParams(payload)
+            self = .open(channel: channel, try decode(DataOpen.self))
         case .opened: self = .opened(channel: channel, try decode(DataOpened.self))
         case .refused: self = .refused(channel: channel, try decode(DataError.self))
         case .pause: try empty(); self = .pause(channel: channel)
@@ -496,6 +509,7 @@ public enum DataFrame: Sendable, Equatable {
             guard payload.count >= 4 else { throw .malformed(type) }
             let id: UInt32 = payload.dataBigEndian(at: 0)
             let body = Data(payload.dropFirst(4))
+            if kind == .request { try checkParams(body, requestID: id) }
             self = kind == .request
                 ? .request(channel: channel, requestID: id, try decode(DataRequest.self, body))
                 : .response(channel: channel, requestID: id, try decode(DataResponse.self, body))

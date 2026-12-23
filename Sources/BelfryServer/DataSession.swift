@@ -227,8 +227,17 @@ actor DataSession {
         do throws(DataFrame.DecodeError) {
             frame = try DataFrame(decoding: data)
         } catch {
-            if case .unknownType = error { return }
-            await finish(code: 1002, reason: "malformed frame")
+            switch error {
+            case .unknownType: return
+            case .paramsTooDeep(let channel, let requestID):
+                let refusal = DataError(code: .badParams, message: "params nest deeper than \(DataFrame.maxParamsDepth) levels")
+                if let requestID {
+                    answer(channel, requestID, "-", hub.clock.now, .error(refusal))
+                } else {
+                    refuse(channel, nil, refusal)
+                }
+            case .empty, .truncated, .malformed: await finish(code: 1002, reason: "malformed frame")
+            }
             return
         }
         switch frame {

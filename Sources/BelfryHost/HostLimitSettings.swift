@@ -29,7 +29,7 @@ public struct HostLimitSettings: Codable, Sendable, Equatable {
     /// The file's settings; none when it is missing. Throws when it can't be read or decoded.
     public static func load(from url: URL) throws -> HostLimitSettings {
         guard FileManager.default.fileExists(atPath: url.path) else { return HostLimitSettings() }
-        return try JSONDecoder().decode(HostLimitSettings.self, from: Data(contentsOf: url))
+        return try JSONDecoder().decodeUntrusted(HostLimitSettings.self, from: Data(contentsOf: url))
     }
 
     public func save(to url: URL) throws {
