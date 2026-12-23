@@ -112,7 +112,10 @@ public protocol PTYProvider: Sendable {
     /// the request's labels, tags (`TerminalTags.normalized`), description, kind and controller policy. Generates the
     /// process's secrets (`ProcessSecrets.generate()`), puts the ones in `exportSecrets` and
     /// `BELFRY_TERMINAL_ID` in its environment, keeps them for `secrets(for:)`, and returns them
-    /// only here. Throws `conflict` for a kind it can't host. Never logs secrets.
+    /// only here. Throws `conflict` for a kind it can't host. Never logs secrets. When
+    /// `typesInput`, writes `request.input` to the PTY once, after the terminal's first output (or
+    /// a fallback bound when it prints nothing), never before and never in place of the shell;
+    /// never logs it.
     func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal
     func terminate(_ id: String, by client: ClientIdentity) async throws
     /// Drops an exited terminal's record. Throws `conflict` while it is still running.
@@ -186,6 +189,10 @@ public protocol PTYProvider: Sendable {
     /// True when terminals carry `TerminalInfo.number`, so the server advertises
     /// `ServerCapability.terminalNumbers`. The default is false.
     var numbersTerminals: Bool { get }
+    /// True when `create` types `CreateTerminalRequest.input`, so the server advertises
+    /// `ServerCapability.terminalsInput`; otherwise the server refuses a create with `input`.
+    /// The default is false.
+    var typesInput: Bool { get }
 }
 
 extension PTYProvider {
@@ -224,6 +231,8 @@ extension PTYProvider {
     public var releasesControl: Bool { false }
 
     public var numbersTerminals: Bool { false }
+
+    public var typesInput: Bool { false }
 }
 
 /// Answers `GET /v1/terminals/{id}` and `POST /v1/terminals/status` from a provider's list and

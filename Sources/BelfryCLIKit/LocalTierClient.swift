@@ -9,6 +9,11 @@ import Foundation
 public protocol LocalTierClient: Sendable {
     func terminals(labels: [String: String]) async throws -> [TerminalInfo]
     func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal
+    /// `POST /v1/terminals/batch` (issue 0185): up to 16 creates with the server's shell for one
+    /// token of the create rate. Items without a `purpose` are `agent`; send `interactive` for a
+    /// person's shells (a Project's Tabs). Throws `LocalTierError.unsupported` when the server has
+    /// no such route.
+    func createBatch(_ request: BatchCreateTerminalsRequest) async throws -> BatchCreateTerminalsResponse
     func terminate(_ id: String) async throws
     func forget(_ id: String) async throws
     func signal(_ id: String, _ signal: Int32, secret: String?) async throws
@@ -68,6 +73,9 @@ public protocol LocalTierClient: Sendable {
 /// Clients that predate a route answer it as unsupported.
 extension LocalTierClient {
     public func serverStatus() async throws -> BelfryStatusReport { throw Self.unsupported }
+    public func createBatch(_ request: BatchCreateTerminalsRequest) async throws -> BatchCreateTerminalsResponse {
+        throw LocalTierError.unsupported(ServerCapability.terminalsBatch)
+    }
     public func pairingState(waitingUnlessChangedFrom known: [String]?) async throws -> LocalPairingState { throw Self.unsupported }
     public func openPairing(seconds: Int?) async throws -> LocalPairingState { throw Self.unsupported }
     public func closePairing() async throws { throw Self.unsupported }

@@ -46,6 +46,11 @@ public actor ShellProvider: LocalPTYProvider {
         /// How far a running terminal's activity may run ahead of its record before the record is
         /// rewritten (issue 0113): bounds both disk writes and how stale a `lost` record's times are.
         public var recordActivityInterval: TimeInterval = 300
+        /// How long after the spawn `CreateTerminalRequest.input` is typed when the terminal has
+        /// printed nothing yet (issue 0185); normally it is typed after the first output.
+        public var typedInputFallback: Duration = .seconds(2)
+        /// The clock for `typedInputFallback`.
+        public var typedInputClock: any DataClock = ContinuousDataClock()
 
         public init(shell: String, loginShell: Bool, environment: [String: String], homeDirectory: String,
                     scrollbackLimit: Int = 1 << 20, terminateGrace: Duration = .seconds(2),
@@ -126,6 +131,10 @@ public actor ShellProvider: LocalPTYProvider {
         var quietWait: Task<Void, Never>?
         /// Samples every interval while a client is attached.
         var ticker: Task<Void, Never>?
+        /// `CreateTerminalRequest.input` not typed yet, and the wait that types it when nothing
+        /// is printed. Never logged.
+        var pendingInput: Data?
+        var inputFallback: Task<Void, Never>?
 
         mutating func stopSampling() {
             quietWait?.cancel()
@@ -195,9 +204,40 @@ public actor ShellProvider: LocalPTYProvider {
                                 tags: TerminalTags.normalized(request.tags), description: request.description, kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .interactive,
                                 foregroundPid: process.pid, number: number)
-        start(Session(info: info, process: process, secrets: secrets, grid: grid))
+        start(Session(info: info, process: process, secrets: secrets, grid: grid,
+                      pendingInput: request.input.map { Data($0.utf8) }))
+        if request.input != nil { sessions[id]?.inputFallback = typeInputWhenSilent(id) }
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)
+    }
+
+    public nonisolated var typesInput: Bool { true }
+
+    /// Types the pending input `typedInputFallback` after the spawn if no output came first.
+    private func typeInputWhenSilent(_ id: String) -> Task<Void, Never> {
+        let clock = configuration.typedInputClock
+        let deadline = clock.now + configuration.typedInputFallback
+        return Task {
+            do {
+                try await clock.sleep(until: deadline)
+            } catch {
+                return
+            }
+            guard var session = sessions[id] else { return }
+            session.inputFallback = nil
+            Self.typePendingInput(&session)
+            sessions[id] = session
+        }
+    }
+
+    /// Writes the pending input once, as if typed, while the terminal runs.
+    private static func typePendingInput(_ session: inout Session) {
+        session.inputFallback?.cancel()
+        session.inputFallback = nil
+        guard let input = session.pendingInput else { return }
+        session.pendingInput = nil
+        guard session.info.state == .running else { return }
+        session.process?.write(input)
     }
 
     /// The lowest number no listed terminal holds (issue 0143).
@@ -812,6 +852,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.outputAt = configuration.processSampling.clock.now
             if session.quietWait == nil, !handingOff { session.quietWait = waitForQuiet(id) }
             send(.output(bytes), to: Array(session.attachments.keys), in: &session)
+            if session.pendingInput != nil { Self.typePendingInput(&session) }
             if let title = TitleScanner.lastTitle(in: bytes), title != session.info.title {
                 session.info.title = title
                 send(.metadata(TerminalMetadata(title: title)), to: Array(session.attachments.keys), in: &session)
@@ -824,6 +865,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.ending = nil
             session.stopSampling()
             session.info.state = .exited(code: code)
+            Self.typePendingInput(&session)
             let runtime = UInt64(max(0, Date().timeIntervalSince(session.info.createdAt)) * 1000)
             for attachment in session.attachments.values {
                 attachment.outlet.yield(.exited(code: code, runtimeMilliseconds: runtime))

@@ -371,6 +371,7 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `PATCH /v1/terminals/{id}/tags` with `{"add": [...], "remove": [...]}` | `200 {"tags": [...]}`, the full new set; own terminals with `controlOwn` (`409` otherwise, `404` when hidden); `400` for an invalid tag or more than 32; see "Clients and tags" |
 | `PATCH /v1/terminals/{id}/description` with `{"description": "..." \| null}` | `200 {"description": "..." \| null}`; null clears. The same permission as the tags PATCH (`409` / `404`); `409 terminal <id> has exited` once ended; `400` for an invalid description or a body without the key; see "Descriptions" |
 | `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` and `usage`; `400 working directory not found` when `workingDirectory` isn't a directory on the server (no fallback to home; omit it for home); `429` / `503` when a limit refuses it (see "Limits") |
+| `POST /v1/terminals/batch` with `{"terminals": [CreateTerminalRequest...]}` | `201 {"results": [...], "usage": {...}}`: 1 to 16 creates for one create-rate token, a result per item in order; see "Batch create" |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
 | `GET /v1/terminals/{id}/output[?lines=N\|bytes=N][&format=text\|raw]` | recent output without attaching (see "Output reads"); gated like an observer attach (`404` when hidden) |
@@ -415,7 +416,8 @@ added; treat one you don't know by its status.
 `pixelHeight`, `labels` (default empty), `kind` (`terminal` default, `pipe`), `controllerPolicy`
 (`any` default, `creatorOnly`), `exportSecrets` (`[status]` default; see "Agent processes"), `purpose`
 (`interactive` or `agent`; omitted takes the server's default, see "Limits"), `client` (the
-creating app's name) and `tags` (see "Clients and tags"), and `description` (see "Descriptions").
+creating app's name) and `tags` (see "Clients and tags"), `description` (see "Descriptions"), and
+`input` (text typed into the shell once it is ready; see "Batch create").
 Every new field may be omitted. Remote clients never send argv or environment: the server builds
 the spawn environment (see "Local tier").
 
@@ -1205,6 +1207,80 @@ tier (same path). The browser UI doesn't serve it.
   `BelfryClient.output(_:lines:bytes:format:) -> TerminalOutputResult` (`.text` or `.raw`; token
   need `signedIn`); `LocalTierClient.output(_:_:)` (BelfryCLIKit).
 
+## Batch create (issue 0185)
+
+`POST /v1/terminals/batch` on the device API and on the local tier (the public create shape, with
+the provider's shell; there is no verbatim local batch). Needs `ServerCapability.terminalsBatch`
+(`terminals.batch`); an older server answers the route 404 (`LocalTierError.unsupported` from the
+local client).
+
+- **Request:** `{"terminals": [CreateTerminalRequest, ...]}` (`BatchCreateTerminalsRequest`), 1 to
+  16 items. Each item is a whole create request, so `labels`, `tags`, `client`, `description`,
+  `purpose` and `input` all apply; an item without `purpose` takes the route's default
+  (`interactive` on the device API, `agent` on the local tier). On the device API the caller needs
+  the create permission, as for a single create.
+- **Checked up front, refused whole:** a body that isn't JSON, 0 or more than 16 items, or any item
+  a single create would refuse as invalid (labels, tags, client, description, `input`), is
+  `400 invalid_request` naming the item (`terminals[2]: input must be 1 to 4096 bytes`); `input` on
+  a server whose provider can't type it is `409 conflict` (`terminals[0]: this server can't type
+  input into a terminal`). Nothing is created and no token is spent.
+- **Rate, then each item:** with no token left in the creator's or the server's bucket the whole
+  batch is `429 create rate limit` with `Retry-After`, as a single create. Otherwise the items are
+  created in order, with no other create in between. Each must pass the active, agent and server
+  limits counted after the items before it; one that doesn't gets the usual limit refusal as its
+  result and the rest go on (so a later `interactive` item can still fit after a refused `agent`
+  one). The batch spends one token of each bucket when its first item passes; a batch whose
+  every item is refused spends none. **Nothing is rolled back**: what was created stays running
+  whatever happens to later items. (Chosen over an up-front check of the whole batch so a client
+  gets every shell that fits and can retry only the rest.)
+- **Response:** `201` whenever the batch was attempted, even if every item failed:
+
+  ```json
+  {"results": [
+     {"index": 0, "status": 201, "terminal": {CreatedTerminal without usage}},
+     {"index": 1, "status": 429, "error": {"error": "terminal limit reached", "code": "limit_reached",
+                                          "limit": 64, "active": 64, "scope": "device", "usage": {...}}},
+     {"index": 2, "status": 500, "error": {"error": "...", "code": "spawn_failed"}}],
+   "usage": {TerminalUsage after the batch}}
+  ```
+
+  `results` is in request order. `status` is what a single create of that item would have
+  answered; `error` is the body it would have carried (an `ErrorBody`, which for a limit refusal is
+  the full `BelfryLimitRefusal` body, decoded as `BatchCreateResult.refusal`). Each created
+  terminal carries its own `secrets`; its `usage` is omitted, and the creator's usage after the
+  batch is the top-level `usage`.
+- **Clients:** `BelfryClient.createBatch([CreateTerminalRequest])` and
+  `LocalTierClient.createBatch(BatchCreateTerminalsRequest)` return `BatchCreateTerminalsResponse`
+  (`created` lists the terminals made); a rate refusal throws as a single create's does. In process:
+  `LocalTier.createBatch(_:for:)`, or `TerminalBatch.create(_:defaultPurpose:for:provider:limiter:)`
+  (BelfryServer), which the routes and a Project's start (issue 0186) share.
+- **Logging:** one line per batch (`batch create: 3 of 4 created`), plus the provider's usual line
+  per terminal and the usual line per limit refusal. Never `input`, argv or environment.
+
+### Typed input (`input`)
+
+`CreateTerminalRequest.input` (single creates and batch items alike) is UTF-8 text the server
+writes to the new terminal's PTY **once**, as if typed, after the shell has started. It is never
+run in place of the shell, never passed as `-c`, never stored in `TerminalInfo` or records, and
+never logged. 1 to 4096 bytes (`CreateTerminalRequest.maxInputBytes`); include the trailing newline
+to run it (`"make test\n"`). Needs `ServerCapability.terminalsInput` (`terminals.input`), listed
+only when the provider types input (`PTYProvider.typesInput`; `ShellProvider` does). A server
+without the token ignores `input`; a server with the token whose provider can't type input refuses
+the create with `409 conflict`, so the text is never silently dropped.
+
+- **When it is typed ("ready"):** right after the terminal's **first output** (the prompt, or
+  whatever the login profile prints first), in the same step that sends that output to attached
+  clients. A shell that prints nothing gets it `typedInputFallback` (2 s) after the spawn
+  (`ShellProvider.Configuration.typedInputFallback`, clocked by `typedInputClock`). It is never
+  typed before the spawn, and never after the terminal ends. What the shell has not read yet waits
+  in the PTY's input queue, so the command runs once the shell reads its first line, even when
+  the profile is still running when the text is written. When the profile prints before the
+  shell's line editor starts, the kernel echoes the typed text once early and the editor may show
+  it again at its prompt; the command still runs once.
+- **For Project Tabs (issue 0186):** create the Tab's login shell with no `command`, the Tab's
+  folder as `workingDirectory` (the Project's `folder` plus the Tab's relative `folder`; `~`
+  expands on the host), `purpose: interactive`, and the Tab's command plus `\n` as `input`.
+
 ## Agent processes
 
 Built and tested (issue 0010), from `../Batty/docs/design/agent-ptys-agora-belfry.md` and
@@ -1388,6 +1464,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `GET /v1/terminals[?label=k=v...][&tag=name...][&client=name]` | → `[TerminalInfo]` (every process; never secrets) | |
 | `GET /v1/terminals/{id}/output?...` | → `TerminalOutput` or raw bytes (see "Output reads") | every process |
 | `POST /v1/terminals` | `CreateTerminalRequest` → `201 CreatedTerminal` | the provider's shell, as the caller |
+| `POST /v1/terminals/batch` | `BatchCreateTerminalsRequest` (≤ 512 KiB) → `201 BatchCreateTerminalsResponse` | as `POST /v1/terminals`, 1-16 items for one create-rate token; see "Batch create" |
 | `DELETE /v1/terminals/{id}` | → 204 | anyone (ending is never gated) |
 | `POST /v1/terminals/{id}/forget` | → 204, 409 while running | |
 | `POST /v1/local/terminals` | `LocalCreateRequest` (≤ 1 MiB) → `201 CreatedTerminal` | verbatim argv/env/cwd, client-chosen `id`, `clientMetadata` |
@@ -1623,6 +1700,13 @@ Every create through `BelfryServer`, `BelfryLocalServer` and the browser UI goes
 - **Create rate:** a token bucket per creator, 6 per minute with a burst of 3, and one for the whole
   server, 30 per minute with a burst of 10. A create spends one token from each, only once the
   active limits pass; refused creates spend none. Tokens are not refunded when the provider fails.
+  A batch create (`POST /v1/terminals/batch`, issue 0185) of up to 16 is **one** create: it spends
+  one token from each bucket, when its first item passes the active limits. The active,
+  agent and server limits still apply to each item, counted after the items before it; see
+  "Batch create".
+- **Project Tabs are `interactive`.** A client that opens a person's shells (a Project's Tabs, the
+  future `belfry project open`) sends `purpose: interactive` on each create or batch item, so the
+  agent cap of 16 doesn't apply; on the local tier an omitted purpose is `agent`.
 - **Observers:** at most 8 per terminal (the controller doesn't count). A further observer attach
   is refused like other stream refusals: one `error("terminal <id> already has 8 observers")`
   frame, then close 1008 (the 409 class). Controller attaches are never refused by it. The provider
@@ -2463,6 +2547,20 @@ revision of https://github.com/brennanMKE/Belfry.
   nothing else changes, and no released client writes there yet. Source: additive. **Batty
   changes:** write host Projects with `BelfryProject` and send its `summary`; keep Batty-only
   settings under `extensions.batty`.
+
+- 2026-12-22 (#0185): batch create and typed input, see "Batch create". New: `POST
+  /v1/terminals/batch` on the device API and the local tier (`BelfryPaths.terminalsBatch`,
+  `BatchCreateTerminalsRequest`, `BatchCreateTerminalsResponse`, `BatchCreateResult`), one
+  create-rate token per batch of up to 16 with per-item results and no rollback;
+  `CreateTerminalRequest.input`, typed after the shell's first output (or a 2 s fallback);
+  `ServerCapability.terminalsBatch` (`terminals.batch`) and `terminalsInput` (`terminals.input`);
+  `PTYProvider.typesInput` (default false); `TerminalLimiter.createBatch`, `TerminalBatch.create`,
+  `LocalTier.createBatch`; `BelfryClient.createBatch`, `LocalTierClient.createBatch` (with a
+  default that throws `unsupported`); `ShellProvider.Configuration.typedInputFallback` and
+  `typedInputClock`. Wire: additive (a new route, a new optional field, two capability tokens);
+  older servers answer the route 404 and ignore `input`. Source: additive. **Batty changes:**
+  open several shells with one batch (check `terminals.batch`), send `purpose: interactive` for a
+  Project's Tabs, and put a Tab's command in `input` (check `terminals.input`), never in `command`.
 
 ## Later: multiplexed connection
 

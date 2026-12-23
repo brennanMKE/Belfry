@@ -302,6 +302,17 @@ public struct BelfryLocalServer: Sendable {
                     return try BelfryServer.json(created, status: .created)
                 }
             }
+            POST(BelfryPaths.terminalsBatch) { request, context in
+                try await Self.respond {
+                    let client = try Self.client(request)
+                    let batch: BatchCreateTerminalsRequest = try await Self.body(request, limit: TerminalBatch.maxBodyBytes)
+                    let response = try await tier.createBatch(batch, for: client)
+                    for created in response.created {
+                        await agentCreated.record(created, by: context.connection.peerCredentials?.pid, provider: provider)
+                    }
+                    return try BelfryServer.json(response, status: .created)
+                }
+            }
             DELETE("\(BelfryPaths.terminals)/:id") { request, context in
                 try await Self.respond {
                     try await tier.terminate(try Self.id(context), by: try Self.client(request))

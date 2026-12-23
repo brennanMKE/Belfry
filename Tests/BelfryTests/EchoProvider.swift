@@ -16,6 +16,8 @@ actor EchoProvider: LocalPTYProvider {
         var outputOffset: UInt64 = 0
         var attachments: [UUID: EchoAttachment] = [:]
         var controller: UUID?
+        /// `CreateTerminalRequest.input`, typed (echoed) after the first output, as a shell would.
+        var pendingInput: Data?
     }
 
     private var terminals: [String: Terminal] = [:]
@@ -107,7 +109,7 @@ actor EchoProvider: LocalPTYProvider {
                                 tags: TerminalTags.normalized(request.tags), description: request.description, kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .interactive)
         let secrets = ProcessSecrets.generate()
-        terminals[id] = Terminal(info: info, secrets: secrets)
+        terminals[id] = Terminal(info: info, secrets: secrets, pendingInput: request.input.map { Data($0.utf8) })
         return CreatedTerminal(terminal: info, secrets: secrets)
     }
 
@@ -153,8 +155,15 @@ actor EchoProvider: LocalPTYProvider {
         append(bytes, to: &terminal)
         terminal.info.lastOutputAt = Date()
         for attachment in terminal.attachments.values { attachment.continuation.yield(.output(bytes)) }
+        if let input = terminal.pendingInput {
+            terminal.pendingInput = nil
+            append(input, to: &terminal)
+            for attachment in terminal.attachments.values { attachment.continuation.yield(.output(input)) }
+        }
         terminals[id] = terminal
     }
+
+    nonisolated var typesInput: Bool { true }
 
     func terminate(_ id: String, by client: ClientIdentity) async throws {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }

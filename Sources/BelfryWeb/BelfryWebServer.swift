@@ -157,7 +157,7 @@ public struct BelfryWebServer: Sendable {
                 guard await auth.isSignedIn(cookieHeader: Web.cookie(request)) else { return try Web.unauthorized() }
                 guard var body = try await Web.decode(CreateTerminalRequest.self, request) else { return try Web.badRequest() }
                 do {
-                    try BelfryServer.validate(body)
+                    try BelfryServer.validate(body, for: provider)
                     body.purpose = .interactive
                     let create = body
                     let created = try await limiter.create(.interactive, for: client, in: provider) {

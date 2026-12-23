@@ -398,7 +398,8 @@ public struct BelfryServer: Sendable {
             + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
             + (provider.numbersTerminals ? [ServerCapability.terminalNumbers] : [])
             + (provider.releasesControl ? [ServerCapability.terminalRelease] : [])
-            + [ServerCapability.openLink, ServerCapability.clientRequests]
+            + [ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch]
+            + (provider.typesInput ? [ServerCapability.terminalsInput] : [])
     }
 
     func makeRouter() throws -> Router {
@@ -449,7 +450,7 @@ public struct BelfryServer: Sendable {
                 do {
                     let caller = try caller(context)
                     try caller.checkCreate()
-                    try Self.validate(create)
+                    try Self.validate(create, for: provider)
                     let purpose = create.purpose ?? .interactive
                     create.purpose = purpose
                     let identity = caller.identity, request = create
@@ -457,6 +458,27 @@ public struct BelfryServer: Sendable {
                         try await provider.create(request, for: identity)
                     }
                     return try Self.json(created, status: .created)
+                } catch {
+                    return try Self.failure(error)
+                }
+            }
+            POST(BelfryPaths.terminalsBatch) { request, context in
+                let bytes: [UInt8]
+                do {
+                    let body = try await request.body.collect(upTo: TerminalBatch.maxBodyBytes)
+                    bytes = body.withReadableSpan { span in (0..<span.count).map { span[$0] } }
+                } catch {
+                    return try Self.json(ErrorBody(error: "request body too large", code: BelfryErrorCode.tooLarge), status: HTTPStatus(code: 413))
+                }
+                guard let batch = try? BelfryJSON.decoder().decode(BatchCreateTerminalsRequest.self, from: Data(bytes)) else {
+                    return try Self.json(ErrorBody(error: "invalid request body", code: BelfryErrorCode.invalidRequest), status: .badRequest)
+                }
+                do {
+                    let caller = try caller(context)
+                    try caller.checkCreate()
+                    let response = try await TerminalBatch.create(batch, defaultPurpose: .interactive, for: caller.identity,
+                                                                  provider: provider, limiter: limiter)
+                    return try Self.json(response, status: .created)
                 } catch {
                     return try Self.failure(error)
                 }
@@ -955,15 +977,7 @@ public struct BelfryServer: Sendable {
             logger.error("\(LogText.refused(500, "\(error)"), privacy: .public)")
             return try json(ErrorBody(error: "\(error)", code: BelfryErrorCode.internal), status: HTTPStatus(code: 500))
         }
-        let status = switch error {
-        case .notFound: 404
-        // Never 403: over a client-certificate connection, Apple's URL loading reports any 403
-        // as NSURLErrorClientCertificateRequired (-1206) and drops the body.
-        case .notPermitted, .conflict, .controlled: 409
-        case .spawnFailed: 500
-        case .invalidRequest: 400
-        case .refused(let refusal): refusal.reason == StreamRefusalReason.offsetsUnsupported ? 409 : 400
-        }
+        let status = status(for: error)
         logger.notice("\(LogText.refused(status, message(for: error)), privacy: .public)")
         return try json(ErrorBody(error: message(for: error), code: code(for: error)), status: HTTPStatus(code: status))
     }
@@ -975,6 +989,18 @@ public struct BelfryServer: Sendable {
             response.headers.append(name: "Retry-After", value: "\(seconds)")
         }
         return response
+    }
+
+    static func status(for error: PTYProviderError) -> Int {
+        switch error {
+        case .notFound: 404
+        // Never 403: over a client-certificate connection, Apple's URL loading reports any 403
+        // as NSURLErrorClientCertificateRequired (-1206) and drops the body.
+        case .notPermitted, .conflict, .controlled: 409
+        case .spawnFailed: 500
+        case .invalidRequest: 400
+        case .refused(let refusal): refusal.reason == StreamRefusalReason.offsetsUnsupported ? 409 : 400
+        }
     }
 
     static func code(for error: PTYProviderError) -> String {
@@ -1003,6 +1029,13 @@ public struct BelfryServer: Sendable {
         if let problem = TerminalLabels.problem(with: request.labels) { throw .invalidRequest(problem) }
         if let problem = request.clientAndTagsProblem { throw .invalidRequest(problem) }
         if let problem = request.description.flatMap(TerminalDescription.problem(with:)) { throw .invalidRequest(problem) }
+        if let problem = request.inputProblem { throw .invalidRequest(problem) }
+    }
+
+    /// `validate(_:)`, then refuses `input` when `provider` can't type it, so it is never dropped.
+    public static func validate(_ request: CreateTerminalRequest, for provider: any PTYProvider) throws(PTYProviderError) {
+        try validate(request)
+        if request.input != nil, !provider.typesInput { throw .conflict("this server can't type input into a terminal") }
     }
 
     /// The `GET /v1/terminals` filters in a query (`TerminalFilter`).

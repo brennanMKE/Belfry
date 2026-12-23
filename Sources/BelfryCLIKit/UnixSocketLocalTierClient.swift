@@ -69,6 +69,13 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try Self.decode(try await send(.post, BelfryLocalPaths.terminals, body: request))
     }
 
+    public func createBatch(_ request: BatchCreateTerminalsRequest) async throws -> BatchCreateTerminalsResponse {
+        let data = try BelfryJSON.encoder().encode(request)
+        let http = HTTPClientRequest(method: .post, path: BelfryPaths.terminalsBatch, headers: headers(secret: nil, json: true),
+                                     body: .bytes(ByteBuffer(bytes: data)))
+        return try Self.decode(try await exchangeResponse(http, id: nil, missingRoute: .unsupported(ServerCapability.terminalsBatch)).0)
+    }
+
     public func terminate(_ id: String) async throws {
         _ = try await send(.delete, BelfryPaths.terminal(Self.escape(id)), id: id)
     }

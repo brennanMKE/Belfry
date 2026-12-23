@@ -61,6 +61,10 @@ struct InProcessLocalTierClient: LocalTierClient {
         try await Self.map { try await tier.create(request, for: identity) }
     }
 
+    func createBatch(_ request: BatchCreateTerminalsRequest) async throws -> BatchCreateTerminalsResponse {
+        try await Self.map { try await tier.createBatch(request, for: identity) }
+    }
+
     func terminate(_ id: String) async throws {
         try await Self.map { try await tier.terminate(id, by: identity) }
     }

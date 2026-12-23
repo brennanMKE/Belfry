@@ -45,6 +45,10 @@ public enum BelfryPaths {
     /// POST `TerminalStatusRequest`, answered with `TerminalStatusResponse` (issue 0097).
     public static let terminalStatus = "/v1/terminals/status"
 
+    /// POST `BatchCreateTerminalsRequest`, answered with `201 BatchCreateTerminalsResponse` (issue
+    /// 0185). A server without `ServerCapability.terminalsBatch` answers it 404.
+    public static let terminalsBatch = "/v1/terminals/batch"
+
     /// GET answers `TerminalRecordStatus` (issue 0097); DELETE ends the terminal.
     public static func terminal(_ id: String) -> String { "\(terminals)/\(id)" }
     /// POST: drop an exited terminal's record once the client has shown it.
@@ -132,6 +136,14 @@ public enum ServerCapability {
     /// `BelfryLocalPaths.documents` on the local tier, within `ServerInfo.documentLimits`. A
     /// server without it answers the local routes 404 with no `code`.
     public static let documents = "documents"
+    /// `POST /v1/terminals/batch` (`BelfryPaths.terminalsBatch`, issue 0185) on the device API
+    /// and the local tier: up to 16 creates for one create-rate token. A server without it
+    /// answers the route 404.
+    public static let terminalsBatch = "terminals.batch"
+    /// `CreateTerminalRequest.input` is typed into the new terminal once its shell is ready
+    /// (issue 0185). A server without it ignores `input`; one whose provider can't type input
+    /// refuses a create that sends it with `409 conflict`.
+    public static let terminalsInput = "terminals.input"
 }
 
 extension ServerInfo {
@@ -521,11 +533,20 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     public var tags: [String]
     /// See `TerminalDescription` for the rules (issue 0110).
     public var description: String?
+    /// UTF-8 text the server writes to the PTY once, as if typed, when the shell is ready: after
+    /// its first output, or `ShellProvider.Configuration.typedInputFallback` after the spawn when it
+    /// prints nothing (issue 0185). Never run in place of the shell, and never logged. 1 to
+    /// `maxInputBytes` bytes; include the newline to run it. Needs `ServerCapability.terminalsInput`.
+    public var input: String?
+
+    public static let maxInputBytes = 4096
 
     public init(workingDirectory: String? = nil, command: String? = nil, columns: Int = 80, rows: Int = 24,
                 pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:], kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, exportSecrets: [SecretScope] = [.status],
-                purpose: TerminalPurpose? = nil, client: String? = nil, tags: [String] = [], description: String? = nil) {
+                purpose: TerminalPurpose? = nil, client: String? = nil, tags: [String] = [], description: String? = nil,
+                input: String? = nil) {
+        self.input = input
         self.client = client
         self.tags = tags
         self.description = description
@@ -544,7 +565,7 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case workingDirectory, command, columns, rows, pixelWidth, pixelHeight, labels, kind, controllerPolicy, exportSecrets, purpose
-        case client, tags, description
+        case client, tags, description, input
     }
 
     public init(from decoder: any Decoder) throws {
@@ -562,7 +583,15 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
                   purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
                   client: try c.decodeIfPresent(String.self, forKey: .client),
                   tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
-                  description: try c.decodeIfPresent(String.self, forKey: .description))
+                  description: try c.decodeIfPresent(String.self, forKey: .description),
+                  input: try c.decodeIfPresent(String.self, forKey: .input))
+    }
+
+    /// Why `input` is invalid, or nil.
+    public var inputProblem: String? {
+        guard let input else { return nil }
+        let count = input.utf8.count
+        return (1...Self.maxInputBytes).contains(count) ? nil : "input must be 1 to \(Self.maxInputBytes) bytes"
     }
 
     /// Why the client and tags are invalid, or nil.

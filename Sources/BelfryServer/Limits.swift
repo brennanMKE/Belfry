@@ -115,36 +115,74 @@ public actor TerminalLimiter {
         let key = Self.key(client)
         let counts = count(running, for: client, key: key)
         let time = now()
-        if counts.mine >= limits.activePerCreator {
-            throw BelfryLimitRefusal.terminalLimit(limit: limits.activePerCreator, active: counts.mine, scope: .device,
-                                                   usage: usage(counts, key: key, at: time))
-        }
-        if purpose == .agent, counts.agents >= limits.agentPerCreator {
-            throw BelfryLimitRefusal.terminalLimit(limit: limits.agentPerCreator, active: counts.agents, scope: .agent,
-                                                   usage: usage(counts, key: key, at: time))
-        }
-        if counts.server >= limits.activeServer {
-            throw BelfryLimitRefusal.terminalLimit(limit: limits.activeServer, active: counts.server, scope: .server,
-                                                   usage: usage(counts, key: key, at: time))
-        }
-        var bucket = bucket(key, at: time)
-        serverBucket.refill(at: time)
-        guard bucket.tokens >= 1 - TokenBucket.epsilon, serverBucket.tokens >= 1 - TokenBucket.epsilon else {
-            buckets[key] = bucket
-            let wait = max(bucket.secondsUntil(1), serverBucket.secondsUntil(1))
-            throw BelfryLimitRefusal.rateLimited(retryAfterSeconds: max(1, TokenBucket.wholeSeconds(wait)),
-                                                 usage: usage(counts, key: key, at: time))
-        }
-        bucket.tokens -= 1
-        serverBucket.tokens -= 1
-        buckets[key] = bucket
-        pruneBuckets(keeping: key)
+        try checkActive(purpose, counts, limits, key: key, at: time)
+        try checkRate(counts, key: key, at: time)
+        spendToken(key: key, at: time)
         var result = try await create()
         created[result.terminal.id] = (key, purpose)
         result.terminal.purpose = purpose
         let after = Counts(mine: counts.mine + 1, agents: counts.agents + (purpose == .agent ? 1 : 0), server: counts.server + 1)
         result.usage = usage(after, key: key, at: now())
         return result
+    }
+
+    /// One item of `createBatch`: its purpose and the provider's create for it.
+    public struct BatchItem: Sendable {
+        public var purpose: TerminalPurpose
+        public var create: @Sendable () async throws -> CreatedTerminal
+
+        public init(purpose: TerminalPurpose, create: @escaping @Sendable () async throws -> CreatedTerminal) {
+            self.purpose = purpose
+            self.create = create
+        }
+    }
+
+    /// Creates `items` in order as one create (issue 0185). The rate is checked first: with no
+    /// token the whole batch throws `rateLimited` and nothing is created. Each item then passes
+    /// the active limits on its own, counted after the items before it; one that doesn't gets its
+    /// `terminalLimit` refusal as its result and the rest go on. One token of the creator's and
+    /// the server's rate is spent, when the first item passes its limits; a batch whose every
+    /// item is refused spends none. Nothing created is rolled back. Results have no `usage`; the
+    /// creator's usage after the batch is returned beside them. No other create runs in between.
+    public func createBatch(_ items: [BatchItem], for client: ClientIdentity, in provider: any PTYProvider) async throws
+        -> (results: [Result<CreatedTerminal, any Error>], usage: TerminalUsage) {
+        await acquire()
+        defer { release() }
+        let key = Self.key(client)
+        let first = count(await provider.terminals().filter { $0.state == .running }, for: client, key: key)
+        do {
+            try checkRate(first, key: key, at: now())
+        } catch let refusal as BelfryLimitRefusal {
+            BelfryServer.logger.notice("\(LogText.limitHit(refusal, client: client.creator), privacy: .public)")
+            throw refusal
+        }
+        var spent = false
+        var results: [Result<CreatedTerminal, any Error>] = []
+        for item in items {
+            let counts = count(await provider.terminals().filter { $0.state == .running }, for: client, key: key)
+            do {
+                try checkActive(item.purpose, counts, limits, key: key, at: now())
+            } catch let refusal as BelfryLimitRefusal {
+                BelfryServer.logger.notice("\(LogText.limitHit(refusal, client: client.creator), privacy: .public)")
+                results.append(.failure(refusal))
+                continue
+            }
+            if !spent {
+                spendToken(key: key, at: now())
+                spent = true
+            }
+            do {
+                var result = try await item.create()
+                created[result.terminal.id] = (key, item.purpose)
+                result.terminal.purpose = item.purpose
+                result.usage = nil
+                results.append(.success(result))
+            } catch {
+                results.append(.failure(error))
+            }
+        }
+        let after = count(await provider.terminals().filter { $0.state == .running }, for: client, key: key)
+        return (results, usage(after, key: key, at: now()))
     }
 
     /// `client`'s usage now.
@@ -160,6 +198,41 @@ public actor TerminalLimiter {
         var mine: Int
         var agents: Int
         var server: Int
+    }
+
+    private func checkActive(_ purpose: TerminalPurpose, _ counts: Counts, _ limits: TerminalLimits, key: String,
+                             at time: Date) throws(BelfryLimitRefusal) {
+        if counts.mine >= limits.activePerCreator {
+            throw .terminalLimit(limit: limits.activePerCreator, active: counts.mine, scope: .device,
+                                 usage: usage(counts, key: key, at: time))
+        }
+        if purpose == .agent, counts.agents >= limits.agentPerCreator {
+            throw .terminalLimit(limit: limits.agentPerCreator, active: counts.agents, scope: .agent,
+                                 usage: usage(counts, key: key, at: time))
+        }
+        if counts.server >= limits.activeServer {
+            throw .terminalLimit(limit: limits.activeServer, active: counts.server, scope: .server,
+                                 usage: usage(counts, key: key, at: time))
+        }
+    }
+
+    private func checkRate(_ counts: Counts, key: String, at time: Date) throws(BelfryLimitRefusal) {
+        let bucket = bucket(key, at: time)
+        serverBucket.refill(at: time)
+        guard bucket.tokens >= 1 - TokenBucket.epsilon, serverBucket.tokens >= 1 - TokenBucket.epsilon else {
+            buckets[key] = bucket
+            let wait = max(bucket.secondsUntil(1), serverBucket.secondsUntil(1))
+            throw .rateLimited(retryAfterSeconds: max(1, TokenBucket.wholeSeconds(wait)), usage: usage(counts, key: key, at: time))
+        }
+    }
+
+    private func spendToken(key: String, at time: Date) {
+        var bucket = bucket(key, at: time)
+        serverBucket.refill(at: time)
+        bucket.tokens -= 1
+        serverBucket.tokens -= 1
+        buckets[key] = bucket
+        pruneBuckets(keeping: key)
     }
 
     static func key(_ client: ClientIdentity) -> String {

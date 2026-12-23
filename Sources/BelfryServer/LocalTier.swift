@@ -82,7 +82,7 @@ public struct LocalTier: Sendable {
 
     /// A create with the provider's own shell (`POST /v1/terminals` on the local tier).
     public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
-        try BelfryServer.validate(request)
+        try BelfryServer.validate(request, for: provider)
         var request = request
         let purpose = request.purpose ?? .agent
         request.purpose = purpose
@@ -90,6 +90,14 @@ public struct LocalTier: Sendable {
         return try await limiter.create(purpose, for: client, in: provider) { [provider] in
             try await provider.create(create, for: client)
         }
+    }
+
+    /// A batch of creates with the provider's shell for one token of the create rate (issue
+    /// 0185, `TerminalBatch`). Items without a `purpose` are `agent`, as a single local create is;
+    /// a client opening a person's shells (a Project's Tabs) sends `interactive`.
+    public func createBatch(_ request: BatchCreateTerminalsRequest, for client: ClientIdentity) async throws
+        -> BatchCreateTerminalsResponse {
+        try await TerminalBatch.create(request, defaultPurpose: .agent, for: client, provider: provider, limiter: limiter)
     }
 
     /// `client`'s usage of its limits.
