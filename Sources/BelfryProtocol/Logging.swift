@@ -209,9 +209,10 @@ package enum LogText {
     }
 
     /// A refused request: its status and the message the caller was sent, which never holds a
-    /// token or secret.
+    /// token or secret. The message may quote the caller (a path's id, a body's value), so it
+    /// is kept to one line.
     package static func refused(_ status: Int, _ message: String) -> String {
-        "refused \(status): \(message.prefix(200))"
+        "refused \(status): \(DisplayText.oneLine(String(message.prefix(200))))"
     }
 
     // MARK: Terminals and limits
