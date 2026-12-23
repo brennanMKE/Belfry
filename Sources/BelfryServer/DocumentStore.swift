@@ -89,6 +89,9 @@ public actor DocumentStore {
     static let formatVersion = 1
     static let fileExtension = "json"
 
+    /// The checks Belfry's own collections take: `belfry.projects` holds `BelfryProject`s (0184).
+    public static let standardChecks: [String: DocumentCheck] = [BelfryProject.collection: { BelfryProject.check($0) }]
+
     /// `now` is kept to whole seconds, as it is sent and stored. `checks` are by collection.
     public init(folder: URL?, limits: DocumentLimits = .standard, now: @escaping @Sendable () -> Date = { Date() },
                 log: (@Sendable (String) -> Void)? = nil, checks: [String: DocumentCheck] = [:]) throws {

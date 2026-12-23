@@ -193,7 +193,10 @@ annotate.
   `collectionSize`, `collectionCount`); a server without the store says so. Collections are
   reverse-DNS (`belfry.projects`); ids are 1 to 64 of `A-Z a-z 0-9 - _`. `--json` prints the
   `DocumentList`, `Document` or `DocumentWriteResult`, and for a refusal the `DocumentRefusal`
-  `{error, code, reason?, revision?}`. Wire: docs/batty-integration.md, "Documents".
+  `{error, code, reason?, revision?}`. Wire: docs/batty-integration.md, "Documents". A put to
+  `belfry.projects` must be a Project in Belfry's format whose `id` is the document's, and a
+  `--summary`, if given, must hold what it derives; otherwise exit 1 with the bad field's path
+  (docs/project-format.md).
 - A process's `client` is the CLI's `BELFRY_CLIENT` name (it creates on the local tier, which
   records the caller's name), so `create` has no client flag. Tags follow `[a-z0-9._-]`, 1 to 64
   bytes, at most 32.

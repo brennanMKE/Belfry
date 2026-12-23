@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/brennanMKE/Belfry/docs/project-format.schema.json",
+  "title": "Belfry Project, formatVersion 1",
+  "description": "A saved Project in the belfry.projects collection (issue 0184). Belfry's own checks (BelfryProject.problems) are authoritative; some rules (characters as graphemes, bytes, '..' that escapes, unique Tab ids, extension sizes) can't be stated here. Unknown members are allowed at every level and must be kept by every writer.",
+  "type": "object",
+  "required": ["formatVersion", "id", "name", "folder", "tabs"],
+  "additionalProperties": true,
+  "properties": {
+    "formatVersion": {
+      "description": "1. Additive changes keep it; a breaking change bumps it and readers keep reading 1.",
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "description": "A UUID; also the document's id in belfry.projects.",
+      "type": "string",
+      "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+    },
+    "name": {
+      "description": "1 to 128 characters (grapheme clusters), not only spaces, with no control, line or paragraph separator, or bidirectional formatting characters.",
+      "type": "string",
+      "minLength": 1
+    },
+    "color": {
+      "description": "#RRGGBB.",
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "icon": {
+      "description": "An SF Symbol name, with optional text for clients without SF Symbols.",
+      "type": "object",
+      "required": ["symbol"],
+      "additionalProperties": true,
+      "properties": {
+        "symbol": {
+          "description": "An SF Symbol name: 1 to 64 of a-z, 0-9, '.', '_' and '-'.",
+          "type": "string",
+          "pattern": "^[a-z0-9._-]{1,64}$"
+        },
+        "fallback": {
+          "description": "1 to 4 characters and at most 32 bytes, such as an emoji or initials; the same character rules as name.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "folder": {
+      "description": "The Project's folder on the host: absolute, '~' or '~/...'; at most 4096 bytes, no NUL.",
+      "type": "string",
+      "pattern": "^(/|~$|~/)"
+    },
+    "tabs": {
+      "description": "The Project's terminals, in order.",
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "description": "A UUID set when the Tab is made and never changed; unique in the Project; a run's slot (issue 0186).",
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+          },
+          "title": {
+            "description": "The same rules as name. Absent: the client chooses one.",
+            "type": "string",
+            "minLength": 1
+          },
+          "folder": {
+            "description": "Relative to the Project's folder, with no '..' that leaves it; at most 4096 bytes, no NUL. Absent: the Project's folder.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^/~]"
+          },
+          "command": {
+            "description": "Typed into the Tab's login shell once it starts, never run in its place. 1 to 4096 bytes, no NUL.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "extensions": {
+      "description": "By client name (1 to 64 of a-z, 0-9, '.' and '-'), any JSON value of at most 32 KiB that Belfry never reads.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9.-]{1,64}$" },
+      "additionalProperties": true
+    }
+  }
+}

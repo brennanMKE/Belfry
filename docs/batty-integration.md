@@ -1069,11 +1069,44 @@ outcome, never a body or summary.
 `BelfryLocalServer(documents:)` (BelfryServer). `BelfryHost.documents` and
 `BelfryHost.dataServices(documents:)` (BelfryHost).
 
-**On the Batty side:** keep Projects in `belfry.projects` (0184 will have the server check their
-core fields). Open the `collection` topic while the Projects list is visible; on each snapshot,
+**On the Batty side:** keep Projects in `belfry.projects`, in Belfry's Project format (below). Open the `collection` topic while the Projects list is visible; on each snapshot,
 `get` what changed. Write with `ifRevision` from the last read (or `ifAbsent` to create) and a new
 `writeId` per change, reused only to retry that change; on `conflict`, get the document again and
 ask the user or merge. Show `limit` refusals by their `reason`.
+
+### `belfry.projects` (issue 0184)
+
+Built. The collection holds Projects in Belfry's own format, which docs/project-format.md
+describes (with the JSON Schema `docs/project-format.schema.json`); `BelfryProject` in
+BelfryProtocol reads, checks, writes and summarizes one. The core is what any client needs to
+open the Project's terminals: `formatVersion` (1), `id` (a UUID, also the document id), `name`,
+`color` (`#RRGGBB`), `icon` (`{symbol, fallback?}`: an SF Symbol name and text for clients without
+SF Symbols), `folder` (on the host, absolute or `~/...`) and `tabs` (in order: `id`, a UUID that is
+the Tab's slot in a run; `title`; `folder`, relative to the Project's; `command`, typed into a login
+shell once it starts). Anything else a client needs goes under `extensions.<client>`, opaque to
+Belfry.
+
+- **Checked on every put** to `belfry.projects`, on both tiers, after the JSON and size checks: a
+  body that isn't a valid Project, whose `id` isn't the document id, or with a `summary` that
+  doesn't match the derived one is refused `badParams` (local tier: 400 `invalid_request`) as
+  `not a valid Project: <path>: <what>`, such as `tabs[2].folder: must stay inside the Project's
+  folder`. The value is never quoted. Other collections are unchecked.
+- **Summary.** Send `BelfryProject.summary` (`{name, color?, icon?, folder, tabs}`, `tabs` the
+  number of Tabs, at most 512 bytes with the name and then the folder cut to fit). It is compared
+  by member, not as text. A put may still leave it out.
+- **Unknown members survive.** Read with `BelfryProject(json:)`, change the known fields, write
+  `json`: members it doesn't know, at the top level, in `icon` and in each Tab, are written back
+  as they were read, and so are other clients' `extensions`.
+- **Versions.** Additive changes keep `formatVersion` 1; a breaking change bumps it and servers
+  keep reading 1. A server refuses a version it doesn't know.
+
+**On the Batty side:** write Projects to a host with `BelfryProject`: Batty's `symbol` and
+`customSymbolName` become `icon.symbol`, `customColorHex` (or the palette color's hex) `color`,
+each Tab's `workingDirectory` and `startupCommand` its `folder` and `command`, with a new `id` per
+Tab, kept from then on. The Pane layout tree (by Tab id), backgrounds, theme, palette color,
+mute and Sidebar state go under `extensions.batty`. Never written: `rootPath`, image paths,
+`approvedCommandsHash`, `lastOpenedAt`, `isShared` (Batty #1021, "Fields that refer to the
+client").
 
 ## Close codes
 
@@ -2420,6 +2453,16 @@ revision of https://github.com/brennanMKE/Belfry.
   `revision`; `LocalTier`, `BelfryLocalServer` and `BelfryHost.dataServices` gain defaulted
   `documents` parameters; `LocalTierClient` gains four methods with defaults. **Batty changes:** to
   keep Projects on a host, follow "On the Batty side" under "Documents".
+
+- 2026-12-22 (#0184): the Project format, see "`belfry.projects`" under "Documents" and
+  docs/project-format.md (schema: docs/project-format.schema.json). New: `BelfryProject` (with
+  `Tab`, `Icon`, `Member`, `Problem`) in BelfryProtocol, `DocumentStore.standardChecks` in
+  BelfryServer; belfry-host checks every put to `belfry.projects` and refuses one that isn't a
+  valid Project, names another id, or carries a summary that doesn't match, with `badParams` and
+  the bad field's path. Wire: puts to `belfry.projects` that were taken before may now be refused;
+  nothing else changes, and no released client writes there yet. Source: additive. **Batty
+  changes:** write host Projects with `BelfryProject` and send its `summary`; keep Batty-only
+  settings under `extensions.batty`.
 
 ## Later: multiplexed connection
 

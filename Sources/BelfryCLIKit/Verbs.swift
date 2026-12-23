@@ -215,7 +215,7 @@ public enum Verbs {
                          FlagSpec("write-id", value: "id", "put, delete: this write's id, to retry one whose answer was lost (default: a new one)")],
                  examples: ["belfry documents list belfry.projects",
                             "belfry documents get belfry.projects p1",
-                            #"echo '{"name":"Belfry"}' | belfry documents put belfry.projects p1 --if-absent --summary '{"name":"Belfry"}'"#,
+                            #"echo '{"name":"Belfry"}' | belfry documents put com.example.notes n1 --if-absent --summary '{"name":"Belfry"}'"#,
                             "belfry documents delete belfry.projects p1 --if-revision 4 --json"],
                  changes: false, needsServer: true),
         VerbSpec(name: "handoff", summary: "restart the server in place (same pid), keeping every process; after an update, runs the new build",
@@ -357,6 +357,7 @@ public enum Verbs {
                 "conditional: --if-absent creates, --if-revision N changes or deletes only what you last read; a stale",
                 "write is refused (exit 1) with the current revision and changes nothing. Caps: 64 KiB a document, 256",
                 "documents and 4 MiB a collection, 32 collections. get prints the body; --json prints the whole answer.",
+                "belfry.projects takes only Projects in Belfry's format, with a matching summary (docs/project-format.md).",
             ]
         }
         if verb.name == "status" {

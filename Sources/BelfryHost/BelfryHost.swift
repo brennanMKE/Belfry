@@ -290,7 +290,7 @@ public final class BelfryHost: Sendable {
         shell.environment[BelfryEnvironment.host] = configuration.serverName
         shell.environment[BelfryInstanceRegistry.instanceEnvironment] = configuration.instance
         let records = try Self.loadRecords(configuration, logger: logger)
-        let documents = try DocumentStore(folder: data.appendingPathComponent("documents"))
+        let documents = try DocumentStore(folder: data.appendingPathComponent("documents"), checks: DocumentStore.standardChecks)
         self.documents = documents
         self.records = records
         shell.records = records
