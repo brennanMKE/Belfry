@@ -3141,6 +3141,9 @@ revision of https://github.com/brennanMKE/Belfry.
   nothing new still sends nothing. Wire: one optional field, additive; older servers omit it.
   **Batty changes:** while a diff is open, refetch it when its entry's `fingerprint` differs from
   the one it was fetched under; with no `fingerprint` (an older server), keep today's behavior.
+- 2026-12-22 (#0250): a superproject's `git/1` status is rescanned when a submodule commits,
+  stages or switches without touching its files (its `index`, `HEAD` and refs under
+  `.git/modules/` now count). Wire: no change. **Batty changes:** none.
 
 ## Later: multiplexed connection
 

@@ -149,6 +149,29 @@ final class GitMonitorHarness {
         await harness.stop()
     }
 
+    /// #0250: a commit in a submodule that leaves its files alone changes the superproject's
+    /// status (the submodule has new commits), but writes only under `.git/modules`.
+    @Test func aSuperprojectIsScannedWhenItsSubmoduleCommits() async throws {
+        let fixture = try GitFixture()
+        try fixture.makeRepository()
+        try fixture.home.folder("lib")
+        try fixture.run(["init", "-q", "-b", "main"], in: "lib")
+        fixture.write("lib/a.txt", "lib\n")
+        try fixture.run(["add", "."], in: "lib")
+        try fixture.run(["commit", "-q", "-m", "lib"], in: "lib")
+        try fixture.run(["-c", "protocol.file.allow=always", "submodule", "add", "-q", fixture.real + "/lib", "mod"])
+        try fixture.run(["commit", "-q", "-m", "mod"])
+        let harness = await GitMonitorHarness(fixture, toplevel: fixture.real + "/repo")
+        #expect(try await harness.start().unstaged.totalCount == 0)
+        let writes = try await GitWrites(fixture.real)
+        let committed = try await writes.during { try fixture.run(["commit", "-q", "--allow-empty", "-m", "empty"], in: "repo/mod") }
+        #expect(harness.triggers(committed), "a submodule commit wrote \(committed)")
+        if harness.triggers(committed) {
+            #expect(try await harness.scanAfter(committed).unstaged.entries.map(\.path) == ["mod"])
+        }
+        await harness.stop()
+    }
+
     @Test func anotherWorktreesWorkDoesNotScanALinkedWorktree() async throws {
         let fixture = try GitFixture()
         try fixture.makeRepository()

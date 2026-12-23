@@ -272,7 +272,8 @@ public enum GitWorktreeParser {
 
 /// Which file system changes can change a repository's status: anything in the working tree,
 /// but inside the git folders only `index`, `HEAD`, refs and the operation markers, and the other
-/// worktrees' `HEAD`s, which the worktree list shows. In a linked worktree's common folder only
+/// worktrees' `HEAD`s, which the worktree list shows, and a submodule's `index`, `HEAD` and refs
+/// under `modules/`. In a linked worktree's common folder only
 /// what worktrees share counts (`HEAD`, refs); its `index` and markers are the main worktree's.
 /// Everything else there (objects, logs, lock files, `FETCH_HEAD`) is ignored, so a scan's own
 /// reads and a fetch don't cause rescans.
@@ -291,7 +292,9 @@ public struct GitWatchFilter: Sendable, Equatable {
     }
 
     public func isRelevant(_ path: String) -> Bool {
-        if let inside = Self.relative(path, in: gitDirectory) { return Self.matches(inside, Self.relevantNames) }
+        if let inside = Self.relative(path, in: gitDirectory) {
+            return Self.matches(inside, Self.relevantNames) || Self.isSubmoduleState(inside)
+        }
         if let inside = Self.relative(path, in: commonDirectory) { return Self.matches(inside, Self.sharedNames) }
         return true
     }
@@ -299,6 +302,14 @@ public struct GitWatchFilter: Sendable, Equatable {
     private static func relative(_ path: String, in folder: String) -> Substring? {
         if path == folder { return "" }
         return path.hasPrefix(folder + "/") ? path.dropFirst(folder.count + 1) : nil
+    }
+
+    /// A submodule's `index`, `HEAD` or refs, under `modules/` (nested ones too): they change the
+    /// superproject's status of it.
+    private static func isSubmoduleState(_ inside: Substring) -> Bool {
+        let parts = inside.split(separator: "/")
+        guard parts.first == "modules", !parts.contains("objects") else { return false }
+        return parts.dropFirst(2).contains { relevantNames.contains(String($0)) }
     }
 
     private static func matches(_ inside: Substring, _ names: Set<String>) -> Bool {

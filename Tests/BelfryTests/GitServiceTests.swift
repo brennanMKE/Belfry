@@ -227,6 +227,15 @@ struct GitPorcelainTests {
             #expect(main.isRelevant(path), "\(path)")
         }
         #expect(!main.isRelevant("/r/.git/worktrees/w/index"))
+        // A submodule's state under modules/ is the superproject's too (#0250), but not its objects.
+        for path in ["/r/.git/modules/m/index", "/r/.git/modules/m/HEAD", "/r/.git/modules/m/refs/heads/main",
+                     "/r/.git/modules/a/modules/b/HEAD"] {
+            #expect(main.isRelevant(path), "\(path)")
+        }
+        for path in ["/r/.git/modules/m/objects/aa/bb", "/r/.git/modules/m/index.lock", "/r/.git/modules/m/config",
+                     "/r/.git/modules/m/objects/refs"] {
+            #expect(!main.isRelevant(path), "\(path)")
+        }
     }
 
     @Test func gitIsTheDeveloperFoldersBinaryNeverTheShim() throws {
