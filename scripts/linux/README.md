@@ -129,7 +129,7 @@ systemctl --user reload belfry-host@beta    # the same, through systemd (ExecRel
 ```
 
 `belfry handoff` reports the outcome; `systemctl --user reload` returns at once, so read
-`journalctl --user -u belfry-host@beta` for "handed off: N running and M ended terminals adopted".
+`journalctl --user-unit belfry-host@beta` for "handed off: N running and M ended terminals adopted".
 The host runs the file at the unit's `ExecStart` path, so with no new binary there a reload
 restarts the same build in place. A binary that can't adopt the running host's state (another
 variant, a build without hand-off, not belfry-host) is refused, and the host serves on as it was.
@@ -187,7 +187,7 @@ belfry diagnostics --instance beta   # status, paired devices, limits
 belfry server stop --instance beta   # ends every shell; systemd leaves it stopped
 belfry server start --instance beta  # systemctl --user start belfry-host@beta
 belfry handoff --instance beta       # restart in place, every shell kept (also `server restart`)
-journalctl --user -u belfry-host@beta -f
+journalctl --user-unit belfry-host@beta -f
 ```
 
 Not on Linux yet: the web UI, Bonjour, the host and process data services (only `files/1` is
