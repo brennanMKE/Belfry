@@ -448,7 +448,7 @@ test VM, CI on a shared Mac) need no person, no paired host and no shared state:
 
 ```
 belfry-beta test-server --json [--instance test-NAME] [--temp-dir DIR] [--pairing-seconds N] [--exit-with-stdin]
-                               [--permissions LIST]
+                               [--permissions LIST] [--devices N]
 ```
 
 `belfry test-server` and `belfry-beta test-server` become the `belfry-host` (`belfry-host-beta`)
@@ -467,10 +467,17 @@ beside them (exec, same pid), which runs `belfry-host test-server` itself. It:
   registry knows (configured, built in, or with a folder) is refused, so prod, beta, alpha, gamma
   and every configured instance are out.
 - opens one pairing window at start (300 s by default, `--pairing-seconds` 10 to 86400) whose
-  PIN is printed. The code holds until a wrong PIN is tried (then the next PIN is random and
-  printed nowhere: start another server) or the window ends; a pairing cancelled before a try
-  keeps it. One device pairs per window, as on any server.
-- gives the device that pairs `--permissions` (issue 0217): comma-separated names as `belfry
+  PINs are printed. By default one device pairs, with `pairingCode`, as on any server.
+  `--devices N` (1 to 8, issue 0219) makes N distinct codes (`pairingCodes`, `pairingCodes[0]`
+  is `pairingCode`) and keeps the window open until all N devices paired or it ends. Each code
+  pairs one device, one at a time and in order: a pairing is shown the first code not used yet
+  (PIN pairing is a PAKE, so the server must pick the PIN before it sees a try), so pair the
+  device for `pairingCodes[0]` first, then `pairingCodes[1]`, and so on; a code already used, or
+  one tried out of turn, is a wrong PIN. Wrong tries on the codes share one PIN's tries (3, all
+  codes together): a wrong try burns no code, but once three are spent every code not yet used
+  is retired (later PINs are random and printed nowhere: start another server). The codes hold
+  until then or the window ends; a pairing cancelled keeps them.
+- gives every device that pairs `--permissions` (issue 0217): comma-separated names as `belfry
   devices` prints them (`controlOwn`, `observeOthers`, `observeLocal`, `mcp`, `logs`,
   `controlOthers`), or `none` (or an empty value) for none at all; an unknown name is a usage
   error that names it. Without the flag, the defaults (`controlOwn`, `observeOthers`, `logs`). Only
@@ -479,10 +486,11 @@ beside them (exec, same pid), which runs `belfry-host test-server` itself. It:
 When everything listens it prints one line on stdout. With `--json`, one JSON object, keys sorted:
 
 ```json
-{"address":"127.0.0.1:49274","home":"/private/var/folders/.../T/belfry-test-VmSfGJ","instance":"test-bf9a2dfe","pairingCode":"7199","pairingExpiresAt":"2026-12-23T21:53:57Z","permissions":["controlOwn","observeOthers","logs"],"pid":96389,"pin":"cfdeff36...8d45f3","port":49274,"socket":"/private/var/folders/.../T/belfry-test-VmSfGJ/run/belfry.sock","url":"https://127.0.0.1:49274","variant":"beta","version":"0.4.0"}
+{"address":"127.0.0.1:49274","home":"/private/var/folders/.../T/belfry-test-VmSfGJ","instance":"test-bf9a2dfe","pairingCode":"7199","pairingCodes":["7199"],"pairingExpiresAt":"2026-12-23T21:53:57Z","permissions":["controlOwn","observeOthers","logs"],"pid":96389,"pin":"cfdeff36...8d45f3","port":49274,"socket":"/private/var/folders/.../T/belfry-test-VmSfGJ/run/belfry.sock","url":"https://127.0.0.1:49274","variant":"beta","version":"0.4.0"}
 ```
 
-`pin` is the server's whole key pin (64 hex digits), `pairingCode` the PIN, `permissions` what
+`pin` is the server's whole key pin (64 hex digits), `pairingCode` the PIN, `pairingCodes` every
+device's code in pairing order (one per `--devices`; added by 0219, absent from older servers), `permissions` what
 the paired device gets (`[]` for `none`; added by 0217, absent from older servers), `socket` its local
 tier (give it as `--socket` or `BELFRY_SOCKET`; its shells get it). Nothing else goes to stdout;
 pairing events go to stderr, never with a PIN. It stops on SIGTERM, SIGINT or SIGHUP, and with
@@ -505,6 +513,18 @@ By default the paired device gets the default permissions (`controlOwn`, `observ
 `--permissions observeOthers` is an observe-only device (it lists and reads other devices'
 terminals and is refused create), `--permissions controlOwn,observeLocal` also sees terminals made
 on the local socket, and `--permissions none` is a paired device that may do nothing.
+
+To test two Macs against one server, pass `--devices 2` and pair each with its own client store
+(so its own key), in order:
+
+```
+belfry-beta test-server --json --exit-with-stdin --devices 2 --permissions controlOwn
+BELFRY_CLIENT_HOME=$(mktemp -d) belfry-beta hosts pair <address> --pin <pairingCodes[0]> --key-pin <pin>
+BELFRY_CLIENT_HOME=$(mktemp -d) belfry-beta hosts pair <address> --pin <pairingCodes[1]> --key-pin <pin>
+```
+
+Both devices get the same `--permissions`. With `controlOwn` alone, neither sees, takes or ends a
+terminal the other made.
 
 It holds nothing of the user's, so agents may run it: it is the only server whose pairing window
 opens without a person, and its code only pairs with it. Prod and Beta pairing still need a person

@@ -103,8 +103,11 @@ import Testing
         #expect(line.last == UInt8(ascii: "\n") && line.dropLast().allSatisfy { $0 != UInt8(ascii: "\n") })
         let object = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(Set(object.keys) == ["address", "url", "port", "pin", "socket", "pid", "instance", "home", "pairingCode",
-                                     "pairingExpiresAt", "variant", "version", "permissions"])
+                                     "pairingCodes", "pairingExpiresAt", "variant", "version", "permissions"])
         #expect(ready.permissions == ["controlOwn", "observeOthers", "logs"])
+        #expect(ready.pairingCodes == [ready.pairingCode])
+        #expect(object["pairingCodes"] as? [String] == [ready.pairingCode])
+        #expect(object["pairingCode"] as? String == ready.pairingCode)
         #expect(String(decoding: line, as: UTF8.self).contains("\"socket\":\"\(ready.socket)\""))
 
         let status = try await UnixSocketLocalTierClient(socketPath: ready.socket, client: "tests").serverStatus()
@@ -203,6 +206,37 @@ import Testing
         #expect(throws: HostOptions.ParseError.unknown("--data")) { try TestServerOptions.parse(["--data", "/x"]) }
         #expect(throws: HostOptions.ParseError.help) { try TestServerOptions.parse(["--help"]) }
         #expect(options.permissions == nil)
+        #expect(options.devices == 1)
+    }
+
+    @Test func parsesDevices() throws {
+        #expect(try TestServerOptions.parse(["--devices", "2"]).devices == 2)
+        #expect(try TestServerOptions.parse(["--devices", "1"]).devices == 1)
+        #expect(try TestServerOptions.parse(["--devices", "8"]).devices == 8)
+        for bad in ["0", "9", "-1", "two", ""] {
+            #expect(throws: HostOptions.ParseError.badValue("--devices", bad)) { try TestServerOptions.parse(["--devices", bad]) }
+        }
+        #expect(throws: HostOptions.ParseError.missingValue("--devices")) { try TestServerOptions.parse(["--devices"]) }
+        #expect(TestServerOptions.usage(.beta).contains("--devices N"))
+    }
+
+    @Test func makesOneDistinctCodePerDevice() throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        var options = sandbox.options
+        options.devices = 8
+        let server = try sandbox.make(options)
+        defer { try? server.removeHome() }
+        #expect(server.pairingCodes.count == 8)
+        #expect(Set(server.pairingCodes).count == 8)
+        #expect(server.pairingCodes[0] == server.pairingCode)
+        #expect(server.pairingCodes.allSatisfy { $0.count == 4 && $0.allSatisfy(\.isNumber) })
+        let text = TestServerMain.readyText(
+            TestServerReady(address: "127.0.0.1:1", url: "https://127.0.0.1:1", port: 1, pin: "p", socket: "s", pid: 1, instance: "test-x",
+                            home: "h", pairingCode: "1111", pairingCodes: ["1111", "2222"], pairingExpiresAt: nil, variant: "beta",
+                            version: "0", permissions: nil),
+            cli: "belfry-beta")
+        #expect(text.contains("  pairing codes 1111 2222 (one device each, in this order)\n  permissions"))
     }
 
     @Test func parsesPermissions() throws {
@@ -298,17 +332,90 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: ready.home))
     }
 
-    /// Pairs a client store of the test's own with `running`'s code, as `hosts pair --pin` does.
-    static func pairClient(_ running: Running, in sandbox: Sandbox) async throws -> BelfryClient {
+    /// `hosts pair --pin code` from a client store (so a key) of its own, `client-<name>`.
+    static func pair(_ running: Running, in sandbox: Sandbox, code: String, name: String = "ci-runner") async -> CLIOutput {
         let ready = running.ready
-        let clientHome = sandbox.root.appendingPathComponent("client")
-        let context = CLIContext(environment: ["BELFRY_CLIENT_HOME": clientHome.path], variant: .beta,
-                                 localHostName: { "ci-runner" }, remote: RemoteRunner())
-        let paired = await BelfryCLI.run(["hosts", "pair", ready.address, "--pin", ready.pairingCode, "--key-pin", ready.pin],
-                                         context: context)
+        let context = CLIContext(environment: ["BELFRY_CLIENT_HOME": sandbox.root.appendingPathComponent("client-\(name)").path],
+                                 variant: .beta, localHostName: { name }, remote: RemoteRunner())
+        return await BelfryCLI.run(["hosts", "pair", ready.address, "--pin", code, "--key-pin", ready.pin], context: context)
+    }
+
+    /// Pairs a client store of the test's own with `running`'s code, as `hosts pair --pin` does.
+    static func pairClient(_ running: Running, in sandbox: Sandbox, code: String? = nil, name: String = "ci-runner") async throws
+        -> BelfryClient {
+        let ready = running.ready
+        let paired = await pair(running, in: sandbox, code: code ?? ready.pairingCode, name: name)
         #expect(paired.exitCode == .ok, "\(paired.stderr)")
-        let identity = try BelfryClientStore(folder: clientHome).identity(name: "ci-runner")
+        let identity = try BelfryClientStore(folder: sandbox.root.appendingPathComponent("client-\(name)")).identity(name: name)
         return BelfryClient(baseURL: try #require(URL(string: ready.url)), serverPin: KeyPin(hex: ready.pin), identity: identity)
+    }
+
+    /// `--devices 2` (issue 0219): two clients with keys of their own pair with the two codes, in
+    /// order, both with `--permissions`; a used code pairs nothing more; then, as Batty's loop
+    /// checks, the controlOwn-only device B can't reach the terminal device A made.
+    @Test func twoDevicesPairWithTheirOwnCodes() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        var options = sandbox.options
+        options.devices = 2
+        options.permissions = [.controlOwn]
+        let running = try await Running.start(try sandbox.make(options))
+        let ready = running.ready
+        let codes = try #require(ready.pairingCodes)
+        #expect(codes.count == 2 && codes[0] == ready.pairingCode && codes[0] != codes[1])
+        let object = try #require(try JSONSerialization.jsonObject(with: try ready.jsonLine()) as? [String: Any])
+        #expect(object["pairingCodes"] as? [String] == codes)
+
+        let a = try await Self.pairClient(running, in: sandbox, code: codes[0], name: "mac-a")
+        #expect(await running.server.host.pairing?.isOpen == true)
+        // codes[0] is used: another key trying it is a wrong PIN (the next pairing is codes[1]'s).
+        let reused = await Self.pair(running, in: sandbox, code: codes[0], name: "mac-c")
+        #expect(reused.exitCode == .failed && reused.stderr.contains("wrong PIN; not paired"), "\(reused.stderr)")
+        #expect(await running.server.host.pairing?.isOpen == true)
+
+        let b = try await Self.pairClient(running, in: sandbox, code: codes[1], name: "mac-b")
+        #expect(await running.server.host.pairing?.isOpen == false)
+        let devices = try #require(running.server.host.devices?.all())
+        #expect(devices.map(\.name).sorted() == ["mac-a", "mac-b"])
+        #expect(Set(devices.map(\.pin)).count == 2)
+        #expect(devices.allSatisfy { $0.permissions == [.controlOwn] })
+        let again = await Self.pair(running, in: sandbox, code: codes[1], name: "mac-d")
+        #expect(again.exitCode == .failed)
+        #expect(running.server.host.devices?.all().count == 2)
+
+        let made = try await a.create(CreateTerminalRequest(command: "/bin/sleep 600"))
+        #expect(try await a.terminals().map(\.id) == [made.terminal.id])
+        #expect(try await b.terminals().isEmpty)
+        do {
+            try await b.terminate(made.terminal.id)
+            Issue.record("a controlOwn-only device ended another device's terminal")
+        } catch BelfryClientError.http(let status, _, _) {
+            #expect(status == 404)
+        }
+        #expect(try await a.terminals().first?.state == .running)
+        try await running.shutdown()
+    }
+
+    /// Wrong tries on the codes share one PIN's tries (3): a device that tries a code out of turn
+    /// fails without burning any, and once three wrong tries are spent every code left is gone.
+    @Test func wrongTriesOnTheCodesShareOnePINsTries() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        var options = sandbox.options
+        options.devices = 3
+        let running = try await Running.start(try sandbox.make(options))
+        let codes = try #require(running.ready.pairingCodes)
+        let outOfTurn = await Self.pair(running, in: sandbox, code: codes[1], name: "early")
+        #expect(outOfTurn.exitCode == .failed && outOfTurn.stderr.contains("wrong PIN"), "\(outOfTurn.stderr)")
+        let wrong = (0..<10_000).map { String(format: "%04d", $0) }.first { !codes.contains($0) }!
+        #expect(await Self.pair(running, in: sandbox, code: wrong, name: "guess-1").exitCode == .failed)
+        _ = try await Self.pairClient(running, in: sandbox, code: codes[0], name: "first")
+        #expect(await Self.pair(running, in: sandbox, code: wrong, name: "guess-2").exitCode == .failed)
+        // Three wrong tries: codes[1] and codes[2] are retired.
+        let late = await Self.pair(running, in: sandbox, code: codes[1], name: "second")
+        #expect(late.exitCode == .failed, "\(late.stdout)")
+        #expect(running.server.host.devices?.all().map(\.name) == ["first"])
+        try await running.shutdown()
     }
 
     /// `--permissions observeOthers`: the paired device sees and reads another device's terminal

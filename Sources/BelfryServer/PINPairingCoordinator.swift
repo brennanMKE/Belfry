@@ -162,8 +162,9 @@ extension PairingCoordinator {
     }
 
     /// Step 3. With confirmP that verifies, saves the device with `newDevicePermissions`
-    /// (keeping a known key's permissions) and closes the window. A nil or wrong confirmation is
-    /// a wrong PIN.
+    /// (keeping a known key's permissions) and closes the window, unless preset PINs are left: then
+    /// the window stays open for the next device, with a fresh PIN count. A nil or wrong
+    /// confirmation is a wrong PIN.
     public func confirmPIN(_ id: String, _ request: PINPairingConfirmRequest, connectionKey: Data?) throws(PINPairingFailure)
         -> PairingResult {
         let state = try pinPairing(id, connectionKey: connectionKey)
@@ -193,7 +194,14 @@ extension PairingCoordinator {
         pinState = nil
         Self.logger.notice("\(LogText.paired(state.deviceName, pinHex: state.keyPin.hex) + " by PIN", privacy: .public)")
         emit(.paired(device))
-        endWindow(failing: .cancelled, announce: true, why: "a device paired")
+        if state.usesPreset {
+            presetPINs.removeAll { $0 == state.pin }
+        }
+        if state.usesPreset && !presetPINs.isEmpty {
+            pinsIssued = 0
+        } else {
+            endWindow(failing: .cancelled, announce: true, why: "a device paired")
+        }
         return PairingResult(serverName: serverName, serverKeyHash: serverPin.hex, pairedAt: pairedAt)
     }
 
@@ -219,7 +227,8 @@ extension PairingCoordinator {
     /// Shows a fresh PIN with full tries.
     private func issuePIN() {
         guard var state = pinState else { return }
-        state.pin = presetPIN ?? PINPairing.makePIN()
+        state.usesPreset = presetPINs.first != nil
+        state.pin = presetPINs.first ?? PINPairing.makePIN()
         state.triesLeft = limits.triesPerPIN
         state.server = nil
         state.answeredAt = nil
@@ -232,8 +241,17 @@ extension PairingCoordinator {
     /// A try failed (its tries were already counted): what to tell the device. After the last try
     /// on a PIN, a new PIN is shown; after the last PIN, the window closes.
     private func tryFailed() -> PINPairingFailure {
-        guard let state = pinState else { return .windowClosed }
-        presetPIN = nil
+        guard var state = pinState else { return .windowClosed }
+        if state.usesPreset {
+            // The preset PINs share one PIN's tries; once they are spent, this pairing's preset
+            // PIN goes too, so no preset PIN ever gets more than `triesPerPIN` wrong tries.
+            presetTriesLeft -= 1
+            if presetTriesLeft <= 0 {
+                presetPINs = []
+                state.triesLeft = 0
+                pinState = state
+            }
+        }
         let pinsLeft = limits.pinsPerWindow - pinsIssued
         if state.triesLeft > 0 {
             Self.logger.notice("\(LogText.pairingFailed(state.id, "wrong PIN, \(state.triesLeft) tries left"), privacy: .public)")

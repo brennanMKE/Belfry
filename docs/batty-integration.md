@@ -3372,6 +3372,20 @@ revision of https://github.com/brennanMKE/Belfry.
   `belfry-beta test-server --json --exit-with-stdin --permissions observeOthers`; with
   `observeLocal` the paired device sees terminals made on `socket`.
 
+- 2026-12-23 (#0219): **a test server pairs up to 8 devices**: `belfry-host test-server --devices N`
+  (1 to 8, default 1; also through `belfry` / `belfry-beta test-server`) makes N distinct pairing
+  codes and keeps its pairing window open until all N devices paired or it ends; each code pairs
+  one device (a key of its own), all with `--permissions`. The `--json` ready line gains
+  `pairingCodes` (N codes; `pairingCodes[0] == pairingCode`); every other key, `pairingCode`
+  included, is unchanged. Codes go in order: pair the device for `pairingCodes[0]` first, then
+  the next (PIN pairing is a PAKE, so the server picks the PIN before a try; a code out of turn or
+  used already is a wrong PIN). Wrong tries on the codes share one PIN's 3 tries; after the third,
+  every unused code is retired. New API: `TestServerOptions.devices`, `TestServerReady.pairingCodes`
+  (optional, nil from an older server), `TestServer.pairingCodes`, `HostConfiguration.API.presetPINs`,
+  `PairingCoordinator.init(presetPINs:)`. Wire: unchanged. **Batty changes:** none required. To
+  test two Macs, start `belfry-beta test-server --json --exit-with-stdin --devices 2 --permissions
+  controlOwn` and pair each with its own `BELFRY_CLIENT_HOME`, `pairingCodes[0]` first.
+
 ## Later: multiplexed connection
 
 Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and

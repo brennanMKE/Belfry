@@ -20,7 +20,7 @@ public enum PairingError: Error, Sendable, Equatable {
 /// The server side of pairing. The server's user opens a window (`open`); while it is open a
 /// device can pair by the PIN the server shows (`startPIN`, see PINPairingCoordinator.swift), and
 /// is saved to `devices` once its PIN checks out. One device per window: a completed pairing
-/// closes it.
+/// closes it, unless the window still has preset PINs left (a test server's `--devices`).
 public actor PairingCoordinator {
     public struct Limits: Sendable {
         public var window: Duration
@@ -106,12 +106,17 @@ public actor PairingCoordinator {
         /// The answered share waiting for its confirm.
         var server: PINPairing.Server?
         var answeredAt: Date?
+        /// `pin` is the first of `presetPINs`.
+        var usesPreset = false
     }
     var pinState: PINState?
     /// PINs issued in this window.
     var pinsIssued = 0
-    /// The PIN shown instead of a random one until a try fails or the first window ends.
-    var presetPIN: String?
+    /// The PINs shown instead of random ones, one pairing each, in order, until the first window
+    /// ends or wrong tries on them use up `presetTriesLeft`.
+    var presetPINs: [String]
+    /// Wrong tries left on the preset PINs, all of them together: `limits.triesPerPIN`.
+    var presetTriesLeft: Int
     /// What a newly paired device is given; a known key keeps its own.
     let newDevicePermissions: DevicePermissions
 
@@ -123,16 +128,24 @@ public actor PairingCoordinator {
     /// `serverPublicKey` (the server's device key, X9.63) enables PIN pairing.
     ///
     /// `presetPIN` (four digits) is the PIN in place of a random one: a throwaway test server prints
-    /// it at start, so no person reads it off a screen (issue 0215). It holds until a wrong PIN is
-    /// tried (the next PIN is random) or the first window ends; a pairing cancelled before any try
-    /// keeps it. Any other value is ignored.
+    /// it at start, so no person reads it off a screen (issue 0215). `presetPINs` are more of them
+    /// (issue 0219), after `presetPIN`: each pairs one device, in order (a pairing is shown the first
+    /// one not used yet), and the window stays open until the last one paired. They hold until the
+    /// first window ends or wrong tries on them reach `limits.triesPerPIN`, counted across all of
+    /// them (as one PIN's tries); after that every PIN is random. A pairing cancelled keeps them.
+    /// Anything but four digits, and a repeat, is ignored.
     ///
     /// `newDevicePermissions` is what a device pairing for the first time gets; only the test
     /// server sets anything but `.standard` (`--permissions`, issue 0217).
     public init(serverName: String, serverPin: KeyPin, devices: any PairedDeviceStore, limits: Limits = Limits(),
                 serverPublicKey: Data? = nil, now: @escaping @Sendable () -> Date = Date.init, schedulesExpiry: Bool = true,
-                presetPIN: String? = nil, newDevicePermissions: DevicePermissions = .standard) {
-        self.presetPIN = presetPIN.flatMap { PINPairing.isPIN($0) ? $0 : nil }
+                presetPIN: String? = nil, presetPINs: [String] = [], newDevicePermissions: DevicePermissions = .standard) {
+        var presets: [String] = []
+        for pin in [presetPIN].compactMap({ $0 }) + presetPINs where PINPairing.isPIN(pin) && !presets.contains(pin) {
+            presets.append(pin)
+        }
+        self.presetPINs = presets
+        self.presetTriesLeft = limits.triesPerPIN
         self.newDevicePermissions = newDevicePermissions
         self.serverName = serverName
         self.serverPin = serverPin
@@ -206,7 +219,7 @@ public actor PairingCoordinator {
 
     func endWindow(failing error: PairingError, announce: Bool, why: String = "reopened") {
         let wasOpen = expiresAt != nil
-        if wasOpen { presetPIN = nil }
+        if wasOpen { presetPINs = [] }
         if let pinState { emit(.failed(id: pinState.id, error)) }
         pinState = nil
         pinsIssued = 0

@@ -27,7 +27,10 @@ public struct TestServerOptions: Sendable, Equatable {
     public var exitsWithStdin = false
     /// What the device that pairs gets; nil is `DevicePermissions.standard`.
     public var permissions: DevicePermissions?
+    /// How many devices may pair, each with a code of its own (issue 0219).
+    public var devices = 1
 
+    public static let devicesRange = 1...8
     public static let defaultPairingWindow = Duration.seconds(300)
     public static let instancePrefix = "test-"
 
@@ -52,6 +55,10 @@ public struct TestServerOptions: Sendable, Equatable {
                 options.pairingWindow = .seconds(seconds)
             case "--exit-with-stdin": options.exitsWithStdin = true
             case "--permissions": options.permissions = try parsePermissions(try value(argument))
+            case "--devices":
+                let text = try value(argument)
+                guard let count = Int(text), devicesRange.contains(count) else { throw .badValue(argument, text) }
+                options.devices = count
             case "-h", "--help": throw .help
             case "-v", "--version": throw .version
             default: throw .unknown(argument)
@@ -79,15 +86,16 @@ public struct TestServerOptions: Sendable, Equatable {
         let cli = variant.cliExecutableName
         return """
             usage: \(host) test-server [--json] [--instance test-NAME] [--temp-dir DIR] [--pairing-seconds N] [--exit-with-stdin]
-                   [--permissions LIST]
+                   [--permissions LIST] [--devices N]
                    (also `\(cli) test-server ...`)
 
             A throwaway server for automated tests: a new temporary home, the paired-device API on a free
             127.0.0.1 port, no Bonjour, no web UI, a software key kept only in memory (never the Keychain
             or the Secure Enclave), an instance of its own, and one pairing window opened at start whose
-            PIN is printed. It holds nothing of the user's, so agents may run it. When ready it prints one
+            PINs are printed. It holds nothing of the user's, so agents may run it. When ready it prints one
             line (with --json, one JSON object: address, url, port, pin, socket, pid, instance, home,
-            pairingCode, pairingExpiresAt, variant, version, permissions); pairing events go to stderr.
+            pairingCode, pairingCodes, pairingExpiresAt, variant, version, permissions); pairing events go
+            to stderr.
 
             Pair a client with it, then use it:
               BELFRY_CLIENT_HOME=$(mktemp -d) \(cli) hosts pair <address> --pin <pairingCode> --key-pin <pin>
@@ -104,6 +112,9 @@ public struct TestServerOptions: Sendable, Equatable {
               --permissions LIST   what the paired device gets, comma-separated as `\(cli) devices` prints
                                    them (\(DevicePermissions.named.map(\.name).joined(separator: ", "))), or
                                    none; default \(DevicePermissions.standard.names.joined(separator: ","))
+              --devices N          how many devices may pair (\(devicesRange.lowerBound) to \(devicesRange.upperBound), default 1), each with its
+                                   own code from pairingCodes, one at a time and in order
+                                   (pairingCodes[0], which is pairingCode, first); all get --permissions
             """
     }
 }
@@ -141,8 +152,11 @@ public struct TestServerReady: Codable, Sendable, Equatable {
     public var pid: Int32
     public var instance: String
     public var home: String
-    /// The PIN the open pairing window accepts, once.
+    /// The PIN the open pairing window accepts, once: `pairingCodes[0]`.
     public var pairingCode: String
+    /// Every device's code, used in order (`--devices`). Added by 0219; nil in a line from an older
+    /// server.
+    public var pairingCodes: [String]?
     public var pairingExpiresAt: Date?
     public var variant: String
     public var version: String
@@ -169,7 +183,10 @@ public final class TestServer: Sendable {
 
     public let home: URL
     public let instance: String
+    /// `pairingCodes[0]`.
     public let pairingCode: String
+    /// One per device that may pair, in the order they pair.
+    public let pairingCodes: [String]
     public let host: BelfryHost
     public let keyStore: InMemoryDeviceKeyStore
     /// What the device that pairs gets.
@@ -191,21 +208,27 @@ public final class TestServer: Sendable {
                 throw TestServerError.home("its socket path \(socket) is too long for a Unix socket; pass a shorter --temp-dir")
             }
             let keyStore = InMemoryDeviceKeyStore()
-            let code = PINPairing.makePIN()
+            var codes: [String] = []
+            while codes.count < options.devices {
+                let code = PINPairing.makePIN()
+                if !codes.contains(code) { codes.append(code) }
+            }
             let permissions = options.permissions ?? .standard
             let configuration = HostConfiguration(
                 variant: variant, serverName: instance, data: home, webPort: 0,
                 relyingParty: WebAuthnRelyingParty(id: "localhost", origin: "http://localhost"), owner: nil,
                 api: .init(host: "127.0.0.1", port: 0, keyProtection: .software, advertise: false,
                            pairingLimits: .init(window: options.pairingWindow), opensPairingAtStart: true,
-                           keyStore: keyStore, presetPIN: code, pairedDevicePermissions: permissions),
+                           keyStore: keyStore, presetPIN: codes[0], pairedDevicePermissions: permissions,
+                           presetPINs: Array(codes.dropFirst())),
                 shell: shell, instance: instance, registry: nil, servesWeb: false)
             host = try BelfryHost(configuration: configuration)
             self.home = home
             self.instance = instance
             self.keyStore = keyStore
             self.permissions = permissions
-            pairingCode = code
+            pairingCode = codes[0]
+            pairingCodes = codes
         } catch {
             try? FileManager.default.removeItem(at: home)
             throw error
@@ -293,6 +316,7 @@ public final class TestServer: Sendable {
         let home = self.home.path
         let instance = self.instance
         let code = pairingCode
+        let codes = pairingCodes
         let permissions = self.permissions.names
         let variant = host.configuration.variant
         try await host.run(onEvent: { event in
@@ -303,7 +327,7 @@ public final class TestServer: Sendable {
                     let expiresAt = await host.pairing?.windowExpiresAt
                     onEvent(.ready(TestServerReady(address: "127.0.0.1:\(port)", url: "https://127.0.0.1:\(port)", port: port,
                                                    pin: host.identity?.pin.hex ?? "", socket: ready.socketPath, pid: getpid(),
-                                                   instance: instance, home: home, pairingCode: code,
+                                                   instance: instance, home: home, pairingCode: code, pairingCodes: codes,
                                                    pairingExpiresAt: expiresAt, variant: variant.rawValue,
                                                    version: BelfryVersion.string, permissions: permissions)))
                 }
@@ -416,6 +440,10 @@ public enum TestServerMain {
 
     static func readyText(_ ready: TestServerReady, cli: String) -> String {
         let expires = ready.pairingExpiresAt.map { ISO8601DateFormatter().string(from: $0) } ?? "closed"
+        var codes = ""
+        if let all = ready.pairingCodes, all.count > 1 {
+            codes = "  pairing codes \(all.joined(separator: " ")) (one device each, in this order)\n"
+        }
         return """
             Belfry test server \(ready.instance) (pid \(ready.pid))
               address      \(ready.address) (paired-device API, mutual TLS)
@@ -423,6 +451,7 @@ public enum TestServerMain {
               socket       \(ready.socket)
               home         \(ready.home) (deleted when it stops)
               pairing code \(ready.pairingCode) (until \(expires))
+            \(codes)\
               permissions  \(ready.permissions.map { $0.isEmpty ? "none" : $0.joined(separator: ",") } ?? "default") (the paired device's)
               pair with    \(cli) hosts pair \(ready.address) --pin \(ready.pairingCode) --key-pin \(ready.pin)
             """
