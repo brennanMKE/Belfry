@@ -460,8 +460,20 @@ the spawn environment (see "Local tier").
 (when `attention` last changed), `lastControlledAt` (when the last controller detached, issue 0111:
 nil while a client controls it, when none ever has, and from older servers; observers don't
 change it; a hand-off, which ends every stream, sets it), `lastControlledBy` (who that was, in
-`controlledBy`'s form, issue 0186; see "Running Projects"), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
+`controlledBy`'s form, issue 0186; see "Running Projects"), `executable` (issue 0222, below), and the legacy `owner`. Decoding fills defaults for any of the new fields that are
 missing, so older servers still decode.
+
+`command` is the creator's display choice (`belfry create --display <name>`, else argv's first
+word; a device create's `command`), so it can say anything. `executable` (issue 0222) is the fact:
+the absolute path of the program the server exec'd, as spawned (argv[0] found on the request
+environment's `PATH`; for a shell create, the host's shell, also when the create has a `command`,
+which that shell runs; `-- /bin/zsh -lic claude` is `/bin/zsh`). The server sets it for every
+terminal it spawns (device creates, local creates, `--as-parent` creates); no request can set it.
+At most 1024 bytes, control and format characters removed (`TerminalInfo.cleanExecutable(_:)`).
+Nil from older servers, for a shell restored after a hand-off without its state, and from
+providers that don't know it. It never holds arguments: they can hold secrets, and `TerminalInfo`
+goes to every device that may see the terminal. Carried in the list on both APIs and across
+hand-offs; records keep neither `command` nor `executable`.
 
 `creator` (`TerminalCreator`) replaces `owner`. JSON is flat: `{"type":"device","deviceName",
 "keyHash"}` for a paired device (from its TLS pin) or `{"type":"local","client":"kolo"}` for a
@@ -3385,6 +3397,17 @@ revision of https://github.com/brennanMKE/Belfry.
   `PairingCoordinator.init(presetPINs:)`. Wire: unchanged. **Batty changes:** none required. To
   test two Macs, start `belfry-beta test-server --json --exit-with-stdin --devices 2 --permissions
   controlOwn` and pair each with its own `BELFRY_CLIENT_HOME`, `pairingCodes[0]` first.
+
+- 2026-12-23 (#0222): **a terminal says which program really runs**: `TerminalInfo.executable`
+  (optional string), the absolute path the server exec'd, set by the server for every terminal it
+  spawns, never by a client; see `TerminalInfo` under "REST". At most 1024 bytes, no control
+  characters, never the arguments. `belfry info` prints `executable: <path>` and `--json` has it.
+  New API: `TerminalInfo.executable`, `TerminalInfo.maxExecutableBytes`,
+  `TerminalInfo.cleanExecutable(_:)`; the `TerminalInfo` init gains `executable:` (defaulted).
+  Wire: additive; older clients ignore it, older servers omit it. **Batty changes:** show
+  `executable` in the question before Allow (for example "runs /opt/homebrew/bin/claude"), next to
+  or instead of `command`, which is only the creator's display name; when it is nil (an older
+  host), say the program is unknown rather than presenting `command` as fact.
 
 ## Later: multiplexed connection
 

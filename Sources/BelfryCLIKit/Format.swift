@@ -92,6 +92,7 @@ enum Format {
             "grid: \(terminal.columns)x\(terminal.rows)",
         ]
         if let command = terminal.command { lines.append("command: \(oneLine(command))") }
+        if let executable = terminal.executable { lines.append("executable: \(oneLine(executable))") }
         if let cwd = terminal.workingDirectory { lines.append("cwd: \(oneLine(cwd))") }
         if let pid = terminal.pid { lines.append("pid: \(pid)") }
         if let date = terminal.lastOutputAt { lines.append("last output: \(date.formatted(.iso8601))") }

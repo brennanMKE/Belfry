@@ -237,7 +237,8 @@ public actor ShellProvider: LocalPTYProvider {
                                 client: client.appName(declared: request.client), labels: request.labels,
                                 tags: TerminalTags.normalized(request.tags), description: request.description, kind: request.kind,
                                 controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .interactive,
-                                foregroundPid: process.pid, number: number)
+                                foregroundPid: process.pid, number: number,
+                                executable: TerminalInfo.cleanExecutable(configuration.shell))
         start(Session(info: info, process: process, secrets: secrets, grid: grid,
                       pendingInput: request.input.map { Data($0.utf8) }))
         if request.input != nil { sessions[id]?.inputFallback = typeInputWhenSilent(id) }
@@ -391,7 +392,8 @@ public actor ShellProvider: LocalPTYProvider {
                                 creator: client.creator, client: client.appName(declared: nil), labels: request.labels,
                                 tags: TerminalTags.normalized(request.tags), description: request.terminalDescription,
                                 kind: request.kind, controllerPolicy: request.controllerPolicy, purpose: request.purpose ?? .agent,
-                                foregroundPid: process.pid, number: number, parent: request.parent)
+                                foregroundPid: process.pid, number: number, parent: request.parent,
+                                executable: TerminalInfo.cleanExecutable(program))
         start(Session(info: info, process: process, secrets: secrets, clientMetadata: request.clientMetadata, grid: grid))
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)

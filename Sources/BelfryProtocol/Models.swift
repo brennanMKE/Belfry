@@ -396,6 +396,34 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// parent ends, in records and across hand-offs. Nil for any other terminal and from older
     /// servers.
     public var parent: String?
+    /// The absolute path of the program the server exec'd (issue 0222), as spawned: argv[0]
+    /// resolved on `PATH`, or the shell for a shell create. Set by the server, never by a client,
+    /// so a client can show what really runs where `command` is the creator's display choice.
+    /// Never the arguments. Cleaned with `TerminalInfo.cleanExecutable(_:)`. Nil from older
+    /// servers and providers that don't know it.
+    public var executable: String?
+
+    /// At most this many bytes of UTF-8 in `executable`.
+    public static let maxExecutableBytes = 1024
+
+    /// `path` without control or line-break characters, cut to `maxExecutableBytes` on a
+    /// character boundary; nil when nothing is left.
+    public static func cleanExecutable(_ path: String?) -> String? {
+        guard let path else { return nil }
+        var kept = String.UnicodeScalarView()
+        var bytes = 0
+        for scalar in path.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: continue
+            default: break
+            }
+            let size = String(scalar).utf8.count
+            guard bytes + size <= maxExecutableBytes else { break }
+            bytes += size
+            kept.append(scalar)
+        }
+        return kept.isEmpty ? nil : String(kept)
+    }
 
     public init(id: String, title: String, workingDirectory: String? = nil, command: String? = nil,
                 pid: Int32? = nil, createdAt: Date, lastOutputAt: Date? = nil, columns: Int, rows: Int,
@@ -405,7 +433,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
                 foregroundPid: Int32? = nil, lastControlledAt: Date? = nil, number: Int? = nil,
-                lastControlledBy: TerminalCreator? = nil, parent: String? = nil) {
+                lastControlledBy: TerminalCreator? = nil, parent: String? = nil, executable: String? = nil) {
+        self.executable = executable
         self.lastControlledAt = lastControlledAt
         self.lastControlledBy = lastControlledBy
         self.number = number
@@ -469,7 +498,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
         case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt, number, lastControlledBy
-        case parent
+        case parent, executable
     }
 
     public init(from decoder: any Decoder) throws {
@@ -510,6 +539,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         lastControlledBy = try c.decodeIfPresent(TerminalCreator.self, forKey: .lastControlledBy)
         number = try c.decodeIfPresent(Int.self, forKey: .number)
         parent = try c.decodeIfPresent(String.self, forKey: .parent)
+        executable = try c.decodeIfPresent(String.self, forKey: .executable)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -548,6 +578,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(lastControlledBy, forKey: .lastControlledBy)
         try c.encodeIfPresent(number, forKey: .number)
         try c.encodeIfPresent(parent, forKey: .parent)
+        try c.encodeIfPresent(executable, forKey: .executable)
     }
 }
 

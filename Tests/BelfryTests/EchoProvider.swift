@@ -95,6 +95,11 @@ actor EchoProvider: LocalPTYProvider {
         terminals[id]?.info.pid = pid
     }
 
+    /// Gives a terminal the program a real provider would have exec'd (issue 0222).
+    func setExecutable(_ id: String, _ path: String?) {
+        terminals[id]?.info.executable = path
+    }
+
     /// Sets what `foregroundPid(of:)` reports, as a real provider's sampler would.
     func setForegroundPid(_ id: String, _ pid: Int32?) {
         terminals[id]?.info.foregroundPid = pid
