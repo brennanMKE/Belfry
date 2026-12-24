@@ -86,6 +86,35 @@ import Testing
         #expect(await provider.terminals().count == 2)
     }
 
+    /// Issue 0223: an agent the CLI started (client `belfry`) can start another with the CLI's
+    /// default name; any other name still may not repeat the parent's, and `batty` never.
+    @Test func theCLIsOwnNameMayNestInItselfButNoOtherClientsMay() async throws {
+        let (provider, tier) = fixture()
+        let agent = try await provider.create(CreateTerminalRequest(command: "zsh", exportSecrets: [.status], client: "belfry"),
+                                              for: book)
+        await provider.setPID(agent.id, 100)
+        let nested = try await tier.create(asParent(), for: .local("belfry"), secret: agent.secrets.status.value,
+                                           caller: ClientRequestCaller(pid: 200))
+        #expect(nested.terminal.creator == book.creator && nested.terminal.client == "belfry" && nested.terminal.parent == agent.id)
+        await #expect(throws: clientRefusal("batty")) {
+            _ = try await tier.create(asParent(), for: .local("batty"), secret: agent.secrets.status.value,
+                                      caller: ClientRequestCaller(pid: 200))
+        }
+
+        let dumont = try await provider.create(CreateTerminalRequest(command: "zsh", exportSecrets: [.status], client: "dumont"),
+                                               for: book)
+        await provider.setPID(agent.id, 1)
+        await provider.setPID(dumont.id, 100)
+        await #expect(throws: clientRefusal("dumont")) {
+            _ = try await tier.create(asParent(), for: .local("dumont"), secret: dumont.secrets.status.value,
+                                      caller: ClientRequestCaller(pid: 200))
+        }
+        let fromDumont = try await tier.create(asParent(), for: .local("belfry"), secret: dumont.secrets.status.value,
+                                               caller: ClientRequestCaller(pid: 200))
+        #expect(fromDumont.terminal.client == "belfry" && fromDumont.terminal.parent == dumont.id)
+        #expect(await provider.terminals().count == 4)
+    }
+
     @Test func needsTheParentsSecretAndNeverSaysWhichWasWrong() async throws {
         let (provider, tier) = fixture()
         let parent = try await parent(provider)
@@ -330,6 +359,20 @@ import Testing
         control["BELFRY_CONTROL_SECRET"] = parent.secrets.control.value
         let withControl = await fixture.run(["create", "--as-parent", "--", "claude"], env: control)
         #expect(withControl.exitCode == .ok, "\(withControl.stderr)")
+    }
+
+    /// Issue 0223: an agent `belfry create --as-parent` started without BELFRY_CLIENT starts
+    /// another the same way.
+    @Test(arguments: CLITransport.allCases) func anAgentTheCLIStartedStartsAnotherWithoutANameOfItsOwn(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
+        let agent = try await fixture.provider.create(CreateTerminalRequest(command: "claude", exportSecrets: [.status], client: "belfry"),
+                                                      for: book)
+        await fixture.provider.setPID(agent.id, getpid())
+        let env = ["BELFRY_TERMINAL_ID": agent.id, "BELFRY_STATUS_SECRET": agent.secrets.status.value]
+        let output = await fixture.run(["create", "--as-parent", "--json", "--", "claude"], env: env)
+        #expect(output.exitCode == .ok, "\(output.stderr)")
+        let created = try BelfryJSON.decoder().decode(TerminalInfo.self, from: Data(output.stdout.utf8))
+        #expect(created.creator == book.creator && created.client == "belfry" && created.parent == agent.id)
     }
 
     @Test(arguments: CLITransport.allCases) func needsTheTerminalAndItsSecret(_ transport: CLITransport) async throws {

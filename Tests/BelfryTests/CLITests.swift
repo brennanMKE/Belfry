@@ -198,6 +198,9 @@ final class CLIFixture: Sendable {
         let mine = await fixture.run(["context", "--json"], env: ["BELFRY_TERMINAL_ID": "t7"], socket: false)
         let object = try JSONSerialization.jsonObject(with: Data(mine.stdout.utf8)) as? [String: String]
         #expect(object?["text"]?.contains("Your own process is t7.") == true)
+        #expect(object?["text"]?.contains("`belfry create --as-parent -- <argv>`") == true)
+        #expect(object?["text"]?.contains("so nested agents work") == true)
+        #expect(!plain.stdout.contains("--as-parent"))
     }
 
     @Test func needsASocketInAFolderOfItsOwn() async {

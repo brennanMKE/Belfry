@@ -510,6 +510,13 @@ public enum Verbs {
         """, cli: cli)
         if let terminalID {
             text += " Your own process is \(terminalID)."
+            text += renamed("""
+
+            `belfry create --as-parent -- <argv>` starts a terminal that belongs to the device that opened \
+            this one (it sees and controls it), also from a terminal made that way, so nested agents work. \
+            Leave BELFRY_CLIENT unset, or set it to a name of your own that is neither batty nor the client \
+            that made this terminal.
+            """, cli: cli)
         }
         text += renamed("""
 

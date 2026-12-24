@@ -232,7 +232,8 @@ annotate.
   and controls it with `controlOwn` alone. It sends that terminal's status secret (else the control
   secret) and passes the same caller check as `request`. The new terminal's `client` is the
   caller's own `BELFRY_CLIENT` name (`belfry` by default; `batty` and the parent's own client name
-  are refused, so Batty never takes it for one it opened); the parent's labels are not copied;
+  are refused, so Batty never takes it for one it opened, except that `belfry` may nest in
+  `belfry`, issue 0223, since the CLI claims no terminal as its own); the parent's labels are not copied;
   `TerminalInfo.parent` is the parent's id, and `info` prints `parent:`. It counts toward that
   device's limits and create rate, not the local client's. Usage error (exit 2) without
   `BELFRY_TERMINAL_ID` or a secret; exit 1 when the parent has exited, no device created it, the
@@ -679,6 +680,14 @@ belfry create --instance prod \
   terminal (`TerminalInfo.parent`). Its `client` stays `dumont`, never `batty`, and it gets none of
   the parent's labels. Refused when the parent terminal was opened on this Mac rather than by a
   device, or has exited.
+- **Nested agents work** (issue 0223): an agent started with `--as-parent` runs `belfry create
+  --as-parent` in its own terminal, and the new terminal belongs to the same device, with
+  `parent` the agent's terminal. Without `BELFRY_CLIENT` every level is `belfry`, which is allowed.
+  `BELFRY_CLIENT` is needed only to give a level a name of its own (so clients can tell its
+  terminals apart), and then it may be neither `batty` nor the name of the client that made the
+  parent terminal: `dumont` can't start `dumont` (a terminal with an app's own name and its
+  device's key looks like one that app opened), so the coordinator's agents run as `belfry` or a
+  name of their own.
 - **`--controller creator-only`** leaves it controllable only by its local creator holding the
   control secret: every device, Batty included, only observes, and `send` from another shell
   needs `--secrets-file` at create and `--secret-file` on `send`. Leave the default (`any`) when a

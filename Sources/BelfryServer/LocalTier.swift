@@ -99,7 +99,8 @@ public struct LocalTier: Sendable {
     /// whose status or control secret `secret` is, `caller` must be part of it (the check
     /// `request` makes), and its creator must be a device. The caller's name may be neither
     /// `batty` nor the parent's own client: Batty takes a terminal with its Mac's key and client
-    /// `batty` for one it opened itself.
+    /// `batty` for one it opened itself, and other apps do the same with their own names. The
+    /// `belfry` CLI claims no terminal by its name, so `belfry` may nest in `belfry` (issue 0223).
     func parentCreator(for client: ClientIdentity, secret: String?, caller: ClientRequestCaller?) async throws
         -> (id: String, identity: ClientIdentity) {
         guard let name = client.localClient, !name.isEmpty else {
@@ -122,7 +123,7 @@ public struct LocalTier: Sendable {
         guard case .device(let deviceName, let keyHash) = parent.creator else {
             throw PTYProviderError.conflict("terminal \(parent.id) wasn't created by a paired device, so there is no device to create as")
         }
-        if name == Self.battyClient || name == parent.client {
+        if name == Self.battyClient || (name == parent.client && name != Self.cliClient) {
             throw PTYProviderError.invalidRequest(
                 "an as-parent terminal names its real caller as its client, not \(name); set BELFRY_CLIENT to this program's own name")
         }
@@ -131,6 +132,10 @@ public struct LocalTier: Sendable {
 
     /// The client name Batty creates with, which an `asParent` caller may not take.
     static let battyClient = "batty"
+
+    /// The `belfry` CLI's default client name (`belfry-beta` uses it too), which an `asParent`
+    /// caller may share with its parent.
+    static let cliClient = "belfry"
 
     /// A create with the provider's own shell (`POST /v1/terminals` on the local tier).
     public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal {

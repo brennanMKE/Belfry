@@ -2019,7 +2019,8 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
   created by a paired device, so there is no device to create as`): never a terminal that quietly
   becomes local. The parent's device is its creator, not whoever controls it now. The new terminal
   has `creator` = that device, `client` = the caller's `Belfry-Client` name, which may not be
-  `batty` or the parent's own `client` (400), none of the parent's labels, and `parent` = the
+  `batty` or the parent's own `client` (400; the one exception is `belfry`, the CLI's default
+  name, which may repeat its parent's, issue 0223), none of the parent's labels, and `parent` = the
   parent's id. It counts toward that device's limits and create rate (the limiter key
   `device:<keyHash>`), not the local client's. An older server ignores `asParent` and makes a
   local terminal, so a client checks the capability first; `belfry create --as-parent` does and
@@ -3408,6 +3409,16 @@ revision of https://github.com/brennanMKE/Belfry.
   `executable` in the question before Allow (for example "runs /opt/homebrew/bin/claude"), next to
   or instead of `command`, which is only the creator's display name; when it is nil (an older
   host), say the program is unknown rather than presenting `command` as fact.
+
+- 2026-12-23 (#0223): **nested agents can use `--as-parent`**: a local-tier `asParent` create
+  whose `Belfry-Client` is `belfry` (the CLI's default name, the beta CLI's too) is accepted when
+  the parent's own `client` is also `belfry`, so an agent `belfry create --as-parent` started can
+  start another. `batty` is still always refused, and any other name still may not repeat the
+  parent's (`dumont` in a `dumont` terminal stays 400). The `belfry` CLI claims no terminal as its
+  own by client name, so the rule's reason (a child must never look like an app's own terminal)
+  doesn't apply to it. `belfry context` (inside a terminal) and docs/agent-cli.md say so. Wire:
+  unchanged. **Batty changes:** none. Batty still recognises its own terminals by `client ==
+  "batty"`, which no as-parent terminal has.
 
 ## Later: multiplexed connection
 
