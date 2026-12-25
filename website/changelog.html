@@ -29,6 +29,39 @@
         <h1>Changelog</h1>
         <p class="lede">What changed in each release. Numbers in parentheses are entries in the project's issue tracker.</p>
 
+        <article class="release" id="v0-4-0">
+            <h2>0.4.0 <span class="badge">2026-12-24</span></h2>
+            <p>Projects on the server, reconnecting without losing state, agents that work through the app you're using, and many fixes.</p>
+
+            <h3>New</h3>
+            <ul>
+                <li><strong>Projects live on the server.</strong> A Mac or a Linux host keeps its Projects in a store that paired devices can read and write, in one format that Batty and <code>belfry project</code> share. Belfry knows which terminals belong to a running Project, so a client can open, reconnect to or end them together, and opening a Project's terminals creates them in one batch.</li>
+                <li><strong>Reconnecting keeps the terminal's state.</strong> After a Mac sleeps or the network drops, a reattached terminal gets back the modes the program set (such as bracketed paste and the alternate screen), and the client learns how much of its typing arrived. Each terminal keeps its newest 4 MB of output by default (<code>outputKeptBytes</code> in limits.json), and an ended terminal keeps the same.</li>
+                <li><strong>Your other Macs can take control.</strong> A device with the new <code>controlOthers</code> permission can control terminals created by your other devices and on the server itself. It is off until you turn it on in <code>belfry devices</code>.</li>
+                <li><strong>Watching Macs see who has control.</strong> A Mac watching a terminal is told when someone takes control, hands it over or lets go.</li>
+                <li><strong>Agents can ask the app you're using to act.</strong> A program in a terminal can send a request to the app controlling that terminal (<code>belfry request</code>) and get its answer, for example to save the Session as a Project in Batty.</li>
+                <li><strong>Agents can start terminals you can see.</strong> <code>belfry create --as-parent</code> starts a terminal that belongs to the Mac that created the caller's terminal. <code>belfry create</code> gives the process the server's normal environment, and <code>belfry wait</code> can watch up to 64 terminals at once, or every terminal with a label or tag.</li>
+                <li><strong>Agents can run Belfry without you.</strong> <code>belfry list --parent</code> lists the terminals an agent started, <code>belfry info --json</code> shows what became of each request sent to the controlling app, and <code>belfry test-server</code> starts a throwaway server with pairing codes and the permissions you choose, so a client can pair with <code>belfry hosts pair --pin</code> and run its tests unattended.</li>
+                <li><strong>A terminal says what it really runs.</strong> <code>belfry info</code> and the API show the program the server started, not only the command its creator chose to show.</li>
+                <li><strong>Checking a server is still there.</strong> A client can ping a terminal stream or a data connection and cancel the ping when it takes too long, so a frozen server is noticed in seconds.</li>
+            </ul>
+
+            <h3>Fixed</h3>
+            <ul>
+                <li>Belfry now uses PhotonHTTP 0.1.2, which includes the 0.1.1 security release. Belfry did not use the affected parts, so nothing was exposed.</li>
+                <li>A Mac whose network drops twice in a short time no longer loses its views of the server for good.</li>
+                <li>On a server tied to your account, reading terminals' status no longer asks you to sign in again every 10 minutes; changing tags, descriptions or a running Project needs a recent sign-in, as creating a terminal does.</li>
+                <li>Backspace after an accented or non-English character erases the whole character in programs that use the system's line editing.</li>
+                <li>A terminal whose folder can't be entered is refused, instead of starting in <code>/</code>.</li>
+                <li>Input waiting to be written is kept across a restart that keeps terminals, and an interrupted paste no longer leaves the program in paste mode.</li>
+                <li>Git status: a folder written to constantly still gets scanned, an open diff no longer goes stale, and a project is rescanned when a submodule commits or stages.</li>
+                <li>Stability and security: deeply nested JSON from a paired device can't crash the server, a terminal that prints very fast can't grow the server's memory without limit, a paired device can't add lines to the server's log, and a create can't ask for a grid larger than a resize allows.</li>
+                <li>Running Projects: names that differ only in capitals no longer start a second run or a duplicate Project, and a run that ended no longer comes back.</li>
+                <li>An agent in a terminal started by <code>belfry</code> can start another with <code>belfry create --as-parent</code>.</li>
+                <li><code>belfry label</code>, <code>belfry wait --attention</code> and <code>belfry status</code> no longer print another program's escape sequences.</li>
+            </ul>
+        </article>
+
         <article class="release" id="v0-3-0">
             <h2>0.3.0 <span class="badge">2026-12-20</span></h2>
             <p>Up to 64 terminals per device, links open on the Mac you're using, the <code>belfry</code> command without the server, and security fixes.</p>
