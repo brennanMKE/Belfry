@@ -1524,8 +1524,14 @@ the create with `409 conflict`, so the text is never silently dropped.
   clients. A shell that prints nothing gets it `typedInputFallback` (2 s) after the spawn
   (`ShellProvider.Configuration.typedInputFallback`, clocked by `typedInputClock`). It is never
   typed before the spawn, and never after the terminal ends. What the shell has not read yet waits
-  in the PTY's input queue, so the command runs once the shell reads its first line, even when
-  the profile is still running when the text is written. When the profile prints before the
+  in the PTY's input queue, so the command usually runs once the shell reads its first line, even
+  when the profile is still running when the text is written.
+- **Limits today (issue 0242):** the text is written as raw keystrokes. A tab character in it
+  triggers the shell's completion, so `echo long<tab>` can run a different command. And while the
+  shell isn't reading yet (its profile still runs), macOS keeps only about 1,024 bytes of a line in
+  the PTY's queue: a longer line is lost whole, and several lines adding up to more can arrive cut.
+  Until 0242 is fixed, send no tab characters and keep `input` (and a Project Tab's `command`)
+  under 1,000 bytes. When the profile prints before the
   shell's line editor starts, the kernel echoes the typed text once early and the editor may show
   it again at its prompt; the command still runs once.
 - **For Project Tabs (issue 0186):** create the Tab's login shell with no `command`, the Tab's
