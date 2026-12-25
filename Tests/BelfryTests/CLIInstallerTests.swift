@@ -6,7 +6,7 @@ import BelfryProtocol
 import Foundation
 import Testing
 
-@Suite struct CLIInstallerTests {
+@Suite final class CLIInstallerTests {
     let root: URL
     let app: URL
     let bin: String
@@ -22,6 +22,8 @@ import Testing
         try Data("#!/bin/sh\n".utf8).write(to: cli)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path(percentEncoded: false))
     }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
 
     func installer(_ variant: BelfryVariant = .prod, bundle: URL? = nil) -> CLIInstaller {
         CLIInstaller(variant: variant, bundleURL: bundle ?? app, installDirectory: bin)

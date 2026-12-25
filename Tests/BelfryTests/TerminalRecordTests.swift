@@ -356,7 +356,7 @@ private func mode(_ path: String) -> mode_t {
         let created = try await local.create(LocalCreateRequest(arguments: ["/bin/cat"]))
         #expect(try await local.terminalStatus(created.terminal.id).state == .running)
         #expect(try await local.serverStatus().instanceID == first.host.configuration.instanceID)
-        try await first.shutdown()
+        try await first.shutdown(endingTerminals: false)
 
         let second = try await RunningHost.start(RunningHost.configuration(folder: folder), folder: folder)
         #expect(second.host.configuration.instanceID != first.host.configuration.instanceID)
@@ -365,7 +365,7 @@ private func mode(_ path: String) -> mode_t {
         #expect(statuses.map(\.state) == [.lost, .unknown])
         #expect(abs((statuses[0].endedAt ?? .distantPast).timeIntervalSince(second.host.startedAt)) < 1)
         try await second.shutdown()
-        try await first.host.provider.terminate(created.terminal.id, by: .local("test"))
+        await RunningHost.endTerminals(first.host.provider)
     }
 }
 #endif

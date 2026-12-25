@@ -102,10 +102,27 @@ struct RunningHost {
 
     var apiURL: URL { URL(string: "https://127.0.0.1:\(ready.apiPort!)")! }
 
-    func shutdown() async throws {
+    /// Stops the servers, then (unless `endingTerminals` is false, for a test that restarts on
+    /// the same folder) ends every terminal still running and waits for its exit: the provider
+    /// outlives `run`, and an exit it records later would write `terminal-records.json` and
+    /// `status.json` into the folder after the test removed it (issue 0224).
+    func shutdown(endingTerminals: Bool = true) async throws {
         stop.yield()
         stop.finish()
-        try await task.value
+        let result = await task.result
+        if endingTerminals { await Self.endTerminals(host.provider) }
+        try result.get()
+    }
+
+    static func endTerminals(_ provider: ShellProvider) async {
+        for info in await provider.terminals() where info.state == .running {
+            guard let attachment = try? await provider.attach(info.id, role: .observer, for: .local("test-shutdown")) else { continue }
+            try? await provider.signal(info.id, SIGKILL, by: .local("test-shutdown"))
+            for await frame in attachment.frames {
+                if case .exited = frame { break }
+            }
+        }
+        _ = await provider.terminals()
     }
 }
 

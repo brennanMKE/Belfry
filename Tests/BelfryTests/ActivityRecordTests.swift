@@ -54,6 +54,16 @@ import Testing
         }
     }
 
+    /// Kills the terminal and waits for its exit, whose record is written before `terminals()`
+    /// answers, so no write lands after the test removes the folder (issue 0224).
+    func end(_ id: String, _ provider: ShellProvider, attachment: any TerminalAttachment) async throws {
+        try await provider.signal(id, SIGKILL, by: client)
+        for await frame in attachment.frames {
+            if case .exited = frame { break }
+        }
+        _ = await provider.terminals()
+    }
+
     func live(_ id: String, _ provider: ShellProvider) async throws -> TerminalInfo {
         try #require(await provider.terminals().first { $0.id == id })
     }
@@ -77,11 +87,7 @@ import Testing
         #expect(try #require(now.lastOutputAt) > first.lastOutputAt!)
         #expect(after.lastOutputAt == first.lastOutputAt && after.lastInputAt == first.lastInputAt)
 
-        try await provider.signal(id, SIGKILL, by: client)
-        for await frame in attachment.frames {
-            if case .exited = frame { break }
-        }
-        _ = await provider.terminals()
+        try await end(id, provider, attachment: attachment)
         let ended = try #require(store.record(id))
         #expect(ended.state == .exited && ended.lastOutputAt == now.lastOutputAt && ended.lastInputAt == now.lastInputAt)
     }
@@ -98,6 +104,6 @@ import Testing
         let now = try await live(id, provider)
         let record = try #require(store.record(id))
         #expect(record.lastOutputAt == now.lastOutputAt && record.lastInputAt == now.lastInputAt)
-        try await provider.signal(id, SIGKILL, by: client)
+        try await end(id, provider, attachment: attachment)
     }
 }

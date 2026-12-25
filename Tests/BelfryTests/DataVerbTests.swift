@@ -136,7 +136,12 @@ import BelfryRemoteCLI
         private let continuation: AsyncStream<String>.Continuation
 
         init() throws {
-            identity = try BelfryClientStore(folder: folder).identity(name: "Mac", protection: .software)
+            do {
+                identity = try BelfryClientStore(folder: folder).identity(name: "Mac", protection: .software)
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw error
+            }
             (lines, continuation) = AsyncStream<String>.makeStream()
         }
 
@@ -229,18 +234,25 @@ import BelfryRemoteCLI
             let run = Task { await BelfryCLI.run(["data", "host", "--count", "3"], context: context) }
             var lines = client.lines.makeAsyncIterator()
             var seqs: [JSONValue?] = []
-            for round in 1...3 {
-                let line = try object(try #require(await lines.next()))
-                seqs.append(line["seq"])
-                if round < 3 {
-                    // The producer sleeps until its next round, `round` seconds from the start.
-                    _ = await clock.sleepers(where: { $0 == [.seconds(Int64(round))] })
-                    clock.advance(by: .seconds(1))
+            do {
+                for round in 1...3 {
+                    let line = try object(try #require(await lines.next()))
+                    seqs.append(line["seq"])
+                    if round < 3 {
+                        // The producer sleeps until its next round, `round` seconds from the start.
+                        _ = await clock.sleepers(where: { $0 == [.seconds(Int64(round))] })
+                        clock.advance(by: .seconds(1))
+                    }
+                    if seqs.count == 2 {
+                        let snapshot = try #require(line["data"]).decode(HostSnapshot.self)
+                        #expect(snapshot.cpu.aggregatePercent == 30)
+                    }
                 }
-                if seqs.count == 2 {
-                    let snapshot = try #require(line["data"]).decode(HostSnapshot.self)
-                    #expect(snapshot.cpu.aggregatePercent == 30)
-                }
+            } catch {
+                // The run uses the client's folder; end it before `finish` removes the folder (issue 0224).
+                run.cancel()
+                _ = await run.value
+                throw error
             }
             #expect(seqs == [.int(1), .int(2), .int(3)])
             let result = await run.value
