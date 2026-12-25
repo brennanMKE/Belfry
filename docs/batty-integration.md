@@ -411,7 +411,7 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `GET /v1/terminals[?label=k=v...][&tag=name...][&client=name]` | `[TerminalInfo]` the calling device may see; repeated `label` and `tag` filters and one `client` AND together (`400` if a label isn't `key=value` with a valid key, a tag isn't valid, or `client` repeats); see "Clients and tags" |
 | `PATCH /v1/terminals/{id}/tags` with `{"add": [...], "remove": [...]}` | `200 {"tags": [...]}`, the full new set; own terminals with `controlOwn` (`409` otherwise, `404` when hidden); `400` for an invalid tag or more than 32; see "Clients and tags" |
 | `PATCH /v1/terminals/{id}/description` with `{"description": "..." \| null}` | `200 {"description": "..." \| null}`; null clears. The same permission as the tags PATCH (`409` / `404`); `409 terminal <id> has exited` once ended; `400` for an invalid description or a body without the key; see "Descriptions" |
-| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` and `usage`; `400 working directory not found` when `workingDirectory` isn't a directory on the server, `400 working directory can't be entered` when the host may not enter it (no fallback to home or `/`; omit it for home); `429` / `503` when a limit refuses it (see "Limits") |
+| `POST /v1/terminals` with `CreateTerminalRequest` | `201 CreatedTerminal`: the `TerminalInfo` fields plus `secrets` and `usage`; `400 working directory not found` when `workingDirectory` isn't a directory on the server, `400 working directory can't be entered` when the host may not enter it (no fallback to home or `/`; omit it for home); `429` / `503` when a limit refuses it (see "Limits"); with a `requestID` it can be repeated safely (see "Repeating a create") |
 | `POST /v1/terminals/batch` with `{"terminals": [CreateTerminalRequest...]}` | `201 {"results": [...], "usage": {...}}`: 1 to 16 creates for one create-rate token, a result per item in order; see "Batch create" |
 | `DELETE /v1/terminals/{id}` | `204`; ends the process (own terminals, `controlOwn`) |
 | `POST /v1/terminals/{id}/forget` | `204`; drops an exited terminal's record (own terminals, `controlOwn`); `409` while running |
@@ -459,8 +459,9 @@ added; treat one you don't know by its status.
 `pixelHeight`, `labels` (default empty), `kind` (`terminal` default, `pipe`), `controllerPolicy`
 (`any` default, `creatorOnly`), `exportSecrets` (`[status]` default; see "Agent processes"), `purpose`
 (`interactive` or `agent`; omitted takes the server's default, see "Limits"), `client` (the
-creating app's name) and `tags` (see "Clients and tags"), `description` (see "Descriptions"), and
-`input` (text typed into the shell once it is ready; see "Batch create").
+creating app's name) and `tags` (see "Clients and tags"), `description` (see "Descriptions"),
+`input` (text typed into the shell once it is ready; see "Batch create"), and `requestID` (makes
+the create safe to repeat; see "Repeating a create").
 Every new field may be omitted. Remote clients never send argv or environment: the server builds
 the spawn environment (see "Local tier").
 
@@ -1461,8 +1462,8 @@ the provider's shell; there is no verbatim local batch). Needs `ServerCapability
 (`terminals.batch`); an older server answers the route 404 (`LocalTierError.unsupported` from the
 local client).
 
-- **Request:** `{"terminals": [CreateTerminalRequest, ...]}` (`BatchCreateTerminalsRequest`), 1 to
-  16 items. Each item is a whole create request, so `labels`, `tags`, `client`, `description`,
+- **Request:** `{"terminals": [CreateTerminalRequest, ...], "requestID": "..."}`
+  (`BatchCreateTerminalsRequest`; `requestID` optional, see "Repeating a create"), 1 to 16 items. Each item is a whole create request, so `labels`, `tags`, `client`, `description`,
   `purpose` and `input` all apply; an item without `purpose` takes the route's default
   (`interactive` on the device API, `agent` on the local tier). On the device API the caller needs
   the create permission, as for a single create.
@@ -1527,6 +1528,52 @@ the create with `409 conflict`, so the text is never silently dropped.
 - **For Project Tabs (issue 0186):** create the Tab's login shell with no `command`, the Tab's
   folder as `workingDirectory` (the Project's `folder` plus the Tab's relative `folder`; `~`
   expands on the host), `purpose: interactive`, and the Tab's command plus `\n` as `input`.
+
+## Repeating a create (issue 0226)
+
+A create whose answer was lost (the connection dropped after the host started the terminal) can be
+repeated without starting a second terminal. Needs `ServerCapability.terminalsCreateOnce`
+(`terminals.createOnce`), on the device API and the local tier alike; an older server ignores the
+field and starts a second terminal, so check the capability before repeating.
+
+- **Field:** `requestID` (`String`, optional) on `CreateTerminalRequest` (`POST /v1/terminals`,
+  device API and local tier), `LocalCreateRequest` (`POST /v1/local/terminals`, `belfry create`)
+  and `BatchCreateTerminalsRequest` (`POST /v1/terminals/batch`, the whole batch). 1 to 128
+  printable ASCII characters without spaces (`0x21`...`0x7E`; `CreateRequestID`); a UUID fits.
+  Anything else is `400 invalid_request` ("requestID must be 1 to 128 printable ASCII characters
+  without spaces"). Without `requestID` nothing changes.
+- **Repeat:** a create carrying a `requestID` the same caller used within 10 minutes answers what
+  the first create answered (`201` and the same `CreatedTerminal`, secrets and `usage` included;
+  for a batch the same `BatchCreateTerminalsResponse`) and starts nothing, spending no create-rate
+  token. The body of a repeat isn't compared: the first create's answer stands.
+- **Caller:** a device by its key hash on the device API, a local client by its `Belfry-Client`
+  name on the local tier (for an `asParent` create, the caller's own name, not the parent's
+  device). Two callers' ids never meet, so pick ids that are unique for your client (a UUID).
+- **Starting:** a repeat while the first create is still starting waits for it and gets the same
+  answer, a failure included.
+- **Failures aren't remembered:** a first create that failed (any non-2xx: invalid, limit refusal,
+  spawn failure) is forgotten once it fails, so a repeat with the same id tries again.
+- **Ended terminals:** the id names "this create", not a live terminal: when the first terminal has
+  since exited, been closed or been forgotten, a repeat still answers its original `CreatedTerminal`
+  (with `state` as it was then). Check `GET /v1/terminals/{id}` for what it is now.
+- **Batches:** a batch's items may not carry their own `requestID` (`400 terminals[N]: requestID
+  goes on the batch, not its items`). Put one on the batch: a repeat answers the first batch's
+  whole response, per-item failures included, and starts nothing. Chosen over per-item ids because
+  a batch spends one create-rate token for all its items and answers in one response; to retry
+  only the items that failed, send them as a new batch (or creates) with a new id.
+- **Bounds:** memory only, per server process (a restart or hand-off forgets them). Answers are
+  kept 10 minutes after they were made (`CreateRequestID.window`), at most 1024 per server
+  (`CreateRequestID.maxRemembered`; past it the oldest answer is forgotten first). The id is never
+  logged.
+- **Clients:** `BelfryClient.create(CreateTerminalRequest(..., requestID: id))`,
+  `BelfryClient.createBatch(_:requestID:)`, `LocalTierClient.create(LocalCreateRequest(...,
+  requestID: id))`. In process: `LocalTier` and `BelfryServer` take a `CreateOnce` (BelfryServer;
+  `init(limit:window:now:)`, a clock to inject) and use a new one by default. The browser's
+  `/api/terminals` create doesn't repeat (it checks the field and ignores it).
+- **`belfry create`** sends a new UUID as `requestID` on every create. `--request-id <id>` sends
+  the given one instead, after checking the host lists `terminals.createOnce` (exit 1, nothing
+  sent, when it doesn't). When the socket fails, the error names the id it sent, so the caller can
+  repeat with `--request-id`. The CLI doesn't retry on its own.
 
 ## Running Projects (issue 0186)
 
@@ -2007,7 +2054,7 @@ example `claude`), never the argv, so observers don't see sandbox profiles or pa
 | `POST /v1/terminals/batch` | `BatchCreateTerminalsRequest` (≤ 512 KiB) → `201 BatchCreateTerminalsResponse` | as `POST /v1/terminals`, 1-16 items for one create-rate token; see "Batch create" |
 | `DELETE /v1/terminals/{id}` | → 204 | anyone (ending is never gated) |
 | `POST /v1/terminals/{id}/forget` | → 204, 409 while running | |
-| `POST /v1/local/terminals` | `LocalCreateRequest` (≤ 1 MiB) → `201 CreatedTerminal` | verbatim argv/env/cwd, client-chosen `id`, `clientMetadata`; with `asParent`, see below |
+| `POST /v1/local/terminals` | `LocalCreateRequest` (≤ 1 MiB) → `201 CreatedTerminal` | verbatim argv/env/cwd, client-chosen `id`, `clientMetadata`; with `asParent`, see below; `requestID`, see "Repeating a create" |
 | `POST /v1/local/terminals/{id}/signal` | `LocalSignalRequest` → 204 | control secret on `creatorOnly` |
 | `PUT /v1/local/terminals/{id}/attention` | `TerminalAttention` → 204 | status or control secret |
 | `PUT /v1/local/terminals/{id}/status` | `LocalStatusRequest` → 204 | status or control secret |
@@ -3451,6 +3498,23 @@ revision of https://github.com/brennanMKE/Belfry.
   data connection from one timer (Batty #0921), cancel a ping that outlives its budget, and treat
   `CancellationError` from that timeout as a frozen server (reconnect); `BelfryStreamClosed` and
   `.disconnected(.closed)` are this client's own close and need no action.
+
+- 2026-12-24 (#0226): **a create can be repeated safely**, see "Repeating a create". New:
+  `requestID` (optional string, 1 to 128 printable ASCII without spaces) on `CreateTerminalRequest`,
+  `LocalCreateRequest` and `BatchCreateTerminalsRequest` (the whole batch; a batch item carrying
+  one is `400`); the capability `terminals.createOnce` (`ServerCapability.terminalsCreateOnce`) on
+  the device API and the local tier. A create repeating an id the same caller (device key hash, or
+  local client name) used within 10 minutes answers the first create's `201` body and starts
+  nothing; a repeat while the first is starting waits for it; a failed create isn't remembered;
+  an ended terminal's create still answers with it. Memory only, at most 1024 answers. An invalid
+  id is `400 invalid_request`. New API: `CreateRequestID`, `CreateOnce` (BelfryServer),
+  `BelfryServer(createOnce:)`, `LocalTier(createOnce:)`, `BelfryClient.createBatch(_:requestID:)`,
+  `LocalTierClient.serverInfo()`; `belfry create --request-id`, and `belfry create` sends a new id
+  every time. Wire: additive; an older host ignores the field (and starts a second terminal), so
+  check the capability before repeating. **Batty changes:** send a new UUID `requestID` with each
+  create (and each Project batch) when the host lists `terminals.createOnce`, keep it until the
+  answer arrives, and repeat a create whose answer was lost with the same id; without the
+  capability, list terminals (by tag or label) before creating again.
 
 - 2026-12-24 (#0225): **an unpaired device is told apart from a bad network**: when the server's
   pinned key matched, this device presented its client certificate, and the connection ended

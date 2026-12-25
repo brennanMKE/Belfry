@@ -44,7 +44,7 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 | `help <verb>`, `<verb> --help` | usage, every flag, two or three examples. Kept short: an agent pays for each line it reads |
 | `list [--label k=v]... [--tag name]... [--client name] [--creator name] [--parent id] [--kind terminal\|pipe]` | processes; filters AND together. `--parent` keeps the terminals created with `create --as-parent` from that terminal (issue 0216). Columns add `CLIENT` (the creating app) and `TAGS` (issue 0109), and `DESCRIPTION` after `TITLE` (issue 0110) |
 | `info [id]` | one `TerminalInfo`: description, client, labels, tags, creator, controller, kind, attention, status, grid; `command:` (the creator's display name) and `executable:` (the program the host really exec'd, issue 0222; never its arguments); `last controlled:` once a controller has detached (issue 0111); and its client requests (issue 0214, below) |
-| `create [--label k=v]... [--tag name]... [--description text] [--display name] [--controller creator-only] [--cwd dir] -- argv...` | local spawn, verbatim argv/cwd, in the host's base environment with `--env K=V`... (or the CLI's own env with `--env-inherit`) on top (issue 0207). Prints the id |
+| `create [--label k=v]... [--tag name]... [--description text] [--display name] [--controller creator-only] [--cwd dir] [--request-id id] -- argv...` | local spawn, verbatim argv/cwd, in the host's base environment with `--env K=V`... (or the CLI's own env with `--env-inherit`) on top (issue 0207). Prints the id |
 | `output [id] [--lines N \| --bytes N] [--raw]` | recent output, plain text, through `GET /v1/terminals/{id}/output` (issue 0022): never attaches, works after exit; `--raw` writes the buffer's bytes unaltered |
 | `send [id] <text> [--enter] [--stdin]` | an `input` frame; returns after `inputAck`, which means written, not acted on |
 | `wait [id...] [--label k=v]... [--tag name]... (--exit \| --attention \| --match <regex> \| --quiet <seconds>) [--all] [--timeout s]` | blocks on stream frames, never polls; several ids or a filter return on the first to meet it, naming it (issue 0209) |
@@ -241,6 +241,14 @@ annotate.
   sent, since an older host would ignore the flag and make a local terminal). The trust step: any
   process running inside a device's terminal can create terminals as that device, which it can
   already approximate by typing into its own shell.
+- `create` sends a request id with every create (issue 0226; default a new UUID): repeating it
+  within 10 minutes, from the same `BELFRY_CLIENT` name, answers the terminal the first create made
+  and starts nothing, even when that terminal has ended since. Retry a create whose answer was lost
+  with `--request-id <id>` and the same arguments; when the socket fails, the error names the id it
+  sent. `--request-id` is 1 to 128 printable ASCII characters without spaces (usage error, exit 2,
+  otherwise) and needs a host that lists `terminals.createOnce` (exit 1, nothing sent, otherwise:
+  an older host would start a second terminal). A create that failed isn't remembered, so its
+  retry tries again. The CLI never retries on its own.
 - `documents` (issue 0182) reads and writes the server's document store over the local tier, as
   the `BELFRY_CLIENT` name: `list <collection>` prints the collection's revision and a row per
   document (`ID`, `REVISION`, `MODIFIED`, `BY`, `BYTES`, `SUMMARY`); `get <collection> <id>`

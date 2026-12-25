@@ -2,7 +2,7 @@
 
 import BelfryCLIKit
 import BelfryProtocol
-import BelfryServer
+@testable import BelfryServer
 import Foundation
 
 /// A `LocalTierClient` that calls a `LocalTier` directly, as one local client: the CLI's
@@ -59,6 +59,10 @@ struct InProcessLocalTierClient: LocalTierClient {
 
     func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal {
         try await Self.map { try await tier.create(request, for: identity) }
+    }
+
+    func serverInfo() async throws -> ServerInfo {
+        ServerInfo(name: "test", serverVersion: "0", keyHash: "", capabilities: BelfryServer.features(of: tier.provider))
     }
 
     /// The caller is this process, as the socket's peer credentials would name it.

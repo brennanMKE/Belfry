@@ -110,12 +110,16 @@ public struct BelfryServer: Sendable {
     public let clientRequests: ClientRequests
     /// Running Projects (issue 0186), shared with the local tier; nil serves no run routes.
     public let runs: RunStore?
+    /// Creates with a `requestID`, by device (issue 0226).
+    public let createOnce: CreateOnce
 
     /// `limiter` defaults to a new one for `configuration.limits`; pass one to share rate buckets
     /// with another server or to inject a clock. `dataHub` defaults to one with no services.
     public init(configuration: Configuration, provider: any PTYProvider, devices: any PairedDeviceStore,
                 pairing: PairingCoordinator? = nil, account: AccountBinding? = nil, limiter: TerminalLimiter? = nil,
-                dataHub: DataHub? = nil, clientRequests: ClientRequests = ClientRequests(), runs: RunStore? = nil) {
+                dataHub: DataHub? = nil, clientRequests: ClientRequests = ClientRequests(), runs: RunStore? = nil,
+                createOnce: CreateOnce = CreateOnce()) {
+        self.createOnce = createOnce
         self.clientRequests = clientRequests
         self.runs = runs
         self.configuration = configuration
@@ -405,7 +409,8 @@ public struct BelfryServer: Sendable {
             + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
             + (provider.numbersTerminals ? [ServerCapability.terminalNumbers] : [])
             + (provider.releasesControl ? [ServerCapability.terminalRelease] : [])
-            + [ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch]
+            + [ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch,
+               ServerCapability.terminalsCreateOnce]
             + (provider.typesInput ? [ServerCapability.terminalsInput] : [])
             + (provider.restoresModes ? [ServerCapability.streamModes] : [])
             + (provider.reportsInputProgress ? [ServerCapability.streamInputProgress] : [])
@@ -420,6 +425,7 @@ public struct BelfryServer: Sendable {
         let limiter = self.limiter
         let runs = self.runs
         let clientRequests = self.clientRequests
+        let createOnce = self.createOnce
         @Sendable func caller(_ context: RouteContext) throws(PTYProviderError) -> Caller {
             try Caller.resolve(Self.connectionPin(context.connection), in: devices)
         }
@@ -475,11 +481,14 @@ public struct BelfryServer: Sendable {
                     let purpose = create.purpose ?? .interactive
                     create.purpose = purpose
                     let identity = caller.identity, request = create
-                    try await runs?.admit(request)
-                    let created = try await limiter.create(purpose, for: identity, in: provider) {
-                        try await provider.create(request, for: identity)
+                    let created = try await createOnce.run(caller: identity, requestID: request.requestID) {
+                        try await runs?.admit(request)
+                        let created = try await limiter.create(purpose, for: identity, in: provider) {
+                            try await provider.create(request, for: identity)
+                        }
+                        try await runs?.joined(created, by: identity)
+                        return created
                     }
-                    try await runs?.joined(created, by: identity)
                     return try Self.json(created, status: .created)
                 } catch {
                     return try Self.failure(error)
@@ -499,10 +508,15 @@ public struct BelfryServer: Sendable {
                 do {
                     let caller = try caller(context)
                     try caller.checkCreate()
-                    for item in batch.terminals { try await runs?.admit(item) }
-                    let response = try await TerminalBatch.create(batch, defaultPurpose: .interactive, for: caller.identity,
-                                                                  provider: provider, limiter: limiter)
-                    for created in response.created { try? await runs?.joined(created, by: caller.identity) }
+                    if let problem = batch.problem { throw PTYProviderError.invalidRequest(problem) }
+                    let identity = caller.identity
+                    let response = try await createOnce.run(caller: identity, requestID: batch.requestID) {
+                        for item in batch.terminals { try await runs?.admit(item) }
+                        let response = try await TerminalBatch.create(batch, defaultPurpose: .interactive, for: identity,
+                                                                      provider: provider, limiter: limiter)
+                        for created in response.created { try? await runs?.joined(created, by: identity) }
+                        return response
+                    }
                     return try Self.json(response, status: .created)
                 } catch {
                     return try Self.failure(error)
@@ -1124,6 +1138,7 @@ public struct BelfryServer: Sendable {
         if let problem = request.clientAndTagsProblem { throw .invalidRequest(problem) }
         if let problem = request.description.flatMap(TerminalDescription.problem(with:)) { throw .invalidRequest(problem) }
         if let problem = request.inputProblem { throw .invalidRequest(problem) }
+        if let problem = CreateRequestID.problem(with: request.requestID) { throw .invalidRequest(problem) }
     }
 
     /// `validate(_:)`, then refuses `input` when `provider` can't type it, so it is never dropped.

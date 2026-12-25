@@ -197,12 +197,14 @@ public final class BelfryClient: Sendable {
     /// Creates up to 16 terminals for one token of the create rate (issue 0185): each item's
     /// result in request order, with the device's usage after the batch. Nothing is rolled back
     /// when an item fails. Throws `BelfryClientError.limit` when the rate refuses the whole batch.
-    /// Needs `ServerCapability.terminalsBatch`; an older server answers 404.
-    public func createBatch(_ requests: [CreateTerminalRequest]) async throws -> BatchCreateTerminalsResponse {
+    /// Needs `ServerCapability.terminalsBatch`; an older server answers 404. A `requestID` makes the
+    /// whole batch safe to repeat (`BatchCreateTerminalsRequest.requestID`, issue 0226).
+    public func createBatch(_ requests: [CreateTerminalRequest], requestID: String? = nil) async throws
+        -> BatchCreateTerminalsResponse {
         var urlRequest = URLRequest(url: url(BelfryPaths.terminalsBatch))
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try BelfryJSON.encoder().encode(BatchCreateTerminalsRequest(terminals: requests))
+        urlRequest.httpBody = try BelfryJSON.encoder().encode(BatchCreateTerminalsRequest(terminals: requests, requestID: requestID))
         return try await send(urlRequest, need: .recentSignIn(maxAge: nil))
     }
 

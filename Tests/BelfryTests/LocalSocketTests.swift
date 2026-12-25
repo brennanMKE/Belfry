@@ -99,6 +99,7 @@ struct AnnouncingLocalTierClient: LocalTierClient {
     func createAsParent(_ request: LocalCreateRequest, secret: String) async throws -> CreatedTerminal {
         try await base.createAsParent(request, secret: secret)
     }
+    func serverInfo() async throws -> ServerInfo { try await base.serverInfo() }
     func terminate(_ id: String) async throws { try await base.terminate(id) }
     func forget(_ id: String) async throws { try await base.forget(id) }
     func serverStatus() async throws -> BelfryStatusReport { try await base.serverStatus() }

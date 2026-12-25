@@ -6,16 +6,25 @@ import Foundation
 /// the create rate. Each item is a whole `CreateTerminalRequest`, checked as a single create is.
 public struct BatchCreateTerminalsRequest: Codable, Sendable, Equatable {
     public var terminals: [CreateTerminalRequest]
+    /// Makes the whole batch safe to repeat (issue 0226, `CreateRequestID`): a repeat from the same
+    /// caller within 10 minutes answers the first batch's response and starts nothing. The items
+    /// may not carry their own. Needs `ServerCapability.terminalsCreateOnce`.
+    public var requestID: String?
 
     public static let maxTerminals = 16
 
-    public init(terminals: [CreateTerminalRequest]) {
+    public init(terminals: [CreateTerminalRequest], requestID: String? = nil) {
         self.terminals = terminals
+        self.requestID = requestID
     }
 
-    /// Why the batch's size is invalid, or nil. Items are checked by the server.
+    /// Why the batch's size or request ids are invalid, or nil. Items are checked by the server.
     public var problem: String? {
-        (1...Self.maxTerminals).contains(terminals.count) ? nil : "a batch has 1 to \(Self.maxTerminals) terminals"
+        guard (1...Self.maxTerminals).contains(terminals.count) else { return "a batch has 1 to \(Self.maxTerminals) terminals" }
+        if let index = terminals.firstIndex(where: { $0.requestID != nil }) {
+            return "terminals[\(index)]: requestID goes on the batch, not its items"
+        }
+        return CreateRequestID.problem(with: requestID)
     }
 }
 

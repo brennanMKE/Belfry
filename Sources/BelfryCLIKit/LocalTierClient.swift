@@ -13,6 +13,8 @@ public protocol LocalTierClient: Sendable {
     /// secret (issue 0208). Throws `LocalTierError.unsupported(ServerCapability.localCreateAsParent)`
     /// before creating anything when the server doesn't list it.
     func createAsParent(_ request: LocalCreateRequest, secret: String) async throws -> CreatedTerminal
+    /// `GET /v1/info` on the local tier: the server's capabilities.
+    func serverInfo() async throws -> ServerInfo
     /// `POST /v1/terminals/batch` (issue 0185): up to 16 creates with the server's shell for one
     /// token of the create rate. Items without a `purpose` are `agent`; send `interactive` for a
     /// person's shells (a Project's Tabs). Throws `LocalTierError.unsupported` when the server has
@@ -90,6 +92,7 @@ public protocol LocalTierClient: Sendable {
 /// Clients that predate a route answer it as unsupported.
 extension LocalTierClient {
     public func serverStatus() async throws -> BelfryStatusReport { throw Self.unsupported }
+    public func serverInfo() async throws -> ServerInfo { throw Self.unsupported }
     public func createAsParent(_ request: LocalCreateRequest, secret: String) async throws -> CreatedTerminal {
         throw LocalTierError.unsupported(ServerCapability.localCreateAsParent)
     }

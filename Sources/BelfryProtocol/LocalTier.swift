@@ -100,13 +100,17 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
     /// The parent terminal's id, which the server fills in after checking an `asParent` create
     /// so the provider records `TerminalInfo.parent`. Never on the wire.
     public var parent: String?
+    /// Makes the create safe to repeat (issue 0226, `CreateRequestID`). Needs
+    /// `ServerCapability.terminalsCreateOnce`; an older server ignores it.
+    public var requestID: String?
 
     public init(arguments: [String], environment: [String: String] = [:], workingDirectory: String? = nil,
                 displayName: String? = nil, id: String? = nil, clientMetadata: String? = nil, columns: Int = 80,
                 rows: Int = 24, pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:],
                 kind: TerminalKind = .terminal, controllerPolicy: ControllerPolicy = .any,
                 exportSecrets: [SecretScope] = [.status], purpose: TerminalPurpose? = nil, tags: [String] = [],
-                terminalDescription: String? = nil, asParent: Bool? = nil) {
+                terminalDescription: String? = nil, asParent: Bool? = nil, requestID: String? = nil) {
+        self.requestID = requestID
         self.tags = tags
         self.terminalDescription = terminalDescription
         self.asParent = asParent
@@ -132,12 +136,12 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
         if arguments.isEmpty || arguments[0].isEmpty { return "arguments must name a program" }
         if columns < 1 || rows < 1 || columns > 4096 || rows > 4096 { return "grid out of range" }
         return TerminalLabels.problem(with: labels) ?? TerminalTags.problem(with: tags)
-            ?? terminalDescription.flatMap(TerminalDescription.problem(with:))
+            ?? terminalDescription.flatMap(TerminalDescription.problem(with:)) ?? CreateRequestID.problem(with: requestID)
     }
 
     private enum CodingKeys: String, CodingKey {
         case arguments, environment, workingDirectory, displayName, id, clientMetadata, columns, rows, pixelWidth, pixelHeight
-        case labels, kind, controllerPolicy, exportSecrets, purpose, tags, asParent
+        case labels, kind, controllerPolicy, exportSecrets, purpose, tags, asParent, requestID
         case terminalDescription = "description"
     }
 
@@ -158,7 +162,8 @@ public struct LocalCreateRequest: Codable, Sendable, Equatable, CustomStringConv
                   purpose: try c.decodeIfPresent(TerminalPurpose.self, forKey: .purpose),
                   tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
                   terminalDescription: try c.decodeIfPresent(String.self, forKey: .terminalDescription),
-                  asParent: try c.decodeIfPresent(Bool.self, forKey: .asParent))
+                  asParent: try c.decodeIfPresent(Bool.self, forKey: .asParent),
+                  requestID: try c.decodeIfPresent(String.self, forKey: .requestID))
     }
 
     public var description: String {

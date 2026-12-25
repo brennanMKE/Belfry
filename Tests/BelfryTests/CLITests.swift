@@ -35,7 +35,10 @@ final class CLIFixture: Sendable {
     let clientRequests: ClientRequests
     let documents: DocumentStore?
     let runs: RunStore?
-    var tier: LocalTier { LocalTier(provider: provider, clientRequests: clientRequests, documents: documents, runs: runs) }
+    let createOnce = CreateOnce()
+    var tier: LocalTier {
+        LocalTier(provider: provider, clientRequests: clientRequests, documents: documents, runs: runs, createOnce: createOnce)
+    }
     let written = Mutex<[String: Data]>([:])
     /// What the CLI wrote to a person (`CLIContext.write`): prompts and what it showed first.
     let prompted = Mutex("")

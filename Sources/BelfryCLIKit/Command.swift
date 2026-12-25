@@ -227,14 +227,30 @@ struct Command {
                 return scope
             }
         }
+        let repeated = parsed.value("request-id")
+        if let repeated, !CreateRequestID.isValid(repeated) {
+            throw UsageError("--request-id is 1 to \(CreateRequestID.maxBytes) printable ASCII characters without spaces")
+        }
+        let requestID = repeated ?? UUID().uuidString.lowercased()
         let request = LocalCreateRequest(arguments: parsed.rest, environment: environment,
                                          workingDirectory: parsed.value("cwd"),
                                          displayName: parsed.value("display") ?? parsed.rest[0],
                                          labels: try labels(parsed.all("label"), flag: "--label"),
                                          kind: kind, controllerPolicy: policy, exportSecrets: exports,
                                          tags: try tags(parsed.all("tag"), flag: "--tag"),
-                                         terminalDescription: parsed.value("description"))
+                                         terminalDescription: parsed.value("description"), requestID: requestID)
         if let problem = request.problem { throw UsageError(problem) }
+        if repeated != nil, !(try await client.serverInfo()).offers(ServerCapability.terminalsCreateOnce) {
+            throw CLIFailure(code: .failed, message: "this host's Belfry can't repeat a create safely (it lacks \(ServerCapability.terminalsCreateOnce)); check `\(context.cliName) list` before creating again")
+        }
+        do {
+            return try await create(request, asParent: asParent)
+        } catch LocalTierError.unavailable(let why) {
+            throw LocalTierError.unavailable("\(why); if the terminal may have started, `\(context.cliName) create --request-id \(requestID) ...` with the same arguments repeats this create without starting a second one")
+        }
+    }
+
+    private func create(_ request: LocalCreateRequest, asParent: Bool) async throws -> String {
         let created: CreatedTerminal
         if asParent {
             guard let secret = try secret(.status), !secret.isEmpty else {

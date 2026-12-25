@@ -163,6 +163,12 @@ public enum ServerCapability {
     /// `TerminalInfo.parent` the parent's id. A server without it ignores `asParent` and creates
     /// a local terminal, so a client checks for it first. Listed on the local tier only.
     public static let localCreateAsParent = "local.createAsParent"
+    /// Creates take a `requestID` (`CreateTerminalRequest.requestID`,
+    /// `LocalCreateRequest.requestID`, `BatchCreateTerminalsRequest.requestID`; issue 0226): a
+    /// repeat from the same caller within 10 minutes answers the first create's answer and starts
+    /// nothing, so a create whose answer was lost can be repeated. A server without it ignores the
+    /// field and starts a second terminal, so a client checks for it before repeating.
+    public static let terminalsCreateOnce = "terminals.createOnce"
 }
 
 extension ServerInfo {
@@ -612,6 +618,11 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     /// prints nothing (issue 0185). Never run in place of the shell, and never logged. 1 to
     /// `maxInputBytes` bytes; include the newline to run it. Needs `ServerCapability.terminalsInput`.
     public var input: String?
+    /// Makes the create safe to repeat (issue 0226, `CreateRequestID`): a repeat from the same
+    /// caller within 10 minutes answers the first create's answer and starts nothing. Needs
+    /// `ServerCapability.terminalsCreateOnce`; an older server ignores it. Not allowed on a batch's
+    /// items: `BatchCreateTerminalsRequest.requestID` covers the whole batch.
+    public var requestID: String?
 
     public static let maxInputBytes = 8192
 
@@ -619,8 +630,9 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
                 pixelWidth: Int = 0, pixelHeight: Int = 0, labels: [String: String] = [:], kind: TerminalKind = .terminal,
                 controllerPolicy: ControllerPolicy = .any, exportSecrets: [SecretScope] = [.status],
                 purpose: TerminalPurpose? = nil, client: String? = nil, tags: [String] = [], description: String? = nil,
-                input: String? = nil) {
+                input: String? = nil, requestID: String? = nil) {
         self.input = input
+        self.requestID = requestID
         self.client = client
         self.tags = tags
         self.description = description
@@ -639,7 +651,7 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case workingDirectory, command, columns, rows, pixelWidth, pixelHeight, labels, kind, controllerPolicy, exportSecrets, purpose
-        case client, tags, description, input
+        case client, tags, description, input, requestID
     }
 
     public init(from decoder: any Decoder) throws {
@@ -658,7 +670,8 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
                   client: try c.decodeIfPresent(String.self, forKey: .client),
                   tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
                   description: try c.decodeIfPresent(String.self, forKey: .description),
-                  input: try c.decodeIfPresent(String.self, forKey: .input))
+                  input: try c.decodeIfPresent(String.self, forKey: .input),
+                  requestID: try c.decodeIfPresent(String.self, forKey: .requestID))
     }
 
     /// Why `input` is invalid, or nil.
