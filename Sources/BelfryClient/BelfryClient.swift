@@ -61,6 +61,7 @@ public typealias BelfryTokenProvider = @Sendable (BelfryTokenNeed) async throws 
 public final class BelfryClient: Sendable {
     public let baseURL: URL
     private let session: URLSession
+    private let delegate: PinningDelegate
     private let token: BelfryTokenProvider?
     private let allowsCleartext: Bool
     private let dataSlot = Mutex(DataSlot())
@@ -80,6 +81,7 @@ public final class BelfryClient: Sendable {
         self.token = token
         self.allowsCleartext = allowsCleartextForTesting
         let delegate = PinningDelegate(serverPin: serverPin, identity: identity)
+        self.delegate = delegate
         self.session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
     }
 
@@ -91,6 +93,10 @@ public final class BelfryClient: Sendable {
     deinit {
         session.invalidateAndCancel()
     }
+
+    /// Tasks whose handshake is still recorded; 0 once every call, stream and data connection
+    /// has finished opening.
+    var recordedHandshakes: Int { delegate.recordedTaskCount }
 
     public func info() async throws -> ServerInfo {
         let info: ServerInfo = try await send(URLRequest(url: url(BelfryPaths.info)), need: nil)
@@ -278,7 +284,7 @@ public final class BelfryClient: Sendable {
         for item in advertisement?.queryItems ?? [] { components.queryItems?.append(URLQueryItem(name: item.name, value: item.value)) }
         let url = components.url!
         let session = self.session, token = self.token, secure = requireSecure
-        return BelfryStream {
+        return BelfryStream(handshakes: delegate) {
             try secure()
             var request = URLRequest(url: url)
             if let token {
@@ -294,7 +300,8 @@ public final class BelfryClient: Sendable {
     /// (no caller, no subscription) holds it. Throws `BelfryDataError.disconnected` when the
     /// server closes it before `hello` (1008 for a device that isn't paired or has too many data
     /// connections, 1013 during a hand-off), `BelfryClientError.unauthorized` when a server bound
-    /// to an account refuses the token.
+    /// to an account refuses the token, `BelfryDeviceRefused` when the TLS handshake refuses this
+    /// device (most likely unpaired; issue 0225).
     public func dataConnection() async throws -> BelfryDataConnection {
         let opening: Task<BelfryDataConnection, any Error> = dataSlot.withLock { slot in
             if let connection = slot.connection, connection.end == nil { return Task { connection } }
@@ -327,8 +334,18 @@ public final class BelfryClient: Sendable {
         if let token {
             request.setValue("Bearer \(try await token(.signedIn))", forHTTPHeaderField: "Authorization")
         }
-        let core = DataConnectionCore(socket: URLSessionDataSocket(task: session.webSocketTask(with: request)))
-        let hello = try await core.start()
+        let task = session.webSocketTask(with: request)
+        let socket = URLSessionDataSocket(task: task)
+        let core = DataConnectionCore(socket: socket)
+        let hello: DataHello
+        do {
+            hello = try await core.start()
+        } catch {
+            if let failure = socket.failure, let refused = delegate.refusal(after: failure, task: task) { throw refused }
+            delegate.forget(task)
+            throw error
+        }
+        delegate.forget(task)
         return BelfryDataConnection(hello: hello, core: core, owner: self)
     }
 
@@ -425,12 +442,12 @@ public final class BelfryClient: Sendable {
         if let token, let need {
             request.setValue("Bearer \(try await token(need))", forHTTPHeaderField: "Authorization")
         }
-        var (data, response) = try await session.data(for: request)
+        var (data, response) = try await load(request)
         if let token, need != nil, let challenge = Self.challenge(response),
            challenge.error == .insufficientUserAuthentication {
             request.setValue("Bearer \(try await token(.recentSignIn(maxAge: challenge.maxAge)))",
                              forHTTPHeaderField: "Authorization")
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await load(request)
         }
         if runRefusals, let http = response as? HTTPURLResponse, ![200, 201, 204, 401, 429, 503].contains(http.statusCode), http.statusCode >= 400,
            let refusal = try? BelfryJSON.decoder().decode(RunRefusal.self, from: data) {
@@ -439,6 +456,20 @@ public final class BelfryClient: Sendable {
         try Self.check(data, response)
         guard let http = response as? HTTPURLResponse else { throw BelfryClientError.invalidResponse }
         return (data, http)
+    }
+
+    /// `session.data(for:)`, throwing `BelfryDeviceRefused` for a refusal at the handshake.
+    private func load(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let created = CreatedTask()
+        do {
+            let result = try await session.data(for: request, delegate: created)
+            if let task = created.task { delegate.forget(task) }
+            return result
+        } catch {
+            if let task = created.task, let refused = delegate.refusal(after: error, task: task) { throw refused }
+            if let task = created.task { delegate.forget(task) }
+            throw error
+        }
     }
 
     static func challenge(_ response: URLResponse?) -> BelfryAuthChallenge? {
@@ -560,7 +591,8 @@ public struct BelfryStreamClosed: Error, Sendable, Equatable {
 
 /// A live terminal stream over a WebSocket. `frames` finishes by throwing `BelfryStreamEnd`
 /// when the server closes the stream with a code, so a client can tell a permissions change
-/// (reopen) from a policy close (don't).
+/// (reopen) from a policy close (don't), and with `BelfryDeviceRefused` when the TLS handshake
+/// refuses this device (issue 0225).
 public final class BelfryStream: Sendable {
     private let ready: Task<URLSessionWebSocketTask, any Error>
     private let cursor: OSAllocatedUnfairLock<StreamOutputCursor>
@@ -576,8 +608,9 @@ public final class BelfryStream: Sendable {
     /// is the `since` to reattach with.
     public var outputOffset: UInt64? { cursor.withLock { $0.offset } }
 
-    /// `open` makes the task (after fetching a token, say); it is resumed here.
-    init(open: @escaping @Sendable () async throws -> URLSessionWebSocketTask) {
+    /// `open` makes the task (after fetching a token, say); it is resumed here. `handshakes`
+    /// turns a refusal at the handshake into `BelfryDeviceRefused`.
+    init(handshakes: PinningDelegate? = nil, open: @escaping @Sendable () async throws -> URLSessionWebSocketTask) {
         let ready = Task {
             let task = try await open()
             task.resume()
@@ -608,12 +641,17 @@ public final class BelfryStream: Sendable {
                         BelfryClientError.unauthorized(challenge)
                     } else if let task, let end = BelfryStreamEnd(closeCode: task.closeCode.rawValue, closeReason: task.closeReason) {
                         end
+                    } else if let task, let refused = handshakes?.refusal(after: error, task: task) {
+                        refused
                     } else {
                         error
                     }
+                    if let task { handshakes?.forget(task) }
                     pings.end(end)
                     continuation.finish(throwing: end)
+                    return
                 }
+                if let task { handshakes?.forget(task) }
             }
             continuation.onTermination = { _ in receiver.cancel() }
         }
@@ -671,27 +709,46 @@ public final class BelfryStream: Sendable {
     }
 }
 
-/// Trusts the server only by its pinned key and answers client-certificate challenges.
+/// Trusts the server only by its pinned key and answers client-certificate challenges. Only the
+/// task-level challenge method is implemented, so URLSession sends connection-level challenges
+/// (server trust, client certificate) there with their task, and each task's handshake is
+/// recorded until `refusal(after:task:)` or `forget(_:)` takes it.
 final class PinningDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, Sendable {
     let serverPin: KeyPin?
     nonisolated(unsafe) let identity: SecIdentity?
+    private let handshakes = Mutex<[Int: Handshake]>([:])
+
+    struct Handshake {
+        var pinned = false
+        var presentedCertificate = false
+    }
 
     init(serverPin: KeyPin?, identity: SecIdentity?) {
         self.serverPin = serverPin
         self.identity = identity
     }
 
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
-        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        handle(challenge)
-    }
-
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge) async
         -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        handle(challenge)
+        handle(challenge, task: task.taskIdentifier)
     }
 
-    private func handle(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    /// `BelfryDeviceRefused` when `task` failed with `error` after its server matched the pin and
+    /// this device sent its certificate, before any HTTP answer; nil otherwise. Forgets the task.
+    func refusal(after error: any Error, task: URLSessionTask) -> BelfryDeviceRefused? {
+        let handshake = handshakes.withLock { $0.removeValue(forKey: task.taskIdentifier) }
+        guard let handshake, handshake.pinned, task.response == nil, let error = error as? URLError,
+              HandshakeRefusal.matches(error, presentedCertificate: handshake.presentedCertificate) else { return nil }
+        return BelfryDeviceRefused(code: error.code)
+    }
+
+    func forget(_ task: URLSessionTask) {
+        _ = handshakes.withLock { $0.removeValue(forKey: task.taskIdentifier) }
+    }
+
+    var recordedTaskCount: Int { handshakes.withLock { $0.count } }
+
+    private func handle(_ challenge: URLAuthenticationChallenge, task: Int) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         switch challenge.protectionSpace.authenticationMethod {
         case NSURLAuthenticationMethodServerTrust:
             guard let serverPin, let trust = challenge.protectionSpace.serverTrust,
@@ -700,9 +757,11 @@ final class PinningDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegat
                   let pin = try? KeyPin(publicKey: key), pin == serverPin else {
                 return (.cancelAuthenticationChallenge, nil)
             }
+            handshakes.withLock { $0[task, default: Handshake()].pinned = true }
             return (.useCredential, URLCredential(trust: trust))
         case NSURLAuthenticationMethodClientCertificate:
             guard let identity else { return (.cancelAuthenticationChallenge, nil) }
+            handshakes.withLock { $0[task, default: Handshake()].presentedCertificate = true }
             return (.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
         default:
             return (.performDefaultHandling, nil)

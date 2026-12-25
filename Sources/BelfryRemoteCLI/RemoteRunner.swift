@@ -278,6 +278,9 @@ struct Remote {
             default:
                 throw CLIFailure(code: .failed, message: "\(host.name): \(error)")
             }
+        } catch is BelfryDeviceRefused {
+            throw CLIFailure(code: .failed, message: "\(host.name) at \(host.url.absoluteString) refused this device in the TLS handshake, "
+                + "most likely because it doesn't know it; pair this device with it again (`\(cli) hosts pair`)")
         } catch let error as URLError {
             throw CLIFailure(code: .failed, message: "can't reach \(host.name) at \(host.url.absoluteString): \(error.localizedDescription)")
         }

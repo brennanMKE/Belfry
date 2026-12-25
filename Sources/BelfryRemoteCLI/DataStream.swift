@@ -110,6 +110,8 @@ struct DataStream {
             return CLIFailure(code: .failed, message: "\(reach) (\(reason)); if it doesn't know this device, \(pairing)")
         case BelfryDataError.disconnected(let end):
             return CLIFailure(code: .failed, message: "\(reach): \(Self.describe(end))")
+        case is BelfryDeviceRefused:
+            return CLIFailure(code: .failed, message: "\(place) at \(endpoint.url.absoluteString) refused this device in the TLS handshake, most likely because it doesn't know it; \(pairing)")
         case BelfryClientError.unauthorized:
             return CLIFailure(code: .failed, message: "\(place) is bound to an account and needs its owner's sign-in, which `\(cli) data` can't give")
         case let error as URLError:

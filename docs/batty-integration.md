@@ -220,6 +220,17 @@ machine in the middle gets one online guess per try and can't test PINs offline.
   `409 not permitted: this device is not paired` (streams: an `error` frame, then 1008). Once
   paired, the same key works at once, even on the connection it paired on. With the window
   closed an unknown key fails the handshake, as does a connection with no client certificate.
+- Told apart from a bad network (issue 0225): when the server's key matched the pin, this device
+  sent its certificate, and the connection then ended before any HTTP answer with `URLError`
+  -1005 (`networkConnectionLost`), -1200 (`secureConnectionFailed`) or -1205
+  (`clientCertificateRejected`), `BelfryClient` calls, `openDataConnection()`/`dataConnection()`
+  throw `BelfryDeviceRefused` (`public struct BelfryDeviceRefused: Error, Sendable, Equatable`,
+  with the `code`), and `BelfryStream.frames` finishes with it. It means **most likely unpaired**:
+  a real network drop in the middle of the handshake can look the same, so retry once to confirm
+  before asking the user to pair again. A failure before the certificate was sent (no route, the
+  wrong server key, no certificate asked for) stays the `URLError`. PIN pairing uses the same rule
+  for its `notOpen`/`expired`. A connection that was already open when the device was unpaired
+  still gets `409 not permitted` (requests) or 1008 (streams, data connections).
 
 ## Permissions
 
@@ -3440,6 +3451,25 @@ revision of https://github.com/brennanMKE/Belfry.
   data connection from one timer (Batty #0921), cancel a ping that outlives its budget, and treat
   `CancellationError` from that timeout as a frozen server (reconnect); `BelfryStreamClosed` and
   `.disconnected(.closed)` are this client's own close and need no action.
+
+- 2026-12-24 (#0225): **an unpaired device is told apart from a bad network**: when the server's
+  pinned key matched, this device presented its client certificate, and the connection ended
+  before any HTTP answer with `URLError` -1005, -1200 or -1205, `BelfryClient` calls,
+  `openDataConnection()`/`dataConnection()` throw `BelfryDeviceRefused`, and `BelfryStream.frames`
+  finishes with it; before, all three threw (or finished with) the `URLError`, or, for a data
+  connection, `BelfryDataError.disconnected(.failed(code: nil, ...))`. Any failure before the
+  certificate was sent (no route, wrong server key, no client certificate asked for) is unchanged.
+  It means "most likely unpaired": a network drop mid-handshake can look the same. New API:
+  `BelfryDeviceRefused` (`public struct BelfryDeviceRefused: Error, Sendable, Equatable,
+  CustomStringConvertible`, `public let code: URLError.Code`). It is a type of its own, not the
+  `BelfryClientError.deviceRefused` Batty asked for, nor a new `BelfryStreamEnd` or
+  `BelfryDataConnectionEnd` case: Batty switches exhaustively over all three
+  (`GatewayCallErrorMapping.swift`, `GatewayDataHub.classify`), so a new case would break its
+  build. Wire: unchanged; no host change. **Batty changes:** catch `BelfryDeviceRefused` (from
+  calls, stream `frames` and data connections) before the `URLError`/transport mapping, retry once
+  if you want to rule out a dropped network, then stop retrying and ask the user to pair this Mac
+  again. Until Batty maps it, `GatewayCallError(error)` turns it into `.other(...)`, which the data
+  hub treats as final rather than retrying.
 
 ## Later: multiplexed connection
 

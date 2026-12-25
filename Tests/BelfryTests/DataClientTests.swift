@@ -234,12 +234,8 @@ import Testing
         let stranger = try DeviceIdentity.ephemeral(name: "stranger")
         try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
             // With no pairing window open, the TLS handshake turns an unpaired key away before
-            // any close code can be sent.
-            let refused = await dataError({ _ = try await server.client(stranger).dataConnection() })
-            guard case .disconnected(.failed(code: nil, _)) = refused else {
-                Issue.record("an unpaired device should fail the handshake, not \(String(describing: refused))")
-                return
-            }
+            // any close code can be sent: `BelfryDeviceRefused` (0225).
+            await #expect(throws: BelfryDeviceRefused.self) { _ = try await server.client(stranger).dataConnection() }
 
             // 0199: a third connection is served and the oldest is told to reconnect, not 1008.
             let oldest = try await server.client(book).dataConnection()

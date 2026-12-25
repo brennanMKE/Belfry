@@ -627,6 +627,10 @@ final class DataConnectionCore: Sendable {
 /// A data connection's WebSocket through URLSession, with the client's pinning delegate.
 final class URLSessionDataSocket: BelfryDataSocket {
     private let task: URLSessionWebSocketTask
+    private let failed = Mutex<(any Error)?>(nil)
+
+    /// The error the first failed `receive()` threw.
+    var failure: (any Error)? { failed.withLock { $0 } }
 
     init(task: URLSessionWebSocketTask) {
         self.task = task
@@ -640,7 +644,14 @@ final class URLSessionDataSocket: BelfryDataSocket {
 
     func receive() async throws -> Data {
         while true {
-            switch try await task.receive() {
+            let message: URLSessionWebSocketTask.Message
+            do {
+                message = try await task.receive()
+            } catch {
+                failed.withLock { if $0 == nil { $0 = error } }
+                throw error
+            }
+            switch message {
             case .data(let data): return data
             case .string: continue
             @unknown default: continue

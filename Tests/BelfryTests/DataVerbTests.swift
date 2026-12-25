@@ -287,9 +287,22 @@ import BelfryRemoteCLI
             try client.pair("loop", server)
             let result = await client.run(["data", "host", "--once"])
             #expect(result.exitCode == .failed)
-            // The server turns an unpaired key away in the TLS handshake, so the CLI can only suggest it.
-            #expect(result.stderr.hasPrefix("belfry: can't reach loop at https://127.0.0.1:"))
-            #expect(result.stderr.hasSuffix("; if it doesn't know this device, pair this device with it again (`belfry hosts pair`)\n"))
+            // The server turns an unpaired key away in the TLS handshake: `BelfryDeviceRefused` (0225).
+            #expect(result.stderr == "belfry: loop at \(server.url.absoluteString) refused this device in the TLS handshake, "
+                + "most likely because it doesn't know it; pair this device with it again (`belfry hosts pair`)\n")
+        }
+    }
+
+    @Test func listingOnAHostThatForgotThisDeviceSaysToPairAgain() async throws {
+        let client = try Client()
+        defer { client.finish() }
+        let other = try DeviceIdentity.ephemeral(name: "other")
+        try await LoopbackServer.with(pairedClients: [other]) { server in
+            try client.pair("loop", server)
+            let result = await client.run(["list", "--host", "loop"])
+            #expect(result.exitCode == .failed)
+            #expect(result.stderr == "belfry: loop at \(server.url.absoluteString) refused this device in the TLS handshake, "
+                + "most likely because it doesn't know it; pair this device with it again (`belfry hosts pair`)\n")
         }
     }
 
@@ -332,8 +345,8 @@ import BelfryRemoteCLI
 
             let refused = await stranger.run(["data", "host", "--once"], stranger.context(connect: connect, hasLocalServer: true))
             #expect(refused.exitCode == .failed)
-            #expect(refused.stderr.hasPrefix("belfry: can't reach the server here at https://127.0.0.1:\(server.port) ("))
-            #expect(refused.stderr.hasSuffix("if it doesn't know this device, pair this machine's client key with it once (`belfry pair`, then `belfry hosts pair 127.0.0.1`, in a terminal), or pass --host <name>\n"))
+            #expect(refused.stderr == "belfry: the server here at https://127.0.0.1:\(server.port) refused this device in the TLS handshake, "
+                + "most likely because it doesn't know it; pair this machine's client key with it once (`belfry pair`, then `belfry hosts pair 127.0.0.1`, in a terminal), or pass --host <name>\n")
 
             let down = await client.run(["data", "host"], client.context(connect: { _, _ in InstanceSocket() }, hasLocalServer: true))
             #expect(down.exitCode == .failed)

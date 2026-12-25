@@ -227,8 +227,7 @@ public final class BelfryPINPairing: Sendable {
     /// own certificate, no client certificate asked for) is this side's or the network's, and is
     /// thrown as the `URLError` so it isn't mistaken for "pairing isn't open".
     static func isHandshakeRefusal(_ error: URLError, presentedCertificate: Bool) -> Bool {
-        guard presentedCertificate else { return false }
-        return [.secureConnectionFailed, .clientCertificateRejected, .networkConnectionLost].contains(error.code)
+        HandshakeRefusal.matches(error, presentedCertificate: presentedCertificate)
     }
 
     /// The decoded body of a 2xx answer, or the refusal as an error. `notFound` replaces a 404 or
