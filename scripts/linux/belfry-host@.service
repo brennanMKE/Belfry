@@ -13,6 +13,11 @@ ExecStart=%h/.local/bin/belfry-host --instance %i
 ExecReload=/bin/kill -USR1 $MAINPID
 Restart=on-failure
 RestartSec=10
+# Only the host is the unit's to kill when it stops or crashes (issue 0237): the default
+# (control-group) would also kill a hand-off keeper and every shell it holds when a new image dies
+# before it serves, so the next start could take nothing back. A stopped host still ends its shells
+# (their PTYs close); only processes that ignore SIGHUP outlive it, as on macOS.
+KillMode=process
 UMask=0077
 # The unit's cgroup holds the host and every shell it serves, so these cap the shells too.
 # Raise them with `systemctl --user edit belfry-host@<tag>` on a machine with room.

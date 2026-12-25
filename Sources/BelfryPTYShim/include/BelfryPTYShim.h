@@ -44,4 +44,46 @@ int belfry_exit_watch_fired(int exit_watch);
 /// a named one.
 int belfry_open_unnamed_file(const char *folder);
 
+/// The most fds a hand-off keeper holds (issue 0237): PTY masters plus the state file.
+#define BELFRY_KEEPER_MAX_FDS 4096
+
+/// Starts a hand-off keeper (issue 0237): a grandchild of this process, in a session of its own,
+/// that holds dups of `fds` (`fds[0]` the hand-off state file, the rest PTY masters) and nothing
+/// else past stderr, while the image this process execs into starts. It writes `<folder>/
+/// keeper.<its pid>.sock` (0600). On `belfry_keeper_release` it removes the socket, closes
+/// everything and exits; if this process exits first (the new image crashed or quit before it
+/// served), it gives the fds to the first same-user process that connects to that socket
+/// (`belfry_keeper_take`) and waits for it to release them in turn, or for it to die, and so on;
+/// `orphan_timeout_ms` with no such process alive and it gives up (the shells then get SIGHUP).
+/// While this process lives and hasn't released it, it holds the fds whatever the time, and
+/// writes one line to stderr once `serve_warning_ms` have passed. Forks, then calls only
+/// async-signal-safe functions in the children. Returns 0 and sets the release channel
+/// (close-on-exec; the new image gets it with the close-on-exec flag cleared) and the keeper's
+/// pid, or an errno (ENAMETOOLONG: the socket path doesn't fit; ETIMEDOUT: the keeper never said
+/// it was ready); on failure no keeper is left.
+int belfry_keeper_spawn(const int *fds, int count, const char *folder, unsigned int orphan_timeout_ms,
+                        unsigned int serve_warning_ms, int *out_channel, pid_t *out_keeper);
+
+/// Tells a keeper to let go (one byte on its channel), then waits up to `timeout_ms` for it to
+/// close the channel, which it does once its socket is gone and it holds nothing. Closes
+/// `channel`. Returns 0, ETIMEDOUT, or an errno from the write.
+int belfry_keeper_release(int channel, unsigned int timeout_ms);
+
+/// Connects to the keeper socket at `path`, checks that its peer is this user's process `pid`,
+/// and receives what it holds: `*out_count` fds into `fds` (state file first) with the numbers
+/// they had in the host that died (`old_numbers`), and that host's pid. The connection stays open
+/// in `*out_connection` (close-on-exec): write one byte and close it (`belfry_keeper_release`)
+/// once every terminal is served; close it without a byte, or exit, and the keeper waits for the
+/// next taker. Returns 0, ECONNREFUSED or ENOENT (nobody listens: a stale socket), EPERM (the
+/// peer isn't that process of this user), EBUSY (the keeper's host still lives, so it doesn't
+/// answer within `timeout_ms`), EPROTO (not a keeper's answer), or another errno.
+int belfry_keeper_take(const char *path, pid_t pid, unsigned int timeout_ms, int *fds, int *old_numbers,
+                       int capacity, int *out_count, pid_t *out_host, int *out_connection);
+
+/// Whether `pid` is the session leader of the PTY whose master is `master`: Linux asks the PTY
+/// for its session (TIOCGSID), macOS compares the pid's controlling terminal with the PTY's.
+/// Returns 0 when it is, ESRCH when no such process runs, EPERM when it is another process, or
+/// another errno when it can't tell.
+int belfry_pty_session_leader(int master, pid_t pid);
+
 #endif

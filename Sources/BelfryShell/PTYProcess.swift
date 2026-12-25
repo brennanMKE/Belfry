@@ -37,6 +37,9 @@ final class PTYProcess: @unchecked Sendable {
     private let exitQueue: Int32
     /// An adopted child's wait status, when it had already exited by adoption.
     private let adoptedStatus: Int32?
+    /// False for a shell taken back from a hand-off keeper (issue 0237): its parent died, so
+    /// launchd or init reaps it and its exit status never reaches this process.
+    let isChild: Bool
     private var paused = false
     /// Output yielded and not yet `consumed`; reading stops at `outputWindow` (issue 0210).
     private var unconsumed = 0
@@ -71,7 +74,13 @@ final class PTYProcess: @unchecked Sendable {
         case notAChild
         /// Its exit can't be watched; an errno.
         case watch(Int32)
+        /// Not a child: the pid isn't (or can't be shown to be) the leader of the PTY's session.
+        case notItsSession(Int32)
     }
+
+    /// The wait status reported for a process that isn't this one's child when it ends: its real
+    /// status went to launchd or init. Exit code 129, as for the SIGHUP a lost terminal gets.
+    static let unknownStatus: Int32 = 129 << 8
 
     init(path: String, arguments: [String], environment: [String], workingDirectory: String,
          grid: TerminalGrid) throws(SpawnError) {
@@ -96,6 +105,7 @@ final class PTYProcess: @unchecked Sendable {
         self.pid = pid
         self.exitQueue = exitQueue
         adoptedStatus = nil
+        isChild = true
         (events, continuation) = AsyncStream.makeStream()
         queue.async { self.start() }
     }
@@ -127,6 +137,35 @@ final class PTYProcess: @unchecked Sendable {
         }
         self.exitQueue = exitQueue
         adoptedStatus = waited == pid ? status : nil
+        isChild = true
+        (events, continuation) = AsyncStream.makeStream()
+        queue.async { self.start() }
+    }
+
+    /// Takes over a shell that isn't this process's child, on its PTY master: one a hand-off
+    /// keeper held after the host that spawned it died (issue 0237). The exit watch (a kqueue's
+    /// `NOTE_EXIT` or a pidfd, both fine on a non-child of the same user) is armed first, then the
+    /// pid is checked to lead the PTY's session, so a pid that was reused is never signalled. One
+    /// that has already exited is reported at once with `unknownStatus`, as is any later exit.
+    init(adoptingNonChild master: Int32, pid: pid_t) throws(AdoptError) {
+        guard fcntl(master, F_GETFD) >= 0, isatty(master) == 1 else { throw .badMaster }
+        var exitQueue: Int32 = -1
+        let watch = belfry_pty_watch_exit(pid, &exitQueue)
+        if watch != 0, watch != ESRCH { throw .watch(watch) }
+        if watch == 0 {
+            let leader = belfry_pty_session_leader(master, pid)
+            if leader != 0, leader != ESRCH {
+                close(exitQueue)
+                throw .notItsSession(leader)
+            }
+        }
+        _ = fcntl(master, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        self.master = master
+        self.pid = pid
+        self.exitQueue = watch == 0 ? exitQueue : -1
+        adoptedStatus = watch == 0 ? nil : Self.unknownStatus
+        isChild = false
         (events, continuation) = AsyncStream.makeStream()
         queue.async { self.start() }
     }
@@ -363,6 +402,7 @@ final class PTYProcess: @unchecked Sendable {
     /// After the exit watch fires: the child is exiting, so a blocking wait is brief.
     private func reap() {
         guard !finished else { return }
+        guard isChild else { return finish(Self.unknownStatus) }
         var status: Int32 = 0
         while waitpid(pid, &status, 0) < 0 {
             guard errno == EINTR else { status = 0; break }

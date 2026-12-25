@@ -110,7 +110,9 @@ there's no web UI to put behind it.
 
 The unit caps memory at 512 MB (`MemoryMax`) for the host and every shell it serves together, and
 restarts the host only after a crash (`belfry server stop` ends it for good); `systemctl --user
-reload` hands off in place (see "Update in place"). Raise the cap with
+reload` hands off in place (see "Update in place"). Stopping or a crash kills only the host
+(`KillMode=process`): its shells end because their PTYs close, and a process that ignores SIGHUP
+outlives it, as on macOS. Raise the cap with
 `systemctl --user edit belfry-host@<tag>` on a Pi with room to spare.
 
 ## Update in place (issue 0167)
@@ -135,8 +137,15 @@ restarts the same build in place. A binary that can't adopt the running host's s
 variant, a build without hand-off, not belfry-host) is refused, and the host serves on as it was.
 `belfry handoff --executable /path/to/belfry-host` hands off to a binary somewhere else.
 
-When the unit file changes (this one gained `ExecReload`), copy it first and run
-`systemctl --user daemon-reload`; that doesn't touch the running host. A host started from a build
+If the new binary crashes, exits or hangs before it serves (issue 0237), a hand-off keeper holds
+every shell: systemd restarts the host (`Restart=on-failure`, 10 s later) and that start takes the
+shells back, with their ids and scrollback; a hung host needs `systemctl --user restart
+belfry-host@beta`. The journal shows `belfry-host hand-off keeper <pid>: ...` lines and "taken
+back from hand-off keeper". This needs `KillMode=process` in the unit: with systemd's default it
+kills the keeper and every shell along with the crashed host.
+
+When the unit file changes (this one gained `ExecReload`, then `KillMode=process`), copy it first
+and run `systemctl --user daemon-reload`; that doesn't touch the running host. A host started from a build
 older than this one refuses the hand-off, so the first update to it is a restart, which ends
 every shell: `systemctl --user restart belfry-host@beta`.
 

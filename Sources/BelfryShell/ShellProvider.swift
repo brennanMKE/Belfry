@@ -811,8 +811,10 @@ public actor ShellProvider: LocalPTYProvider {
 
     /// Serves the terminals of a previous image of this process. A terminal that can't be
     /// adopted is logged, its master closed and its record kept as ended (code 129, as for the
-    /// SIGHUP its shell gets); the rest are adopted regardless.
-    public func adopt(_ state: HandoffState) -> HandoffAdoption {
+    /// SIGHUP its shell gets); the rest are adopted regardless. `children` false: the shells were
+    /// a dead host's, taken back from its hand-off keeper (issue 0237), so they are watched as
+    /// non-children (`PTYProcess.init(adoptingNonChild:pid:)`).
+    public func adopt(_ state: HandoffState, children: Bool = true) -> HandoffAdoption {
         var report = HandoffAdoption()
         exits = max(exits, state.exits)
         for terminal in state.terminals {
@@ -833,7 +835,7 @@ public actor ShellProvider: LocalPTYProvider {
                 do {
                     guard let fd = terminal.masterFD, let pid = info.pid else { throw PTYProcess.AdoptError.badMaster }
                     do {
-                        process = try PTYProcess(adopting: fd, pid: pid)
+                        process = try Self.adoptProcess(master: fd, pid: pid, children: children)
                     } catch {
                         close(fd)
                         throw error
@@ -878,14 +880,14 @@ public actor ShellProvider: LocalPTYProvider {
 
     /// When a hand-off's state can't be read: serves each inherited PTY as a new interactive
     /// terminal (new id and secrets, no scrollback), so no shell is lost.
-    public func adoptOrphans(_ orphans: [HandoffOrphan]) -> HandoffAdoption {
+    public func adoptOrphans(_ orphans: [HandoffOrphan], children: Bool = true) -> HandoffAdoption {
         var report = HandoffAdoption()
         for orphan in orphans {
             let id = "pid\(orphan.pid)"
             let process: PTYProcess
             do {
                 guard sessions[id] == nil else { throw PTYProcess.AdoptError.badMaster }
-                process = try PTYProcess(adopting: orphan.masterFD, pid: orphan.pid)
+                process = try Self.adoptProcess(master: orphan.masterFD, pid: orphan.pid, children: children)
             } catch {
                 close(orphan.masterFD)
                 logger.error("can't adopt pid \(orphan.pid, privacy: .public): \(String(describing: error), privacy: .public); its PTY is closed")
@@ -904,6 +906,26 @@ public actor ShellProvider: LocalPTYProvider {
         }
         logger.notice("adopted \(report.running.count, privacy: .public) terminals without their state; \(report.failed.count, privacy: .public) failed")
         return report
+    }
+
+    /// A shell this image inherited: its child, or, when it isn't (`children` false, or a shell an
+    /// earlier image of this process took back from a keeper, issue 0237), a non-child.
+    private static func adoptProcess(master: Int32, pid: Int32, children: Bool) throws(PTYProcess.AdoptError) -> PTYProcess {
+        if children {
+            do {
+                return try PTYProcess(adopting: master, pid: pid)
+            } catch .notAChild {
+            } catch {
+                throw error
+            }
+        }
+        return try PTYProcess(adoptingNonChild: master, pid: pid)
+    }
+
+    /// Running terminals whose shell isn't this process's child (taken back from a keeper, issue
+    /// 0237): only a build that lists `Handoff.adoptsNonChildrenFeature` can adopt them.
+    public func runningNonChildren() -> Int {
+        sessions.values.count { $0.info.state == .running && $0.process?.isChild == false }
     }
 
     /// Calls `onChange` with every terminal, as after a change.

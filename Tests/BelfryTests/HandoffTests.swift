@@ -299,12 +299,18 @@ final class HostUnderTest: @unchecked Sendable {
         var text: String { all.joined(separator: "\n") }
     }
 
-    init() throws {
+    /// Whether `stop()` removes the folder: not when a later host serves the same one.
+    var removesFolder = true
+
+    /// A host on a new temporary folder, or on `folder` (a second start of the same instance);
+    /// `environment` is added to this process's.
+    init(folder existing: URL? = nil, environment: [String: String] = [:]) throws {
         guard FileManager.default.isExecutableFile(atPath: Self.host), FileManager.default.isExecutableFile(atPath: Self.cli) else {
             throw HostUnderTestError.notBuilt
         }
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("bh-\(UUID().uuidString.prefix(8))")
+        folder = existing ?? FileManager.default.temporaryDirectory.appendingPathComponent("bh-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if !environment.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 } }
         process.executableURL = URL(fileURLWithPath: Self.host)
         process.arguments = ["--local-only", "--no-advertise", "--api-off", "--port", "0",
                              "--data", folder.path]
@@ -354,7 +360,7 @@ final class HostUnderTest: @unchecked Sendable {
                 _ = exit.wait(for: Self.guardLimit)
             }
         }
-        try? FileManager.default.removeItem(at: folder)
+        if removesFolder { try? FileManager.default.removeItem(at: folder) }
     }
 
     func client(_ name: String = "test") -> UnixSocketLocalTierClient {

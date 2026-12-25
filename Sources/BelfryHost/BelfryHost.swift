@@ -191,12 +191,16 @@ public final class BelfryHost: Sendable {
     let handoffs = HandoffCounter()
     /// Fired by an accepted hand-off; a new one for each `run`.
     private let handoffRequested = Mutex(StopSignal())
+    /// The hand-off keeper this image releases once it serves (issue 0237): the one the previous
+    /// image forked, or the one whose terminals this host took back after a host died.
+    private let heldKeeper = Mutex<HandoffKeeper?>(nil)
 
     private enum HandoffPhase {
         case idle
         case checking
         /// Checked; `state` is set once the provider has stopped and the streams have ended.
-        case accepted(executable: String, state: HostHandoffState?)
+        /// `keeper`: the candidate releases a hand-off keeper (issue 0237).
+        case accepted(executable: String, state: HostHandoffState?, keeper: Bool)
     }
 
     /// Puts the CLI at `cliPath` (the variant's, beside belfry-host) first on the shells' `PATH`,
@@ -405,12 +409,35 @@ public final class BelfryHost: Sendable {
         }
     }
 
-    /// The `instanceID` of the image that handed off to this one, when its state reads.
-    public static func handedOffInstanceID(_ result: Handoff.ReadResult?) -> String? {
+    /// The `instanceID` of the image that handed off to this one (or of the host whose keeper
+    /// this one took the terminals from, `hostPID`), when its state reads.
+    public static func handedOffInstanceID(_ result: Handoff.ReadResult?, hostPID: Int32 = getpid()) -> String? {
         guard case .state(let payload, _) = result,
               let state = try? PropertyListDecoder().decode(HostHandoffState.self, from: payload),
-              state.hostPID == getpid() else { return nil }
+              state.hostPID == hostPID else { return nil }
         return state.instanceID
+    }
+
+    /// Keeps `keeper` until `releaseKeeper()`.
+    public func holdKeeper(_ keeper: HandoffKeeper) {
+        heldKeeper.withLock { $0 = keeper }
+    }
+
+    /// Lets the held keeper go, once every terminal is served (or before this image execs another),
+    /// and waits until it holds nothing. Returns its pid and the release's errno; nil when none is held.
+    @discardableResult
+    public func releaseKeeper() -> (pid: Int32, error: Int32)? {
+        guard let keeper = heldKeeper.withLock({ held -> HandoffKeeper? in
+            defer { held = nil }
+            return held
+        }) else { return nil }
+        let error = keeper.release()
+        if error == 0 {
+            logger.notice("hand-off keeper \(keeper.pid, privacy: .public) released")
+        } else {
+            logger.error("hand-off keeper \(keeper.pid, privacy: .public) release: \(String(cString: strerror(error)), privacy: .public)")
+        }
+        return (keeper.pid, error)
     }
 
     // MARK: - Hand-off
@@ -428,15 +455,31 @@ public final class BelfryHost: Sendable {
         }
         guard claimed else { throw PTYProviderError.conflict("a hand-off is already under way") }
         let variant = configuration.variant.rawValue
-        let check = await Task.detached { () -> Result<Void, Handoff.Failure> in
+        let check = await Task.detached { () -> Result<Set<String>, Handoff.Failure> in
             Result { () throws(Handoff.Failure) in try Handoff.checkCandidate(executable, variant: variant) }
         }.value
-        if case .failure(let failure) = check {
+        let features: Set<String>
+        switch check {
+        case .failure(let failure):
             handoff.withLock { $0 = .idle }
             logger.error("hand-off to \(executable, privacy: .public) refused: \(failure.description, privacy: .public)")
             throw PTYProviderError.conflict(failure.description)
+        case .success(let listed):
+            features = listed
         }
-        handoff.withLock { $0 = .accepted(executable: executable, state: nil) }
+        let nonChildren = await provider.runningNonChildren()
+        if nonChildren > 0, !features.contains(Handoff.adoptsNonChildrenFeature) {
+            handoff.withLock { $0 = .idle }
+            let why = "\(executable) can't adopt the \(nonChildren) terminals this host took back from a hand-off keeper "
+                + "(a build before 0.4.1): it would end them; hand off to this build or a later one"
+            logger.error("hand-off refused: \(why, privacy: .public)")
+            throw PTYProviderError.conflict(why)
+        }
+        let keeper = features.contains(Handoff.keeperFeature)
+        if !keeper {
+            logger.notice("\(executable, privacy: .public) can't release a hand-off keeper (a build before 0.4.1): handing off without one")
+        }
+        handoff.withLock { $0 = .accepted(executable: executable, state: nil, keeper: keeper) }
         let running = await provider.terminals().count { $0.state == .running }
         logger.notice("hand-off to \(executable, privacy: .public) accepted with \(running, privacy: .public) running terminals")
         handoffRequested.withLock { $0 }.fire()
@@ -447,7 +490,7 @@ public final class BelfryHost: Sendable {
     /// The binary an accepted hand-off will exec, once `run` has returned for it.
     public var pendingHandoff: String? {
         handoff.withLock { phase in
-            if case .accepted(let executable, .some) = phase { executable } else { nil }
+            if case .accepted(let executable, .some, _) = phase { executable } else { nil }
         }
     }
 
@@ -471,19 +514,22 @@ public final class BelfryHost: Sendable {
                                      webSetupCode: await authenticator.exportSetupCode(), instanceID: configuration.instanceID,
                                      instance: configuration.instance, createAnswers: answers)
         handoff.withLock { phase in
-            if case .accepted(let executable, _) = phase { phase = .accepted(executable: executable, state: state) }
+            if case .accepted(let executable, _, let keeper) = phase { phase = .accepted(executable: executable, state: state, keeper: keeper) }
         }
     }
 
     /// After `run` returned for an accepted hand-off: writes the state to an unlinked file, keeps
     /// it and the PTY masters across exec, and execs the binary with `arguments` (this process's,
-    /// without argv[0]) plus `--adopt-fd`. Returns only when that fails, after undoing it all, so
-    /// the caller can run again.
+    /// without argv[0]) plus `--adopt-fd`. When the candidate releases keepers, a hand-off keeper
+    /// holds the same fds meanwhile (issue 0237) and the binary also gets `--handoff-keeper`.
+    /// Returns only when that fails, after undoing it all, so the caller can run again.
     public func execHandoff(arguments: [String]) async -> String {
-        let accepted = handoff.withLock { phase -> (String, HostHandoffState)? in
-            if case .accepted(let executable, .some(let state)) = phase { (executable, state) } else { nil }
+        let accepted = handoff.withLock { phase -> (String, HostHandoffState, Bool)? in
+            if case .accepted(let executable, .some(let state), let keeper) = phase { (executable, state, keeper) } else { nil }
         }
-        guard let (executable, state) = accepted else { return "no hand-off was accepted" }
+        guard let (executable, state, usesKeeper) = accepted else { return "no hand-off was accepted" }
+        // A keeper still held (a hand-off right after this image started) never outlives its exec.
+        releaseKeeper()
         let failure: String
         do {
             let encoder = PropertyListEncoder()
@@ -491,13 +537,19 @@ public final class BelfryHost: Sendable {
             let payload = try encoder.encode(state)
             let orphans = state.shell.orphans
             let fd = try Handoff.writeState(payload, orphans: orphans, in: configuration.data)
-            let keep = Set(orphans.map(\.masterFD) + [fd])
+            let keeper = usesKeeper ? spawnKeeper(state: fd, masters: orphans.map(\.masterFD)) : nil
+            let keep = Set(orphans.map(\.masterFD) + [fd] + (keeper.map { [$0.channel] } ?? []))
             Handoff.prepareDescriptors(keeping: keep)
             logger.notice("handing off to \(executable, privacy: .public): \(orphans.count, privacy: .public) running terminals")
-            let code = Handoff.exec(executable, arguments: HostOptions.withoutAdoption(arguments) + [Handoff.adoptFlag, String(fd)])
+            let code = Handoff.exec(executable, arguments: HostOptions.withoutAdoption(arguments) + [Handoff.adoptFlag, String(fd)]
+                                    + (keeper.map { [Handoff.keeperFlag, $0.argument] } ?? []))
             Handoff.restoreCloseOnExec(keep)
+            let released = keeper.map { keeper in
+                let error = keeper.release()
+                return "; hand-off keeper \(keeper.pid) " + (error == 0 ? "released" : "release: \(String(cString: strerror(error)))")
+            } ?? ""
             close(fd)
-            failure = "exec \(executable) failed: \(String(cString: strerror(code)))"
+            failure = "exec \(executable) failed: \(String(cString: strerror(code)))" + released
         } catch {
             failure = "can't write the hand-off state: \(error)"
         }
@@ -508,13 +560,46 @@ public final class BelfryHost: Sendable {
         return failure
     }
 
-    /// Serves the terminals (and browser sessions) of the image that exec'd this one.
-    public func adopt(_ result: Handoff.ReadResult) async -> ShellProvider.HandoffAdoption {
+    /// Forks the hand-off keeper; nil (logged) when it can't, and the hand-off goes on without.
+    private func spawnKeeper(state: Int32, masters: [Int32]) -> HandoffKeeper? {
+        guard let folder = HandoffKeeper.folder(data: configuration.data) else {
+            logger.error("no hand-off keeper: \(self.configuration.data.path, privacy: .public)/run isn't a private folder of this user's; handing off without one")
+            return nil
+        }
+        let started = Self.monotonicSeconds()
+        do {
+            let keeper = try HandoffKeeper.spawn(state: state, masters: masters, in: folder)
+            let elapsed = Int((Self.monotonicSeconds() - started) * 1000)
+            logger.notice("hand-off keeper \(keeper.pid, privacy: .public) holds \(masters.count, privacy: .public) terminals (started in \(elapsed, privacy: .public) ms)")
+            return keeper
+        } catch {
+            logger.error("no hand-off keeper: \(error.description, privacy: .public); handing off without one")
+            return nil
+        }
+    }
+
+    /// Serves the terminals (and browser sessions) of the image that exec'd this one, or, with
+    /// `recovered`, those a dead host's hand-off keeper gave back (issue 0237): then the state's
+    /// master numbers are the dead host's, mapped to the fds received, its shells aren't this
+    /// process's children, and input it carried is dropped (the image that died may have written
+    /// it already, and typing a command twice is worse than losing it).
+    public func adopt(_ result: Handoff.ReadResult, recovered: HandoffKeeper.Taken? = nil) async -> ShellProvider.HandoffAdoption {
+        let hostPID = recovered?.hostPID ?? getpid()
+        let children = recovered == nil
+        func mapped(_ orphans: [HandoffOrphan]) -> [HandoffOrphan] {
+            guard let recovered else { return orphans.filter { $0.masterFD > 2 } }
+            return orphans.compactMap { orphan in recovered.masters[orphan.masterFD].map { HandoffOrphan(pid: orphan.pid, masterFD: $0) } }
+        }
+        func adoptOrphans(_ orphans: [HandoffOrphan]) async -> ShellProvider.HandoffAdoption {
+            let adopting = mapped(orphans)
+            recovered?.closeMasters(except: Set(adopting.map(\.masterFD)))
+            return await provider.adoptOrphans(adopting, children: children)
+        }
         switch result {
         case .state(let payload, let orphans):
             do {
-                let state = try PropertyListDecoder().decode(HostHandoffState.self, from: payload)
-                guard state.hostPID == getpid() else { throw HostHandoffError.otherProcess(state.hostPID) }
+                var state = try PropertyListDecoder().decode(HostHandoffState.self, from: payload)
+                guard state.hostPID == hostPID else { throw HostHandoffError.otherProcess(state.hostPID) }
                 guard state.variant == configuration.variant.rawValue else { throw HostHandoffError.otherVariant(state.variant) }
                 if let instance = state.instance, instance != configuration.instance {
                     throw HostHandoffError.otherInstance(instance)
@@ -522,18 +607,35 @@ public final class BelfryHost: Sendable {
                 await authenticator.importSessions(state.webSessions)
                 if let setup = state.webSetupCode { await authenticator.importSetupCode(setup) }
                 if let answers = state.createAnswers { await restore(answers) }
-                handoffs.count.withLock { $0 = state.handoffs }
-                return await provider.adopt(state.shell)
+                if let recovered {
+                    var dropped = 0
+                    for index in state.shell.terminals.indices {
+                        if let fd = state.shell.terminals[index].masterFD { state.shell.terminals[index].masterFD = recovered.masters[fd] }
+                        let terminal = state.shell.terminals[index]
+                        if terminal.unwrittenInput != nil || terminal.typedInput != nil { dropped += 1 }
+                        state.shell.terminals[index].unwrittenInput = nil
+                        state.shell.terminals[index].unwrittenMarks = nil
+                        state.shell.terminals[index].typedInput = nil
+                    }
+                    if dropped > 0 {
+                        logger.notice("\(dropped, privacy: .public) terminals had input in flight at the failed hand-off; it is dropped, never typed twice")
+                    }
+                    recovered.closeMasters(except: Set(state.shell.terminals.compactMap(\.masterFD)))
+                } else {
+                    handoffs.count.withLock { $0 = state.handoffs }
+                }
+                return await provider.adopt(state.shell, children: children)
             } catch {
-                handoffs.count.withLock { $0 = max($0, 1) }
+                if children { handoffs.count.withLock { $0 = max($0, 1) } }
                 logger.error("can't read the hand-off state: \(String(describing: error), privacy: .public); adopting its terminals without it")
-                return await provider.adoptOrphans(orphans.filter { $0.masterFD > 2 })
+                return await adoptOrphans(orphans)
             }
         case .orphansOnly(let orphans, let why):
-            handoffs.count.withLock { $0 = max($0, 1) }
+            if children { handoffs.count.withLock { $0 = max($0, 1) } }
             logger.error("can't read the hand-off state: \(why, privacy: .public); adopting its terminals without it")
-            return await provider.adoptOrphans(orphans.filter { $0.masterFD > 2 })
+            return await adoptOrphans(orphans)
         case .unreadable(let why):
+            recovered?.closeMasters(except: [])
             logger.error("can't read the hand-off file: \(why, privacy: .public); no terminals adopted")
             return ShellProvider.HandoffAdoption(failed: [why])
         }

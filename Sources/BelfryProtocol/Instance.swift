@@ -512,6 +512,9 @@ public enum BelfryServiceDefinition {
         ExecReload=/bin/kill -USR1 $MAINPID
         Restart=on-failure
         RestartSec=10
+        # Only the host is killed when it stops or crashes, not a hand-off keeper and the shells it
+        # holds for the next start (issue 0237).
+        KillMode=process
         UMask=0077
         # The unit's cgroup holds the host and every shell it serves.
         MemoryHigh=384M

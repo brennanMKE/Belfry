@@ -42,6 +42,9 @@ public struct HostOptions: Sendable, Equatable {
     public var oidcAudience: String?
     /// Set only by a hand-off's exec (issue 0025): the fd of the previous image's state.
     public var adoptFD: Int32?
+    /// Set only by a hand-off's exec from a build with keepers (issue 0237): the keeper this image
+    /// releases once it serves.
+    public var handoffKeeper: HandoffKeeper?
 
     #if os(macOS)
     public static let webOffByDefault = false
@@ -150,6 +153,10 @@ public struct HostOptions: Sendable, Equatable {
                 let text = try value(argument)
                 guard let fd = Int32(text), fd > 2 else { throw .badValue(argument, text) }
                 options.adoptFD = fd
+            case Handoff.keeperFlag:
+                let text = try value(argument)
+                guard let keeper = HandoffKeeper.parse(text) else { throw .badValue(argument, text) }
+                options.handoffKeeper = keeper
             case "-h", "--help": throw .help
             case "-v", "--version": throw .version
             default: throw .unknown(argument)
@@ -161,12 +168,12 @@ public struct HostOptions: Sendable, Equatable {
 
     public var socketPath: String { socket ?? BelfryVariant.socketPath(in: data) }
 
-    /// `arguments` without `--adopt-fd` and its value: what a hand-off passes on.
+    /// `arguments` without `--adopt-fd`, `--handoff-keeper` and their values: what a hand-off passes on.
     public static func withoutAdoption(_ arguments: [String]) -> [String] {
         var kept: [String] = []
         var remaining = arguments[...]
         while let argument = remaining.popFirst() {
-            if argument == Handoff.adoptFlag {
+            if argument == Handoff.adoptFlag || argument == Handoff.keeperFlag {
                 _ = remaining.popFirst()
             } else {
                 kept.append(argument)
@@ -236,8 +243,26 @@ public enum BelfryHostMain {
         } catch {
             fail(variant, "\(error)\n\(HostOptions.usage(variant))")
         }
+        // Close-on-exec at once: nothing this image spawns may hold the keeper's channel.
+        if let keeper = options.handoffKeeper { _ = fcntl(keeper.channel, F_SETFD, FD_CLOEXEC) }
+        // Handed off by an image without keepers (0.4.0 and older, issue 0237): start one now.
+        var ownKeeper: HandoffKeeper?
+        if let fd = options.adoptFD, options.handoffKeeper == nil {
+            ownKeeper = HandoffKeeper.spawnForAdoption(stateFD: fd, data: options.data)
+        }
         // First, so the state file is closed whatever happens next.
-        let handedOff = options.adoptFD.map { Handoff.readState(fd: $0) }
+        var handedOff = options.adoptFD.map { Handoff.readState(fd: $0) }
+        // A host that died during a hand-off left its terminals with a keeper (issue 0237): take
+        // them back before anything else can fail, so the keeper keeps waiting if this start fails.
+        var recovered: HandoffKeeper.Taken?
+        if handedOff == nil, let folder = HandoffKeeper.folder(data: options.data, create: false) {
+            let (taken, notes) = HandoffKeeper.take(from: folder)
+            notes.forEach { print("\(variant.hostExecutableName): \($0)") }
+            if let taken {
+                recovered = taken
+                handedOff = Handoff.readState(fd: taken.stateFD)
+            }
+        }
         #if !os(macOS)
         if options.oidcIssuer != nil { fail(variant, "account binding (--oidc-issuer) isn't supported on Linux yet") }
         #endif
@@ -282,7 +307,8 @@ public enum BelfryHostMain {
         let configuration = HostConfiguration(variant: variant, serverName: serverName, data: options.data,
                                               socketPath: options.socketPath, webPort: options.port,
                                               tailnetPort: options.localOnly ? nil : options.tailnetPort, relyingParty: relyingParty, owner: owner, api: api, shell: shell,
-                                              instanceID: BelfryHost.handedOffInstanceID(handedOff) ?? ServerInfo.makeInstanceID(),
+                                              instanceID: BelfryHost.handedOffInstanceID(handedOff, hostPID: recovered?.hostPID ?? getpid())
+                                                ?? ServerInfo.makeInstanceID(),
                                               instance: options.instance,
                                               registry: registersRunning(options, registry: registry) ? registry : nil,
                                               servesWeb: !options.webOff)
@@ -294,10 +320,14 @@ public enum BelfryHostMain {
         }
 
         if let handedOff {
-            let adoption = await host.adopt(handedOff)
-            print("\(variant.hostExecutableName): handed off: \(adoption.running.count) running and \(adoption.ended.count) ended terminals adopted"
+            let adoption = await host.adopt(handedOff, recovered: recovered)
+            let how = recovered.map { "taken back from hand-off keeper \($0.keeper.pid) (host pid \($0.hostPID) ended before it served)" }
+                ?? "handed off"
+            print("\(variant.hostExecutableName): \(how): \(adoption.running.count) running and \(adoption.ended.count) ended terminals adopted"
                 + (adoption.failed.isEmpty ? "" : "; \(adoption.failed.count) failed: \(adoption.failed.joined(separator: "; "))"))
+            if options.adoptFD != nil { failForTests(after: "adopt") }
         }
+        if let keeper = options.handoffKeeper ?? ownKeeper ?? recovered?.keeper { host.holdKeeper(keeper) }
 
         let stop = StopSignal()
         signal(SIGINT, SIG_IGN)
@@ -354,6 +384,12 @@ public enum BelfryHostMain {
                 switch event {
                 case .ready(let ready):
                     printReady(ready, host: host, options: options, setupCode: setupCode, passkeys: passkeys)
+                    // Every terminal is served: the keeper can go (issue 0237).
+                    Task.detached {
+                        guard let (pid, error) = host.releaseKeeper() else { return }
+                        print("\(variant.hostExecutableName): hand-off keeper \(pid) "
+                              + (error == 0 ? "released" : "release: \(String(cString: strerror(error)))"))
+                    }
                 #if canImport(dnssd)
                 case .advertised(let registration):
                     let configuration = host.configuration
@@ -382,7 +418,32 @@ public enum BelfryHostMain {
             exit(3)
         }
         print(Handoff.checkAnswer(variant: variant.rawValue))
+        // Only when asked: a host before issue 0237 wants the answer line alone.
+        if ProcessInfo.processInfo.environment[Handoff.checkFeaturesVariable] != nil {
+            Handoff.features.forEach { print(Handoff.featureLine($0)) }
+        }
         exit(0)
+    }
+
+    /// For tests of a hand-off that fails after its exec (issue 0237): set in the environment of
+    /// a host, its next image (only one started with `--adopt-fd`) fails as named after adopting:
+    /// `crash-in-adopt` (killed by SIGKILL), `exit-before-serving` (exit status 1) or
+    /// `hang-before-serving` (never serves).
+    public static let testFailureVariable = "BELFRY_TEST_HANDOFF_FAILURE"
+
+    static func failForTests(after step: String) {
+        guard let failure = ProcessInfo.processInfo.environment[testFailureVariable] else { return }
+        FileHandle.standardError.write(Data("belfry-host: \(testFailureVariable)=\(failure) after \(step)\n".utf8))
+        switch failure {
+        case "crash-in-adopt":
+            kill(getpid(), SIGKILL)
+        case "exit-before-serving":
+            exit(1)
+        case "hang-before-serving":
+            while true { pause() }
+        default:
+            return
+        }
     }
 
     static func printReady(_ ready: BelfryHost.Ready, host: BelfryHost, options: HostOptions, setupCode: String?,

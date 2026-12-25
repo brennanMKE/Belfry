@@ -51,8 +51,13 @@ import Testing
         #expect(unit.contains("Restart=on-failure"))
         // `systemctl --user reload` is the in-place update (issue 0167).
         #expect(unit.contains("ExecReload=/bin/kill -USR1 $MAINPID"))
+        // A crash kills only the host, not a hand-off keeper and its shells (issue 0237).
+        #expect(unit.contains("\nKillMode=process\n"))
         #expect(unit.contains("MemoryMax=512M") && unit.contains("MemoryHigh=384M"))
         #expect(unit.contains("WantedBy=default.target"))
+        let shipped = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/linux/belfry-host@.service")
+        #expect((try? String(contentsOf: shipped, encoding: .utf8))?.contains("\nKillMode=process\n") == true)
     }
 
     @Test func theServiceLabelIsThePlatformsOwn() {

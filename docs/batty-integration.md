@@ -2557,7 +2557,12 @@ secret, not from an agent's process tree), but the CLI doesn't need a terminal f
 
 1. The host runs `<binary> --handoff-check 1` and goes on only if it answers
    `belfry-host handoff-check ok variant=<its variant>`; an older build, another variant or any
-   other binary is refused (409) and the host keeps running untouched.
+   other binary is refused (409) and the host keeps running untouched. With
+   `BELFRY_HANDOFF_CHECK_FEATURES` set in its environment (0.4.1 and later always set it), a
+   candidate from 0.4.1 on also lists what it supports, one line each after the answer:
+   `belfry-host handoff-check feature keeper` (it releases a hand-off keeper, below) and
+   `... feature non-child` (it adopts shells that aren't its children). A host that has terminals
+   it took back from a keeper refuses (409) a candidate without `non-child`, which would end them.
 2. `ShellProvider.prepareHandoff()` stops reading every PTY (unread output stays in the kernel;
    an exit stays to be reaped), ends every stream (local, web, TLS) with an `error` frame and close
    reason **"server restarting"** (WebSocket 1013), and refuses creates and attaches with 409
@@ -2584,6 +2589,59 @@ secret, not from an agent's process tree), but the CLI doesn't need a terminal f
    adoption), then listens. A terminal that
    can't be adopted is logged and kept as an ended record (code 129). If exec fails, the host
    undoes it all and serves on.
+
+#### If the new image fails before it serves: the hand-off keeper (issue 0237)
+
+Once `execv` succeeds, the new image is the only holder of the PTY masters; if it crashed, exited
+or hung before serving, every shell would get SIGHUP. A **hand-off keeper** holds them meanwhile:
+
+- **What it is.** `belfry_keeper_spawn` (BelfryPTYShim, called from `HandoffKeeper.spawn` in
+  BelfryShell): the old image forks, the child calls `setsid` and forks again, and the grandchild
+  is the keeper. It is a fork of the old image, so it needs no binary on disk (an update has
+  already replaced it), and from the fork on it runs only async-signal-safe C: no malloc, no
+  locks, no Swift. It holds dups of the state file and every running terminal's master, stdio,
+  one end of a socket pair (the release channel), its own listening socket
+  `<data>/run/keeper.<pid>.sock` (0600, in the 0700 run folder) and an exit watch on the host pid
+  (kqueue `NOTE_EXIT`, a pidfd on Linux); everything else is closed. Its own session means
+  launchd's kill of the job's process group on exit misses it; being a grandchild means the host
+  never has to reap it. Starting it takes a few ms (a fork of a ~80 MB host) inside the hand-off's
+  downtime.
+- **When.** Only when the candidate listed `keeper`: the old image forks the keeper right after
+  writing the state and passes the new image `--handoff-keeper <channel fd>:<keeper pid>`. An image
+  started with `--adopt-fd` and no keeper (handed off by 0.4.0 or older) forks one for itself
+  first thing (`HandoffKeeper.spawnForAdoption`, from the orphans in the state file's header), so
+  even the first update to this build is covered from the moment its `main` runs; the check has
+  already shown it gets that far.
+- **Normal path.** The new image releases the keeper when it serves (the `.ready` event, after
+  every terminal is adopted): one byte on the channel; the keeper removes its socket, closes
+  everything and exits, and the image waits (at most 5 s, off the main path) for the channel to
+  close. A failed exec releases it before the host serves on. An image never execs another with a
+  keeper still held.
+- **The new image dies** (crash, exit, killed): the keeper's exit watch fires; it writes one line to
+  stderr and waits for a taker. The next `belfry-host` start of the instance (launchd's KeepAlive,
+  systemd's `Restart=on-failure`, or by hand), before anything else that could fail, connects to
+  `<data>/run/keeper.*.sock`, checks the peer is this user's process with the pid in the name
+  (`getpeereid` + `LOCAL_PEERPID`, `SO_PEERCRED`) and receives the state and masters over
+  `SCM_RIGHTS` (the keeper checks the taker's uid too). It adopts them as after a hand-off: same
+  ids, pids, secrets, labels, scrollback, records and `instanceID`, the dead host's master numbers
+  mapped to the fds received. Then it serves and releases the keeper the same way. If that start
+  dies too, the keeper waits for the next one. A socket nobody listens on is removed; a keeper
+  whose host still runs doesn't answer, and the start goes on without it.
+- **The new image hangs:** the keeper holds the fds as long as the image lives, whatever the
+  time, and says so on stderr after 120 s. It neither kills the image nor runs the old binary
+  (which an update has replaced): restart the server (`launchctl kickstart -k`, `systemctl --user
+  restart`) and the next start takes the terminals back.
+- **Nobody takes them:** a keeper whose host died gives up after 10 minutes with no live taker
+  (the count restarts whenever a taker dies before serving); then the shells get SIGHUP as before.
+- **What a take-back loses.** Taken-back shells aren't the new host's children (launchd or init
+  reaps them), so their exit is watched as a non-child's and reports **code 129** whatever the
+  real status; a later hand-off adopts them as non-children again. Input that was accepted but
+  not yet written at the hand-off, and `input` not typed yet, are dropped, never written twice
+  (the image that died may have written them). Output the dead image read from a PTY and didn't
+  hand on is gone from the replay. `handoffs` in the status starts again at 0 (new pid).
+- **Compatibility.** 0.4.0 and older hand off to this build as before (the new image keeps
+  itself); this build hands off to 0.4.0 without a keeper, unless it holds taken-back terminals
+  (then 409). The flag, the feature lines and the socket are local to one machine and one user.
 
 Clients reconnect and get the replay. Terminal records stay in the data folder, the adopted
 terminals stay `running` (never `lost`) and `ServerInfo.instanceID` is carried (issue 0097). Not
@@ -3514,6 +3572,30 @@ revision of https://github.com/brennanMKE/Belfry.
   data connection from one timer (Batty #0921), cancel a ping that outlives its budget, and treat
   `CancellationError` from that timeout as a frozen server (reconnect); `BelfryStreamClosed` and
   `.disconnected(.closed)` are this client's own close and need no action.
+
+- 2026-12-24 (#0237): **a hand-off survives a new image that fails before it serves**: a
+  hand-off keeper holds every PTY master and the state until the new image serves; if it crashes,
+  exits or hangs first, the next start of the instance takes the terminals back (same ids, pids,
+  secrets, scrollback, `instanceID`), see "If the new image fails before it serves". Taken-back
+  shells report exit code 129 (their status goes to launchd or init), input in flight at the
+  hand-off is dropped rather than typed twice, and `handoffs` starts at 0. `--handoff-check` lists
+  features when `BELFRY_HANDOFF_CHECK_FEATURES` is set (`keeper`, `non-child`); new flag
+  `--handoff-keeper` (internal, between images). The Linux unit gains `KillMode=process`.
+  `belfry handoff` says when a new pid answers that the new image ended (terminals taken back).
+  New API: `HandoffKeeper` (BelfryShell), `Handoff.keeperFlag`, `checkFeaturesVariable`,
+  `keeperFeature`, `adoptsNonChildrenFeature`, `features`, `featureLine(_:)`, `peekOrphans(fd:)`;
+  `Handoff.checkCandidate` returns the features (`@discardableResult`);
+  `ShellProvider.adopt(_:children:)`, `adoptOrphans(_:children:)`, `runningNonChildren()`;
+  `BelfryHost.adopt(_:recovered:)`, `holdKeeper(_:)`, `releaseKeeper()`,
+  `handedOffInstanceID(_:hostPID:)`, `HostOptions.handoffKeeper`; C: `belfry_keeper_spawn`,
+  `belfry_keeper_release`, `belfry_keeper_take`, `belfry_pty_session_leader`. Wire: unchanged.
+  **Installed hosts:** macOS needs nothing (the LaunchAgent plists are unchanged: the keeper
+  leaves the job's process group by itself); on Linux copy the new `belfry-host@.service` (or run
+  `belfry instance create <tag> --install` again) and `systemctl --user daemon-reload`, without
+  which systemd kills the keeper and every shell with the crashed host. Protection starts with
+  the first hand-off *to* this build (the new image keeps itself) and is complete for hand-offs
+  *from* it. **Batty changes:** none needed; a terminal taken back keeps its id and secrets, and
+  its streams end with "server restarting" as in any hand-off.
 
 - 2026-12-24 (#0229): **a hand-off keeps remembered create answers**: a create repeated with its
   `requestID` after an exec hand-off answers the first create and starts nothing; before, the

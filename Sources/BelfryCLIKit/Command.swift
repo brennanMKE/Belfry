@@ -75,14 +75,19 @@ struct Command {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: limit)
         while true {
-            if let report = try? await client.serverStatus(), (report.handoffs ?? 0) > accepted.handoffs {
+            if let report = try? await client.serverStatus() {
+                // A new pid: the new image ended before it served. With hand-off keepers (0.4.1 and
+                // later, issue 0237) the next start took the terminals back; without, they ended.
                 guard report.pid == accepted.pid else {
-                    throw CLIFailure(code: .failed, message: "a new server (pid \(report.pid)) answers, not pid \(accepted.pid): its processes ended")
+                    throw CLIFailure(code: .failed, message: "the new image (pid \(accepted.pid)) ended before it served and a new server "
+                                     + "(pid \(report.pid)) answers: terminals its hand-off keeper held were taken back by it "
+                                     + "(builds before 0.4.1 have no keeper: theirs ended); see `list`")
                 }
-                break
+                if (report.handoffs ?? 0) > accepted.handoffs { break }
             }
             guard clock.now < deadline else {
-                throw CLIFailure(code: .timedOut, message: "the server didn't come back within \(Format.seconds(limit))")
+                throw CLIFailure(code: .timedOut, message: "the server didn't come back within \(Format.seconds(limit)); if it hangs, "
+                                 + "restart it: its hand-off keeper (0.4.1 and later) holds the terminals for the next start")
             }
             try await context.sleep(.milliseconds(100))
         }

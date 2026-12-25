@@ -32,6 +32,24 @@ public enum Handoff {
         "belfry-host handoff-check ok variant=\(variant)"
     }
 
+    /// The new image's flag for its keeper (issue 0237): `--handoff-keeper <channel fd>:<keeper pid>`.
+    /// Passed only to a candidate that listed `keeperFeature`.
+    public static let keeperFlag = "--handoff-keeper"
+    /// Set (to anything) in the environment of `--handoff-check`, it asks the candidate to list
+    /// what it supports after its answer, one `featureLine` each. An older candidate ignores it and
+    /// answers as before; an older host never sets it, so its exact-match check still passes.
+    public static let checkFeaturesVariable = "BELFRY_HANDOFF_CHECK_FEATURES"
+    /// The candidate releases a hand-off keeper once it serves (`keeperFlag`).
+    public static let keeperFeature = "keeper"
+    /// The candidate adopts shells that aren't the host's children (ones taken back from a keeper).
+    public static let adoptsNonChildrenFeature = "non-child"
+    /// The features this build lists.
+    public static let features: [String] = [keeperFeature, adoptsNonChildrenFeature]
+
+    public static func featureLine(_ feature: String) -> String {
+        "belfry-host handoff-check feature \(feature)"
+    }
+
     private static let magic = Array("BELFRYHO".utf8)
     private static var logger: Logger { BelfryLogging.logger("Handoff") }
 
@@ -148,6 +166,32 @@ public enum Handoff {
         return .state(Data(cursor), orphans: orphans)
     }
 
+    /// The orphans a state file lists, read without moving its offset (whatever its format), or
+    /// nil when it isn't a hand-off file.
+    public static func peekOrphans(fd: Int32) -> [HandoffOrphan]? {
+        func read(_ count: Int, at offset: Int) -> [UInt8]? {
+            var bytes = [UInt8](repeating: 0, count: count)
+            var done = 0
+            while done < count {
+                let got = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress! + done, count - done, off_t(offset + done)) }
+                if got < 0, errno == EINTR { continue }
+                guard got > 0 else { return nil }
+                done += got
+            }
+            return bytes
+        }
+        guard let head = read(magic.count + 8, at: 0), Array(head.prefix(magic.count)) == magic else { return nil }
+        var cursor = head.dropFirst(magic.count)
+        guard take32(&cursor) != nil, let count = take32(&cursor), count <= 1 << 16 else { return nil }
+        guard let entries = read(Int(count) * 8, at: head.count) else { return count == 0 ? [] : nil }
+        var rest = entries[...]
+        var orphans: [HandoffOrphan] = []
+        while let pid = take32(&rest), let master = take32(&rest) {
+            orphans.append(HandoffOrphan(pid: Int32(bitPattern: pid), masterFD: Int32(bitPattern: master)))
+        }
+        return orphans
+    }
+
     private static func append(_ value: UInt32, to bytes: inout [UInt8]) {
         bytes += withUnsafeBytes(of: value.bigEndian, Array.init)
     }
@@ -225,9 +269,11 @@ public enum Handoff {
 
     /// Runs `executable --handoff-check <format>` and succeeds only if it answers that it can
     /// adopt this build's format for `variant`. A binary that predates hand-off fails it (it
-    /// rejects the flag), and so does any other.
+    /// rejects the flag), and so does any other. Returns the features it lists (none from a build
+    /// before issue 0237).
+    @discardableResult
     public static func checkCandidate(_ executable: String, variant: String,
-                                      timeout: Duration = .seconds(10)) throws(Failure) {
+                                      timeout: Duration = .seconds(10)) throws(Failure) -> Set<String> {
         guard executable.hasPrefix("/") else { throw .candidate("\(executable) is not an absolute path") }
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw .candidate("\(executable) is not an executable file")
@@ -235,7 +281,9 @@ public enum Handoff {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = [checkFlag, String(formatVersion)]
-        process.environment = ProcessInfo.processInfo.environment
+        var environment = ProcessInfo.processInfo.environment
+        environment[checkFeaturesVariable] = "1"
+        process.environment = environment
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -255,11 +303,14 @@ public enum Handoff {
             throw .candidate("\(executable) didn't answer the hand-off check")
         }
         let data = Self.readAvailable(output.fileHandleForReading.fileDescriptor)
-        let answer = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard process.terminationReason == .exit, process.terminationStatus == 0, answer == checkAnswer(variant: variant) else {
+        let lines = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard process.terminationReason == .exit, process.terminationStatus == 0, lines.first == checkAnswer(variant: variant) else {
             logger.notice("hand-off check refused by \(executable, privacy: .public): status \(process.terminationStatus, privacy: .public)")
             throw .candidate("\(executable) can't adopt this host's state (an older build, another variant or not belfry-host)")
         }
+        let prefix = featureLine("")
+        return Set(lines.dropFirst().filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
     }
 
     /// What is in the pipe now, without waiting for its end (a grandchild could hold it open).
