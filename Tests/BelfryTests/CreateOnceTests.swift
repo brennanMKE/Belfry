@@ -201,6 +201,117 @@ private func nextSignal(_ stream: AsyncStream<Void>) async throws {
     }
 }
 
+/// Issue 0229: what an exec hand-off carries of a `CreateOnce`.
+@Suite(.timeLimit(.minutes(1))) struct CreateOnceHandoffTests {
+    let batty = ClientIdentity.local("batty")
+
+    func throughAPropertyList(_ remembered: [CreateOnce.Remembered]) throws -> [CreateOnce.Remembered] {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try PropertyListDecoder().decode([CreateOnce.Remembered].self, from: encoder.encode(remembered))
+    }
+
+    @Test func rememberedAnswersRoundTripAndAnswerRepeatsInTheNextTable() async throws {
+        let clock = ManualDate()
+        let (tier, provider) = makeTier(createOnce: CreateOnce(now: clock.now))
+        let single = CreateTerminalRequest(requestID: "single")
+        let first = try await tier.create(single, for: batty)
+        clock.advance(30)
+        let batch = BatchCreateTerminalsRequest(terminals: [CreateTerminalRequest(), CreateTerminalRequest()], requestID: "batch")
+        let firstBatch = try await tier.createBatch(batch, for: batty)
+        _ = try await tier.create(CreateTerminalRequest(requestID: "kolo's"), for: .local("kolo"))
+        clock.advance(10)
+
+        let exported = await tier.createOnce.export()
+        #expect(exported.map(\.requestID) == ["single", "batch", "kolo's"])
+        #expect(exported.map(\.age) == [40, 10, 10])
+        #expect(exported[0].terminal == first && exported[0].batch == nil && exported[0].caller == "local:batty")
+        #expect(exported[1].batch == firstBatch && exported[1].terminal == nil)
+        let decoded = try throughAPropertyList(exported)
+        #expect(decoded == exported)
+
+        let (next, nextProvider) = makeTier(createOnce: CreateOnce(now: ManualDate().now))
+        #expect(await next.createOnce.restore(decoded, elapsed: 2) == 3)
+        #expect(try await next.create(single, for: batty) == first)
+        #expect(try await next.createBatch(batch, for: batty) == firstBatch)
+        #expect(try await next.create(CreateTerminalRequest(requestID: "kolo's"), for: .local("kolo")) == exported[2].terminal)
+        #expect(await nextProvider.terminals().isEmpty)
+        // Kinds stay apart: a batch's id doesn't answer a single create.
+        #expect(try await next.create(CreateTerminalRequest(requestID: "batch"), for: batty).id != firstBatch.created[0].id)
+        #expect(await nextProvider.terminals().count == 1)
+        #expect(await provider.terminals().count == 4)
+    }
+
+    @Test func anAnswerNearItsEndStillExpiresOnScheduleAfterAHandOff() async throws {
+        let before = ManualDate()
+        let (tier, _) = makeTier(createOnce: CreateOnce(now: before.now))
+        let request = CreateTerminalRequest(requestID: "closing")
+        let first = try await tier.create(request, for: batty)
+        before.advance(CreateRequestID.window - 10)
+        let exported = await tier.createOnce.export()
+
+        // The next image's clock reads something else entirely: only the age and the gap count.
+        let after = ManualDate()
+        after.advance(-86_400)
+        let (next, provider) = makeTier(createOnce: CreateOnce(now: after.now))
+        #expect(await next.createOnce.restore(exported, elapsed: 5) == 1)
+        after.advance(4)
+        #expect(try await next.create(request, for: batty) == first)
+        #expect(await provider.terminals().isEmpty)
+        after.advance(1)
+        let second = try await next.create(request, for: batty)
+        #expect(second != first)
+        #expect(await provider.terminals().count == 1)
+    }
+
+    @Test func expiredMalformedAndAlreadyKnownAnswersAreSkipped() async throws {
+        let (tier, _) = makeTier()
+        let made = try await tier.create(CreateTerminalRequest(requestID: "made"), for: batty)
+        let exported = await tier.createOnce.export()
+        let once = CreateOnce(limit: 2)
+        let mine = try await once.run(caller: batty, requestID: "made") { made }
+        let incoming = exported + [
+            CreateOnce.Remembered(caller: "local:batty", requestID: "too-old", age: CreateRequestID.window - 1, terminal: made),
+            CreateOnce.Remembered(caller: "local:batty", requestID: "neither", age: 1),
+            CreateOnce.Remembered(caller: "local:batty", requestID: "both", age: 1, terminal: made,
+                                  batch: BatchCreateTerminalsResponse(results: [], usage: nil)),
+        ]
+        #expect(await once.restore(incoming, elapsed: 1) == 0)
+        #expect(await once.count == 1)
+        #expect(try await once.run(caller: batty, requestID: "made") { made } == mine)
+        #expect(await once.restore(exported, elapsed: -100) == 0)
+    }
+
+    @Test func aCreateStillStartingIsntExported() async throws {
+        let once = CreateOnce()
+        let (starts, started) = AsyncStream<Void>.makeStream()
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let provider = EchoProvider()
+        let pending = Task {
+            try await once.run(caller: batty, requestID: "starting") { () async throws -> CreatedTerminal in
+                started.yield()
+                for await _ in gate { break }
+                return try await provider.create(CreateTerminalRequest(), for: .local("batty"))
+            }
+        }
+        try await nextSignal(starts)
+        #expect(await once.count == 1)
+        #expect(await once.export().isEmpty)
+        open.yield()
+        _ = try await pending.value
+        #expect(await once.export().map(\.requestID) == ["starting"])
+    }
+
+    @Test func pastTheLimitTheOldestRestoredAnswersAreForgotten() async throws {
+        let (tier, _) = makeTier()
+        let made = try await tier.create(CreateTerminalRequest(), for: batty)
+        let incoming = (0..<4).map { CreateOnce.Remembered(caller: "local:batty", requestID: "r\($0)", age: TimeInterval(100 - $0), terminal: made) }
+        let once = CreateOnce(limit: 2)
+        _ = await once.restore(incoming)
+        #expect(await once.export().map(\.requestID) == ["r2", "r3"])
+    }
+}
+
 @Suite(.timeLimit(.minutes(1))) struct CreateOnceEndToEndTests {
     @Test func overMutualTLSARepeatIsPerDevice() async throws {
         let book = try DeviceIdentity.ephemeral(name: "book")

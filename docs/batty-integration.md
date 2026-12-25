@@ -231,6 +231,9 @@ machine in the middle gets one online guess per try and can't test PINs offline.
   wrong server key, no certificate asked for) stays the `URLError`. PIN pairing uses the same rule
   for its `notOpen`/`expired`. A connection that was already open when the device was unpaired
   still gets `409 not permitted` (requests) or 1008 (streams, data connections).
+  `BelfryDeviceRefused` doesn't prove that nothing was done: with a client made per call, a create
+  that worked can lose its answer to -1005 and throw it. Before creating again, repeat the create
+  with the same `requestID` (see "Repeating a create") or list terminals (by tag or label) first.
 
 ## Permissions
 
@@ -1561,10 +1564,23 @@ field and starts a second terminal, so check the capability before repeating.
   whole response, per-item failures included, and starts nothing. Chosen over per-item ids because
   a batch spends one create-rate token for all its items and answers in one response; to retry
   only the items that failed, send them as a new batch (or creates) with a new id.
-- **Bounds:** memory only, per server process (a restart or hand-off forgets them). Answers are
-  kept 10 minutes after they were made (`CreateRequestID.window`), at most 1024 per server
-  (`CreateRequestID.maxRemembered`; past it the oldest answer is forgotten first). The id is never
-  logged.
+- **Bounds:** memory only, per server process: a restart forgets them, a hand-off doesn't (see
+  below). Answers are kept 10 minutes after they were made (`CreateRequestID.window`), at most 1024
+  per server (`CreateRequestID.maxRemembered`; past it the oldest answer is forgotten first). The
+  id is never logged.
+- **Hand-off (issue 0229):** an exec hand-off (`belfry handoff`, an update) carries the
+  remembered answers to the next image in its state file (unnamed, 0600, never logged), and the
+  next image remembers each for what is left of its 10 minutes: a repeat after the hand-off
+  answers the first create, as it would have before it. The window keeps counting through the
+  hand-off: each answer travels with its age, and the time the hand-off took is measured on the
+  system's monotonic clock (the same process on the same boot), so a change of the wall clock
+  doesn't stretch or cut it. A create still starting when the hand-off began isn't carried (the
+  host refuses new creates once a hand-off is under way, `409`): its client gets no answer, and a
+  repeat after the hand-off starts it again, so list terminals (by tag or label) before repeating
+  one whose request was cut off by a hand-off. A hand-off from an image before 0229 (0.4.0 and
+  older) carries none, and the next image starts with none; a hand-off to an older image still
+  works, which ignores them. `ServerInfo.instanceID` tells a restart (answers forgotten) from a
+  hand-off (answers kept).
 - **Clients:** `BelfryClient.create(CreateTerminalRequest(..., requestID: id))`,
   `BelfryClient.createBatch(_:requestID:)`, `LocalTierClient.create(LocalCreateRequest(...,
   requestID: id))`. In process: `LocalTier` and `BelfryServer` take a `CreateOnce` (BelfryServer;
@@ -3498,6 +3514,18 @@ revision of https://github.com/brennanMKE/Belfry.
   data connection from one timer (Batty #0921), cancel a ping that outlives its budget, and treat
   `CancellationError` from that timeout as a frozen server (reconnect); `BelfryStreamClosed` and
   `.disconnected(.closed)` are this client's own close and need no action.
+
+- 2026-12-24 (#0229): **a hand-off keeps remembered create answers**: a create repeated with its
+  `requestID` after an exec hand-off answers the first create and starts nothing; before, the
+  hand-off forgot every answer and the repeat started a second terminal. Each answer keeps what is
+  left of its 10 minutes (its age travels with it; the hand-off's own time is measured on the
+  monotonic clock). Creates still starting at the hand-off aren't carried. The hand-off state gains
+  an optional key; its format number stays 1, so 0.3.0 and 0.4.0 images hand off to this build
+  (which then starts with no answers) and this build hands off to them (they ignore the key).
+  Also in "Pairing": `BelfryDeviceRefused` doesn't prove a create didn't happen. New API:
+  `CreateOnce.Remembered`, `CreateOnce.export()`, `CreateOnce.restore(_:elapsed:)`. Wire:
+  unchanged. **Batty changes:** none needed; a repeat after a hand-off (same `instanceID`) is now
+  safe, after a restart (new `instanceID`) answers are still gone.
 
 - 2026-12-24 (#0226): **a create can be repeated safely**, see "Repeating a create". New:
   `requestID` (optional string, 1 to 128 printable ASCII without spaces) on `CreateTerminalRequest`,

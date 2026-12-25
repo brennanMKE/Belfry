@@ -464,10 +464,12 @@ public final class BelfryHost: Sendable {
             logger.error("\(unsent, privacy: .public) terminal streams were still sending at the hand-off; they may end without the restart reason")
         }
         let sessions = await authenticator.exportSessions()
+        let answers = CreateAnswersHandoff(exportedAt: Self.monotonicSeconds(), api: await api?.createOnce.export(),
+                                           local: await local.tier.createOnce.export())
         let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
                                      handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions,
                                      webSetupCode: await authenticator.exportSetupCode(), instanceID: configuration.instanceID,
-                                     instance: configuration.instance)
+                                     instance: configuration.instance, createAnswers: answers)
         handoff.withLock { phase in
             if case .accepted(let executable, _) = phase { phase = .accepted(executable: executable, state: state) }
         }
@@ -519,6 +521,7 @@ public final class BelfryHost: Sendable {
                 }
                 await authenticator.importSessions(state.webSessions)
                 if let setup = state.webSetupCode { await authenticator.importSetupCode(setup) }
+                if let answers = state.createAnswers { await restore(answers) }
                 handoffs.count.withLock { $0 = state.handoffs }
                 return await provider.adopt(state.shell)
             } catch {
@@ -534,6 +537,26 @@ public final class BelfryHost: Sendable {
             logger.error("can't read the hand-off file: \(why, privacy: .public); no terminals adopted")
             return ShellProvider.HandoffAdoption(failed: [why])
         }
+    }
+
+    /// Remembers the creates the previous image answered (issue 0229), for what is left of each
+    /// one's window. Logs only how many: the answers hold terminal secrets.
+    private func restore(_ answers: CreateAnswersHandoff) async {
+        let elapsed = Self.monotonicSeconds() - answers.exportedAt
+        let api = await self.api?.createOnce.restore(answers.api ?? [], elapsed: elapsed) ?? 0
+        let local = await self.local.tier.createOnce.restore(answers.local ?? [], elapsed: elapsed)
+        if api + local > 0 {
+            logger.notice("hand-off kept \(api + local, privacy: .public) remembered create answers")
+        }
+    }
+
+    /// Seconds on the system's monotonic clock. It counts from boot, not from this process, so it
+    /// reads the same across exec: a hand-off measures the time it took with it, whatever the wall
+    /// clock does meanwhile (the next image is the same process on the same boot).
+    static func monotonicSeconds() -> TimeInterval {
+        var now = timespec()
+        clock_gettime(CLOCK_MONOTONIC, &now)
+        return TimeInterval(now.tv_sec) + TimeInterval(now.tv_nsec) / 1e9
     }
 
     /// The path this process was started from, as given to exec: after an update replaces that
@@ -857,6 +880,18 @@ struct HostHandoffState: Codable, Sendable {
     var instanceID: String?
     /// The `BelfryInstance` tag (issue 0096); nil from images before it.
     var instance: String?
+    /// The creates each server remembers (issue 0229); nil from images before it. An older image
+    /// ignores the key, as a property list decoder does any key it doesn't know.
+    var createAnswers: CreateAnswersHandoff?
+}
+
+/// The remembered create answers a hand-off carries (issue 0229). `exportedAt` is
+/// `BelfryHost.monotonicSeconds()` when they were exported; each answer's `age` is by then.
+struct CreateAnswersHandoff: Codable, Sendable {
+    var exportedAt: TimeInterval
+    /// The device API's; nil when it was off.
+    var api: [CreateOnce.Remembered]?
+    var local: [CreateOnce.Remembered]?
 }
 
 enum HostHandoffError: Error, CustomStringConvertible {

@@ -5,6 +5,7 @@ import BelfryCLIKit
 import BelfryProtocol
 import BelfryServer
 @testable import BelfryShell
+import BelfryWeb
 import BelfryPTYShim
 #if canImport(Darwin)
 import Darwin
@@ -666,6 +667,32 @@ struct HostHandoffTests {
         #expect(String(decoding: records, as: UTF8.self).contains(cat.terminal.id))
     }
 
+    /// Issue 0229: a create's answer is remembered across a hand-off, so its repeat starts nothing.
+    @Test func aRepeatedCreateAfterAHandOffAnswersTheSameTerminal() async throws {
+        let host = try HostUnderTest()
+        defer { host.stop() }
+        try await host.ready(1)
+        let client = host.client()
+        let request = LocalCreateRequest(arguments: ["/bin/cat"], requestID: "0229-\(UUID().uuidString)")
+        let first = try await client.create(request)
+        let batch = BatchCreateTerminalsRequest(terminals: [CreateTerminalRequest()], requestID: "0229-batch")
+        let firstBatch = try await client.createBatch(batch)
+        #expect(try await client.terminals(labels: [:]).count == 2)
+
+        let handoff = try await host.cli(["handoff"])
+        #expect(handoff.exitCode == .ok, "\(handoff.stderr)")
+        try await host.ready(2)
+        #expect(try await client.serverStatus().handoffs == 1)
+
+        let again = try await client.create(request)
+        #expect(again == first)
+        #expect(try await client.createBatch(batch) == firstBatch)
+        #expect(try await client.terminals(labels: [:]).map(\.id) == [first.terminal.id] + firstBatch.created.map(\.terminal.id))
+        let fresh = try await client.create(LocalCreateRequest(arguments: ["/bin/cat"], requestID: "0229-another"))
+        #expect(fresh.terminal.id != first.terminal.id)
+        #expect(!(await host.lines.text).contains(first.secrets.status.value))
+    }
+
     @Test func aBinaryThatCantAdoptLeavesTheHostAsItWas() async throws {
         let host = try HostUnderTest()
         defer { host.stop() }
@@ -760,5 +787,63 @@ struct HostHandoffTests {
         try await host.exited()
         #expect(host.process.terminationReason == .exit && host.process.terminationStatus == 0)
         try await host.lines.wait("stopping line") { $0.contains { $0.contains("stopping, ending 1 shell") } }
+    }
+}
+
+/// Issue 0229: the hand-off state's remembered create answers are an additive key, so images
+/// before it and after it still hand off to each other.
+@Suite struct HostHandoffStateCompatibilityTests {
+    /// `HostHandoffState` as 0.3.0 and 0.4.0 wrote and read it.
+    struct OlderState: Codable {
+        var variant: String
+        var hostPID: Int32
+        var writtenAt: Date
+        var handoffs: Int
+        var shell: ShellProvider.HandoffState
+        var webSessions: [String: Double]
+        var webSetupCode: WebAuthenticator.SetupCodeHandoff?
+        var instanceID: String?
+        var instance: String?
+    }
+
+    func plist<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(value)
+    }
+
+    var answer: CreatedTerminal {
+        CreatedTerminal(terminal: TerminalInfo(id: "t1", title: "sh", createdAt: Date(timeIntervalSince1970: 0), columns: 80, rows: 24),
+                        secrets: ProcessSecrets.generate())
+    }
+
+    @Test func anOlderImagesStateWithoutAnswersIsAdopted() throws {
+        let older = OlderState(variant: "beta", hostPID: 42, writtenAt: Date(), handoffs: 1,
+                               shell: ShellProvider.HandoffState(exits: 0, terminals: []), webSessions: ["token": 30],
+                               webSetupCode: nil, instanceID: "instance", instance: nil)
+        let state = try PropertyListDecoder().decode(HostHandoffState.self, from: plist(older))
+        #expect(state.createAnswers == nil && state.instanceID == "instance" && state.webSessions == ["token": 30])
+    }
+
+    @Test func anOlderImageReadsThisStateAndIgnoresTheAnswers() throws {
+        let remembered = CreateOnce.Remembered(caller: "local:batty", requestID: "r1", age: 3, terminal: answer)
+        let state = HostHandoffState(variant: "beta", hostPID: 42, writtenAt: Date(), handoffs: 2,
+                                     shell: ShellProvider.HandoffState(exits: 0, terminals: []), webSessions: [:],
+                                     instanceID: "instance", instance: "work",
+                                     createAnswers: CreateAnswersHandoff(exportedAt: 12, api: nil, local: [remembered]))
+        let data = try plist(state)
+        let older = try PropertyListDecoder().decode(OlderState.self, from: data)
+        #expect(older.handoffs == 2 && older.instance == "work")
+        let decoded = try PropertyListDecoder().decode(HostHandoffState.self, from: data)
+        #expect(decoded.createAnswers?.local == [remembered] && decoded.createAnswers?.api == nil)
+        #expect(decoded.createAnswers?.exportedAt == 12)
+        // The envelope's format is unchanged, so a 0.3.0 or 0.4.0 candidate still passes the check.
+        #expect(Handoff.formatVersion == 1)
+    }
+
+    @Test func theMonotonicClockAdvances() {
+        let first = BelfryHost.monotonicSeconds()
+        let second = BelfryHost.monotonicSeconds()
+        #expect(first > 0 && second >= first)
     }
 }
