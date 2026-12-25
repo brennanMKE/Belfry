@@ -11,6 +11,29 @@
         No items yet: Belfry 0.1.0 is unreleased.
     -->
     <item>
+      <title>0.4.1</title>
+      <pubDate>Fri, 25 Dec 2026 05:46:37 +0000</pubDate>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://belfry.sstools.co/changelog.html#v0-4-1</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <p>A failed restart can no longer end your terminals, and safer reconnecting for apps.</p>
+        <ul>
+          <li>When Belfry updates or restarts in place, your terminals survive even if the new server fails to start.</li>
+          <li>An app that repeats a lost request to create a terminal gets the same terminal, not a second one.</li>
+          <li>A Mac that was unpaired is told so, instead of seeing a network error.</li>
+          <li>Fixed: on Linux, the web UI could never save its first passkey.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://belfry.sstools.co/downloads/Belfry-0.4.1.dmg"
+        sparkle:version="202612250540"
+        sparkle:shortVersionString="0.4.1"
+        sparkle:edSignature="iBpLI9iKjTPZxLf95gRSd4AgAp9uW0EfgGVyWSEjMKU8b2cEDhCqx5L+6hRyoPyAxgKELpD+lrPkZo5HJNJsAg=="
+        length="39376706"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>0.4.0</title>
       <pubDate>Fri, 25 Dec 2026 01:22:54 +0000</pubDate>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
