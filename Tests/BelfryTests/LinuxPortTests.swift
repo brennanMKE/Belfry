@@ -55,9 +55,12 @@ import Testing
         #expect(unit.contains("\nKillMode=process\n"))
         #expect(unit.contains("MemoryMax=512M") && unit.contains("MemoryHigh=384M"))
         #expect(unit.contains("WantedBy=default.target"))
+        // The shipped unit, when the checkout is here (not on a host running a cross-compiled runner).
         let shipped = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("scripts/linux/belfry-host@.service")
-        #expect((try? String(contentsOf: shipped, encoding: .utf8))?.contains("\nKillMode=process\n") == true)
+        if FileManager.default.fileExists(atPath: shipped.path) {
+            #expect((try? String(contentsOf: shipped, encoding: .utf8))?.contains("\nKillMode=process\n") == true)
+        }
     }
 
     @Test func theServiceLabelIsThePlatformsOwn() {

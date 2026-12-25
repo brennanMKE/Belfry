@@ -344,9 +344,10 @@ final class HostUnderTest: @unchecked Sendable {
         }
     }
 
-    /// Until the host has printed its "listening" line `count` times (once per image).
+    /// Until the host has printed its "local tier" line `count` times (once per image). Not the
+    /// web UI's "listening" line: Linux hosts start with the web UI off.
     func ready(_ count: Int) async throws {
-        try await lines.wait("listening line \(count)") { $0.count { $0.hasPrefix("  listening") } >= count }
+        try await lines.wait("local tier line \(count)") { $0.count { $0.hasPrefix("  local tier") } >= count }
     }
 
     /// Until the host process has exited.
@@ -731,7 +732,7 @@ struct HostHandoffTests {
         try await stream.send(.input(Data("still\n".utf8)))
         _ = try await collect(stream) { _, text in text.components(separatedBy: "still").count > 2 }
         await stream.close()
-        #expect(await host.lines.text.components(separatedBy: "  listening").count == 2)
+        #expect(await host.lines.text.components(separatedBy: "  local tier").count == 2)
     }
 
     /// A binary that passes the check but is gone when exec runs: the host undoes the hand-off
