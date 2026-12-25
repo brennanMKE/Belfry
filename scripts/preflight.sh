@@ -5,11 +5,11 @@
 #   [ok] passing   [x] failing (exit 1)   [!] warning (exit 0 unless --strict)
 #
 #   --credentials-only   only "can this Mac sign, notarize and sign the update": the Developer ID
-#                        identity, the notary profile, the Sparkle key, the tools. What
+#                        identity, the notary login, the Sparkle key, the tools. What
 #                        release.sh runs first. No build, no git.
 #   --skip-build         skip swift build, swift test and the Release (-O) app build
 #   --beta               for a Belfry Beta package: no Sparkle or appcast gates
-#   --no-notarize        don't probe the notary profile
+#   --no-notarize        don't probe the notary login
 #   --check-sparkle-key  THE OWNER'S: also compare the Sparkle private key's public half with
 #                        BELFRY_SU_PUBLIC_ED_KEY (runs `generate_keys --account Belfry -p`, which
 #                        reads the key and may ask for the Keychain). Without it, only the key's
@@ -17,7 +17,8 @@
 #   --allow-dirty        a working tree with changes is a warning, not a failure
 #   --strict             warnings fail
 #   --allow-major        THE OWNER'S, only when he says so: allow a version >= 1.0.0
-#   BELFRY_NOTARY_PROFILE  notarytool keychain profile (default sstools-notary)
+#   NOTARY_KEY_PATH, NOTARY_KEY_ID, NOTARY_ISSUER  the App Store Connect key file (the default route)
+#   BELFRY_NOTARY_PROFILE  notarize with this notarytool keychain profile instead
 
 set -uo pipefail
 
@@ -83,13 +84,17 @@ else
 fi
 
 if (( notary )); then
-    if xcrun notarytool history --keychain-profile "$BELFRY_NOTARY_PROFILE" >/dev/null 2>&1; then
-        pass "notarytool keychain profile '$BELFRY_NOTARY_PROFILE'"
+    if [[ -z "${BELFRY_NOTARY_PROFILE:-}" && ! -r "$NOTARY_KEY_PATH" ]]; then
+        owner "can't read the notary key file $NOTARY_KEY_PATH (shared with Batty; see scripts/RELEASE.md, Credentials)"
+    elif xcrun notarytool history "${NOTARY_AUTH[@]}" >/dev/null 2>&1; then
+        pass "notarytool login: $NOTARY_ROUTE"
+    elif [[ -n "${BELFRY_NOTARY_PROFILE:-}" ]]; then
+        owner "notarytool $NOTARY_ROUTE missing or not working (a Keychain profile can't be read while the screen is locked; unset BELFRY_NOTARY_PROFILE to use the key file)"
     else
-        owner "notarytool keychain profile '$BELFRY_NOTARY_PROFILE' missing or not working (shared with Batty; see scripts/RELEASE.md, Credentials)"
+        owner "notarytool can't log in with $NOTARY_ROUTE (see scripts/RELEASE.md, Credentials)"
     fi
 else
-    pass "notary profile not probed (--no-notarize)"
+    pass "notary login not probed (--no-notarize)"
 fi
 
 for tool in xcodebuild codesign hdiutil spctl xmllint ditto openssl perl git; do

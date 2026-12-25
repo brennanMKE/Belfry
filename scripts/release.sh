@@ -4,8 +4,8 @@
 #   scripts/release.sh                  THE OWNER'S: archive Release with the existing Developer ID
 #                                       Application certificate (Manual signing), export, re-sign
 #                                       every helper, check every signature, keep the dSYMs, make
-#                                       and sign the DMG, notarize (keychain profile
-#                                       $BELFRY_NOTARY_PROFILE, default sstools-notary), staple,
+#                                       and sign the DMG, notarize (the App Store Connect
+#                                       key file, or $BELFRY_NOTARY_PROFILE if set), staple,
 #                                       verify, and print the appcast item (signs with the Sparkle
 #                                       key). Output: dist/Belfry-<version>.dmg and its dSYMs,
 #                                       and dist/belfry-cli-<version>.zip (the CLI alone, for Macs
@@ -328,12 +328,12 @@ if [[ -n $team ]]; then
 fi
 
 if (( notarize )); then
-    step "Notarizing (keychain profile $BELFRY_NOTARY_PROFILE; usually 2-10 minutes)"
-    notary_out=$(xcrun notarytool submit "$work_dmg" --keychain-profile "$BELFRY_NOTARY_PROFILE" --wait 2>&1) || true
+    step "Notarizing ($NOTARY_ROUTE; usually 2-10 minutes)"
+    notary_out=$(xcrun notarytool submit "$work_dmg" "${NOTARY_AUTH[@]}" --wait --timeout 30m 2>&1) || true
     echo "$notary_out" | sed 's/^/    /'
     if ! grep -qE '^[[:space:]]*status: Accepted' <<< "$notary_out"; then
         submission=$(echo "$notary_out" | awk '/^[[:space:]]*id:/ { print $2; exit }')
-        die "notarization was not accepted. Log: xcrun notarytool log ${submission:-<id>} --keychain-profile $BELFRY_NOTARY_PROFILE"
+        die "notarization was not accepted. Log: xcrun notarytool log ${submission:-<id>} $(printf '%q ' "${NOTARY_AUTH[@]}")"
     fi
     step "Stapling"
     xcrun stapler staple "$work_dmg"
@@ -369,12 +369,12 @@ ditto -c -k --norsrc "$cli_stage/$cli_name" "$cli_zip"
 echo "    $cli_zip"
 
 if (( notarize )); then
-    step "Notarizing the CLI zip (keychain profile $BELFRY_NOTARY_PROFILE; no stapling: a bare binary can't hold a ticket)"
-    notary_out=$(xcrun notarytool submit "$cli_zip" --keychain-profile "$BELFRY_NOTARY_PROFILE" --wait 2>&1) || true
+    step "Notarizing the CLI zip ($NOTARY_ROUTE; no stapling: a bare binary can't hold a ticket)"
+    notary_out=$(xcrun notarytool submit "$cli_zip" "${NOTARY_AUTH[@]}" --wait --timeout 30m 2>&1) || true
     echo "$notary_out" | sed 's/^/    /'
     if ! grep -qE '^[[:space:]]*status: Accepted' <<< "$notary_out"; then
         submission=$(echo "$notary_out" | awk '/^[[:space:]]*id:/ { print $2; exit }')
-        die "the CLI zip's notarization was not accepted. Log: xcrun notarytool log ${submission:-<id>} --keychain-profile $BELFRY_NOTARY_PROFILE"
+        die "the CLI zip's notarization was not accepted. Log: xcrun notarytool log ${submission:-<id>} $(printf '%q ' "${NOTARY_AUTH[@]}")"
     fi
 fi
 

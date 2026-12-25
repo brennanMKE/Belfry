@@ -61,14 +61,14 @@ Names and places only; no secret goes in this repo or in a message.
 | What | Where | Used by |
 |---|---|---|
 | Developer ID Application: Brennan Stehling (XV8BAAVZ6V), certificate and private key | login Keychain. The one shared certificate (Batty signs with it too). Never make a new one: a second identity with the same name makes `codesign --sign <name>` ambiguous, and revoking one breaks every app signed with it. | `release.sh`, Manual signing |
-| Notary profile `sstools-notary` (override: `BELFRY_NOTARY_PROFILE`) | login Keychain, made by `xcrun notarytool store-credentials` from the App Store Connect API key in `~/.appstoreconnect/` (shared with Batty and Switchyard; Batty's `scripts/RELEASE-CREDENTIALS.md` and `setup-keys.sh` describe making it on a new Mac) | `release.sh` |
+| Notary key file `~/.appstoreconnect/AuthKey_<key ID>.p8`, key ID and issuer in `scripts/release-lib.sh` (override: `NOTARY_KEY_PATH`, `NOTARY_KEY_ID`, `NOTARY_ISSUER`; `BELFRY_NOTARY_PROFILE=<name>` uses that notarytool Keychain profile instead) | the App Store Connect API key shared with Batty (Batty's `scripts/notary-auth.sh` and `RELEASE-CREDENTIALS.md`). Works while the screen is locked; a Keychain profile does not. Never copy, print or commit the key | `release.sh` |
 | Sparkle EdDSA private key, account `Belfry` | login Keychain, generic password, service `https://sparkle-project.org`, account `Belfry` | `appcast-item.sh` (`sign_update --account Belfry`) |
 | Sparkle EdDSA public key | `BELFRY_SU_PUBLIC_ED_KEY` in `App/Config/Prod.xcconfig` (public, committed) | the app (`SUPublicEDKey`) |
 | Website deploy access | issue 0094 | `deploy-website.sh` |
 
 `scripts/preflight.sh --credentials-only` checks them on this Mac without reading any secret: it
 lists code-signing identities, reads the certificate's expiry, runs `notarytool history` with the
-profile, and looks up the Sparkle key's Keychain item by its attributes. `--check-sparkle-key`
+notary login, and looks up the Sparkle key's Keychain item by its attributes. `--check-sparkle-key`
 also runs `generate_keys --account Belfry -p` (reads the key, may ask for the Keychain) to compare
 its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
 
@@ -131,7 +131,7 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
    `co.sstools.Belfry.beta.host`. They can't change after release without breaking updates and
    Login Items.
 2. **Check the Mac**: `scripts/preflight.sh --credentials-only`. The Developer ID identity and
-   `sstools-notary` are already set up on the Macs that release Batty. Never make a new
+   the notary key file are already set up on the Macs that release Batty. Never make a new
    certificate.
 3. **Make the Sparkle key** (once, ever; on the Mac that releases):
 
@@ -272,7 +272,7 @@ device key is a Secure Enclave blob in a file, `FileDeviceKeyStore`, which needs
 only system libraries and finds nothing beside itself it can't do without: away from the app,
 `belfry-host` isn't found beside it and verbs that start a server fall back to the name on PATH.
 
-- **Notarized, not stapled.** `notarytool submit --wait` sends the zip with the same profile as the
+- **Notarized, not stapled.** `notarytool submit --wait` sends the zip with the same login as the
   DMG. A bare Mach-O has nowhere to hold a ticket, so there is no staple step: Gatekeeper looks the
   ticket up online the first time a quarantined copy runs. A Mac that's offline at that moment
   can't confirm it and refuses a quarantined copy; Homebrew installs don't quarantine.
@@ -306,7 +306,7 @@ only system libraries and finds nothing beside itself it can't do without: away 
   older DMGs, which live on the server alone). A Beta CLI, when the owner publishes one, goes up
   the same way as `belfry-beta-cli-X.Y.Z.zip` and `belfry-beta-cli.json`; the Beta DMG is still
   never published.
-- **Recovery**: rejected: `xcrun notarytool log <id> --keychain-profile sstools-notary`; the DMG is
+- **Recovery**: rejected: `xcrun notarytool log <id> --key <key file> --key-id <key ID> --issuer <issuer>` (release.sh prints it); the DMG is
   already done, so fix and re-run `release.sh` (new build number), or, if only the CLI check
   failed on the Gatekeeper source right after acceptance, re-run `scripts/check-cli-zip.sh
   dist/belfry-cli-X.Y.Z.zip` once the ticket has propagated.
@@ -416,7 +416,7 @@ Belfry Beta has no Sparkle (`App/Config/Beta.xcconfig` keeps the feed and key em
   `--options runtime --timestamp`, keeping `Downloader.xpc`'s entitlements, then the app (see
   Sparkle's documentation, "Code signing"). A helper is wrong: the scan in `release.sh` missed it;
   fix the scan, don't add a special case.
-- **Notarization rejected**: `xcrun notarytool log <id> --keychain-profile sstools-notary` (the id
+- **Notarization rejected**: `xcrun notarytool log <id> --key <key file> --key-id <key ID> --issuer <issuer>` (release.sh prints it) (the id
   is printed). Usual causes: a binary without hardened runtime or timestamp, `get-task-allow`, an
   unsigned nested binary. Fix, then run `release.sh` again (new build number).
 - **`release.sh` stops after notarization** (stapling, verification): `xcrun stapler staple

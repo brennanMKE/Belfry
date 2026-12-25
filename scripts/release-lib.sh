@@ -4,7 +4,21 @@
 
 BELFRY_TEAM_ID="XV8BAAVZ6V"
 BELFRY_SIGN_IDENTITY="Developer ID Application: Brennan Stehling (${BELFRY_TEAM_ID})"
-BELFRY_NOTARY_PROFILE="${BELFRY_NOTARY_PROFILE:-sstools-notary}"
+# Notary credentials: the App Store Connect key file, so notarizing doesn't depend on the Keychain.
+# A Keychain profile can't be read while the Mac's screen is locked, so one is used only when
+# BELFRY_NOTARY_PROFILE is set, and neither route falls back to the other. The key file and its
+# IDs are the ones Batty uses (Batty's scripts/notary-auth.sh). NOTARY_AUTH holds a path and
+# identifiers, never the key's contents.
+NOTARY_KEY_ID="${NOTARY_KEY_ID:-DWLP54ACTJ}"
+NOTARY_ISSUER="${NOTARY_ISSUER:-69a6de6e-9f19-47e3-e053-5b8c7c11a4d1}"
+NOTARY_KEY_PATH="${NOTARY_KEY_PATH:-$HOME/.appstoreconnect/AuthKey_$NOTARY_KEY_ID.p8}"
+if [[ -n "${BELFRY_NOTARY_PROFILE:-}" ]]; then
+    NOTARY_AUTH=(--keychain-profile "$BELFRY_NOTARY_PROFILE")
+    NOTARY_ROUTE="keychain profile '$BELFRY_NOTARY_PROFILE'"
+else
+    NOTARY_AUTH=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+    NOTARY_ROUTE="key file $NOTARY_KEY_PATH (key ID $NOTARY_KEY_ID)"
+fi
 # Sparkle's generate_keys/sign_update keep the EdDSA private key as a generic password with this
 # service and account (`generate_keys --account Belfry`).
 BELFRY_SPARKLE_ACCOUNT="Belfry"
