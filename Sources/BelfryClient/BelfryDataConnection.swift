@@ -115,6 +115,9 @@ protocol BelfryDataSocket: Sendable {
     func end(after error: any Error) -> BelfryDataConnectionEnd
     /// The largest message it accepts.
     func setMaximumMessageSize(_ bytes: Int)
+    /// Sends a WebSocket ping and calls `pong` when it is answered (nil) or fails; it may call
+    /// `pong` more than once.
+    func sendPing(_ pong: @escaping @Sendable ((any Error)?) -> Void)
 }
 
 /// One `/v1/connect` connection to a server: the server's `hello`, then subscriptions multiplexed
@@ -156,6 +159,15 @@ public final class BelfryDataConnection: Sendable {
     /// `BelfryDataError.disconnected(.closed)`).
     public func close() {
         core.close()
+    }
+
+    /// Sends a WebSocket ping and returns when the server's pong arrives, to tell a frozen server
+    /// from a quiet one. Throws `CancellationError` when the calling task is cancelled,
+    /// `BelfryDataError.disconnected` with why once the connection has ended (`.closed` after
+    /// `close()`), and URLSession's error when the ping fails. It never waits past any of those,
+    /// so the caller's own timeout decides how long a frozen server gets. Pings may overlap.
+    public func ping() async throws {
+        try await core.ping()
     }
 
     /// Opens a subscription whose updates carry the payload's raw JSON. Returns once the server
@@ -341,6 +353,7 @@ final class DataConnectionCore: Sendable {
 
     private let socket: any BelfryDataSocket
     private let state = Mutex(State())
+    let pings = PingWaiters()
 
     init(socket: any BelfryDataSocket) {
         self.socket = socket
@@ -391,6 +404,8 @@ final class DataConnectionCore: Sendable {
             return !state.closing && state.end == nil
         }
         guard first else { return }
+        // Before the socket closes, so an open ping throws `.closed` rather than the socket's error.
+        pings.end(BelfryDataError.disconnected(.closed))
         socket.close(code: 1000, reason: "")
         finish(.closed)
     }
@@ -514,6 +529,7 @@ final class DataConnectionCore: Sendable {
         }
         guard let taken else { return }
         let error = BelfryDataError.disconnected(end)
+        pings.end(error)
         taken.helloWaiter?.resume(throwing: Self.connectError(end))
         for channel in taken.channels.values {
             channel.opening?.resume(throwing: error)
@@ -524,6 +540,11 @@ final class DataConnectionCore: Sendable {
     }
 
     // MARK: - Sending
+
+    func ping() async throws {
+        let socket = self.socket
+        try await pings.ping { socket.sendPing($0) }
+    }
 
     private func send(_ frame: DataFrame) async {
         do {
@@ -643,6 +664,10 @@ final class URLSessionDataSocket: BelfryDataSocket {
 
     func setMaximumMessageSize(_ bytes: Int) {
         task.maximumMessageSize = bytes
+    }
+
+    func sendPing(_ pong: @escaping @Sendable ((any Error)?) -> Void) {
+        task.sendPing { pong($0) }
     }
 }
 #endif

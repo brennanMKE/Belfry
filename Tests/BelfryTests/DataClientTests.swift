@@ -297,6 +297,18 @@ import Testing
         }
     }
 
+    @Test func pingReturnsWhenTheServerAnswers() async throws {
+        let book = try DeviceIdentity.ephemeral(name: "book")
+        try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
+            let connection = try await server.client(book).dataConnection()
+            try await connection.ping()
+            try await connection.ping()
+            #expect(connection.end == nil)
+            connection.close()
+            await #expect(throws: BelfryDataError.disconnected(.closed)) { try await connection.ping() }
+        }
+    }
+
     @Test func aBoundServerNeedsTheOwnersToken() async throws {
         let issuer = FakeIssuer(clock: ManualClock())
         let book = try DeviceIdentity.ephemeral(name: "book")
@@ -320,6 +332,9 @@ final class FakeDataSocket: BelfryDataSocket, @unchecked Sendable {
     private var inboundIterator: AsyncThrowingStream<Data, any Error>.Iterator
     private let sentSink: AsyncStream<Data>.Continuation
     private var sentIterator: AsyncStream<Data>.Iterator
+    private let pongs = Mutex<[@Sendable ((any Error)?) -> Void]>([])
+    private let pingedSink: AsyncStream<Void>.Continuation
+    private var pingedIterator: AsyncStream<Void>.Iterator
     let closedCode = Mutex<Int?>(nil)
 
     struct Closed: Error {}
@@ -330,6 +345,9 @@ final class FakeDataSocket: BelfryDataSocket, @unchecked Sendable {
         let (sent, sentSink) = AsyncStream<Data>.makeStream()
         self.sentSink = sentSink
         sentIterator = sent.makeAsyncIterator()
+        let (pinged, pingedSink) = AsyncStream<Void>.makeStream()
+        self.pingedSink = pingedSink
+        pingedIterator = pinged.makeAsyncIterator()
     }
 
     func push(_ frame: DataFrame) throws { inboundSink.yield(try frame.encoded()) }
@@ -356,6 +374,23 @@ final class FakeDataSocket: BelfryDataSocket, @unchecked Sendable {
     func end(after error: any Error) -> BelfryDataConnectionEnd { .failed(code: nil, reason: "fake") }
 
     func setMaximumMessageSize(_ bytes: Int) {}
+
+    /// Holds the ping until `answerPing`; a ping nobody answers stays open, like a frozen server's.
+    func sendPing(_ pong: @escaping @Sendable ((any Error)?) -> Void) {
+        pongs.withLock { $0.append(pong) }
+        pingedSink.yield()
+    }
+
+    /// Returns once the client has sent a ping.
+    func pinged() async {
+        _ = await pingedIterator.next()
+    }
+
+    /// Calls the oldest held ping's handler `times` times with `error`, as URLSession may.
+    func answerPing(_ error: (any Error)? = nil, times: Int = 1) {
+        let pong = pongs.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+        for _ in 0..<times { pong?(error) }
+    }
 }
 
 /// The connection's own rules, with frames a real server never sends.

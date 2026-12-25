@@ -656,7 +656,14 @@ refuses them from observers with an `error` frame even if a provider forgets to.
 Liveness is WebSocket ping/pong, not a frame: the server pings a stream that has been silent for
 20 s and drops it if nothing arrives within 10 s (`Configuration.streamKeepalive`,
 `BelfryServer.defaultStreamKeepalive`), so a dead controller is detached within about 30 s.
-URLSession and browsers answer pings themselves; `BelfryStream.ping()` checks the server.
+URLSession and browsers answer pings themselves; `BelfryStream.ping()` checks the server, and
+`BelfryDataConnection.ping()` does the same on a `/v1/connect` data connection (issues 0227, 0228).
+Either returns when the pong arrives and never waits past the caller: it throws `CancellationError`
+when the calling task is cancelled, and ends at once when the stream or connection does
+(`BelfryStreamClosed` after `BelfryStream.close()`, else the error `frames` finished with;
+`BelfryDataError.disconnected(end)` for a data connection, `.closed` after `close()`). A pong
+handler URLSession calls twice resumes it once. Put a timeout around it (cancel the task) to give
+a frozen server a bound shorter than URLSession's.
 
 Close codes: see "Close codes". `BelfryStream.frames` finishes by throwing `BelfryStreamEnd`
 when the server closes the stream with a code other than 1000.
@@ -3419,6 +3426,20 @@ revision of https://github.com/brennanMKE/Belfry.
   doesn't apply to it. `belfry context` (inside a terminal) and docs/agent-cli.md say so. Wire:
   unchanged. **Batty changes:** none. Batty still recognises its own terminals by `client ==
   "batty"`, which no as-parent terminal has.
+
+- 2026-12-24 (#0227, #0228): **pings that end on time**: `BelfryStream.ping()` resumes exactly once
+  whatever URLSession's pong handler does (it can run twice), throws `CancellationError` when the
+  calling task is cancelled, and throws `BelfryStreamClosed` when `close()` is called while it is
+  open (or before it starts), or the error `frames` finished with when the stream ends; before, it
+  waited for URLSession to give up and could resume its continuation twice. New:
+  `BelfryDataConnection.ping()` (`func ping() async throws`), a WebSocket ping on the data
+  connection with the same rules; it throws `BelfryDataError.disconnected(end)` once the
+  connection has ended (`.disconnected(.closed)` after `close()`). New API: `BelfryStreamClosed`
+  (`public struct BelfryStreamClosed: Error, Sendable, Equatable`), `BelfryDataConnection.ping()`.
+  Wire: unchanged; servers already answer pings on both. **Batty changes:** ping each stream and
+  data connection from one timer (Batty #0921), cancel a ping that outlives its budget, and treat
+  `CancellationError` from that timeout as a frozen server (reconnect); `BelfryStreamClosed` and
+  `.disconnected(.closed)` are this client's own close and need no action.
 
 ## Later: multiplexed connection
 

@@ -552,12 +552,19 @@ public enum BelfryStreamEnd: Error, Sendable, Equatable {
     }
 }
 
+/// What `BelfryStream.ping()` throws once `close()` has been called on the stream, for a ping that
+/// was open then and for every later one.
+public struct BelfryStreamClosed: Error, Sendable, Equatable {
+    public init() {}
+}
+
 /// A live terminal stream over a WebSocket. `frames` finishes by throwing `BelfryStreamEnd`
 /// when the server closes the stream with a code, so a client can tell a permissions change
 /// (reopen) from a policy close (don't).
 public final class BelfryStream: Sendable {
     private let ready: Task<URLSessionWebSocketTask, any Error>
     private let cursor: OSAllocatedUnfairLock<StreamOutputCursor>
+    let pings: PingWaiters
     public let frames: AsyncThrowingStream<StreamFrame, any Error>
 
     /// The `.replayPosition` this stream opened with; nil until it arrives, and always without
@@ -579,6 +586,8 @@ public final class BelfryStream: Sendable {
         self.ready = ready
         let cursor = OSAllocatedUnfairLock(initialState: StreamOutputCursor())
         self.cursor = cursor
+        let pings = PingWaiters()
+        self.pings = pings
         self.frames = AsyncThrowingStream { continuation in
             let receiver = Task {
                 var task: URLSessionWebSocketTask?
@@ -595,13 +604,15 @@ public final class BelfryStream: Sendable {
                         }
                     }
                 } catch {
-                    if let challenge = BelfryClient.challenge(task?.response) {
-                        continuation.finish(throwing: BelfryClientError.unauthorized(challenge))
+                    let end: any Error = if let challenge = BelfryClient.challenge(task?.response) {
+                        BelfryClientError.unauthorized(challenge)
                     } else if let task, let end = BelfryStreamEnd(closeCode: task.closeCode.rawValue, closeReason: task.closeReason) {
-                        continuation.finish(throwing: end)
+                        end
                     } else {
-                        continuation.finish(throwing: error)
+                        error
                     }
+                    pings.end(end)
+                    continuation.finish(throwing: end)
                 }
             }
             continuation.onTermination = { _ in receiver.cancel() }
@@ -634,18 +645,27 @@ public final class BelfryStream: Sendable {
     }
 
     /// Sends a WebSocket ping and returns when the server's pong arrives. The server pings this
-    /// client the same way; URLSession answers those itself.
+    /// client the same way; URLSession answers those itself. Throws `CancellationError` when the
+    /// calling task is cancelled, `BelfryStreamClosed` once `close()` has been called, the error
+    /// `frames` finished with once the stream has ended, and URLSession's error when the ping
+    /// fails. It never waits past any of those, so a frozen server is noticed by the caller's own
+    /// timeout rather than URLSession's. Pings may overlap.
     public func ping() async throws {
-        let task = try await ready.value
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            task.sendPing { error in
-                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        let ready = self.ready
+        try await pings.ping { pong in
+            Task {
+                do {
+                    try await ready.value.sendPing { pong($0) }
+                } catch {
+                    pong(error)
+                }
             }
         }
     }
 
-    /// Detaches. The terminal keeps running on the server.
+    /// Detaches. The terminal keeps running on the server. Open pings throw `BelfryStreamClosed`.
     public func close() {
+        pings.end(BelfryStreamClosed())
         let ready = self.ready
         Task { try? await ready.value.cancel(with: .normalClosure, reason: nil) }
     }
