@@ -258,8 +258,12 @@ struct ShellProviderHandoffTests {
 /// Runs the real `belfry-host-beta` built by `swift build`, so its exec replaces a real process.
 final class HostUnderTest: @unchecked Sendable {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    static let host = root.appendingPathComponent(".build/debug/belfry-host-beta").path
-    static let cli = root.appendingPathComponent(".build/debug/belfry-beta").path
+    /// `BELFRY_TEST_BIN_DIR` points elsewhere when the runner was built on another machine (a
+    /// cross-compiled runner on a Linux host), else this checkout's debug build.
+    static let bin = ProcessInfo.processInfo.environment["BELFRY_TEST_BIN_DIR"].map { URL(fileURLWithPath: $0) }
+        ?? root.appendingPathComponent(".build/debug")
+    static let host = bin.appendingPathComponent("belfry-host-beta").path
+    static let cli = bin.appendingPathComponent("belfry-beta").path
 
     /// The hang guard on each wait for the host: generous, so it only ever ends a hang.
     static let guardLimit = Duration.seconds(30)
