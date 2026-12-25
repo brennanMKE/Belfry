@@ -247,9 +247,14 @@ func editedProject(_ edit: (inout BelfryProject) -> Void) throws -> String {
     }
 }
 
-@Suite struct ProjectSchemaTests {
-    static let docs = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("docs")
+private let projectSchemaDocs = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("docs")
+
+/// Reads the schema from the checkout, so it is skipped where there is none (a cross-compiled
+/// runner on a Linux host).
+@Suite(.enabled(if: FileManager.default.fileExists(atPath: projectSchemaDocs.path)))
+struct ProjectSchemaTests {
+    static let docs = projectSchemaDocs
 
     func schema() throws -> [String: Any] {
         let data = try Data(contentsOf: Self.docs.appendingPathComponent("project-format.schema.json"))

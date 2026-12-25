@@ -402,6 +402,21 @@ final class HostUnderTest: @unchecked Sendable {
         return counts
     }
 
+    /// Whether a hand-off's new image holds the same fds as the image before it. On Linux the
+    /// runtime makes its anon-inode fds (Dispatch's timerfds, eventfds, epolls, signalfds) lazily, so
+    /// the new image may not have made them all yet: those may only be fewer. A leaked fd would
+    /// be one more than before, kept across the exec.
+    static func noneLeaked(before: [String: Int], after: [String: Int]) -> Bool {
+        #if canImport(Darwin)
+        return after == before
+        #else
+        let lazy = { (kind: String) in kind.hasPrefix("anon_inode:") }
+        let exact = { (counts: [String: Int]) in counts.filter { !lazy($0.key) } }
+        return exact(after) == exact(before)
+            && after.allSatisfy { !lazy($0.key) || $0.value <= before[$0.key, default: 0] }
+        #endif
+    }
+
     /// What a `/proc/<pid>/fd` link names, by kind; nil for a socket.
     static func linuxKind(_ target: String) -> String? {
         if target.hasPrefix("socket:") { return nil }
@@ -644,7 +659,8 @@ struct HostHandoffTests {
         try await host.ready(3)
         #expect(try await client.serverStatus().handoffs == 2)
         #expect(try await admin.webSetupCode(renew: false) == setup)
-        #expect(host.descriptors() == descriptors)
+        let afterward = host.descriptors()
+        #expect(HostUnderTest.noneLeaked(before: descriptors, after: afterward), "\(descriptors) then \(afterward)")
         #expect(try await client.terminals(labels: [:]).map(\.state) == [.running, .exited(code: 3), .exited(code: 5)])
         #expect(host.process.isRunning && host.pid == pid)
     }

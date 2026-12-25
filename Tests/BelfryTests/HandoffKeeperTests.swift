@@ -41,10 +41,16 @@ func keeperSockets(_ host: HostUnderTest) -> [String] {
     return names.filter { $0.hasPrefix(HandoffKeeper.socketPrefix) && $0.hasSuffix(HandoffKeeper.socketSuffix) }
 }
 
-/// The number after `prefix` in the first of `lines` that has it.
+/// The number right after the first `prefix` in `lines` that a number follows. Other lines can
+/// hold `prefix` without one (on Linux the host's log lines are in `lines` too, such as "can't
+/// release a hand-off keeper (a build before 0.4.1)").
 func number(after prefix: String, in lines: String) -> Int32? {
-    guard let range = lines.range(of: prefix) else { return nil }
-    return Int32(lines[range.upperBound...].prefix { $0.isNumber })
+    var rest = lines[...]
+    while let range = rest.range(of: prefix) {
+        if let number = Int32(rest[range.upperBound...].prefix { $0.isNumber }) { return number }
+        rest = rest[range.upperBound...]
+    }
+    return nil
 }
 
 /// Keepers a test made, ended (SIGTERM, by pid) if the test stops before they go by themselves:
@@ -69,7 +75,7 @@ final class KeeperCleanup: Sendable {
 struct HandoffKeeperTests {
     /// The keeper's pid from the host's lines, once `marker` has been printed.
     func keeperPID(_ host: HostUnderTest, after marker: String) async throws -> Int32 {
-        try await host.lines.wait("a line with \(marker)") { $0.contains { $0.contains(marker) } }
+        try await host.lines.wait("a line with \(marker)<pid>") { number(after: marker, in: $0.joined(separator: "\n")) != nil }
         return try #require(number(after: marker, in: await host.lines.text))
     }
 

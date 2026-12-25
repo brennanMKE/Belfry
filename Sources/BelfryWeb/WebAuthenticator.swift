@@ -484,7 +484,13 @@ public actor WebAuthenticator {
             guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
                 throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporary.path])
             }
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
+            // rename(2), not replaceItemAt: on Linux that needs `url` to exist, so the first
+            // passkey could never be saved.
+            guard rename(temporary.path, url.path) == 0 else {
+                let code = errno
+                try? FileManager.default.removeItem(at: temporary)
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
         } catch {
             throw .storage("can't write \(url.path): \(error)")
         }
