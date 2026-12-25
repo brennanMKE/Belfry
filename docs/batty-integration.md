@@ -1636,7 +1636,7 @@ a terminal for a Project (`belfry.project`, `batty.project`) match in either cas
 document's revision the client read and showed, or `{"inline": "<Project JSON text>"}` in 0184's
 format, checked by `BelfryProject`, whose `id` must be the route's), `commandsHash`, `commands`
 (default true; false opens the shells without typing anything and needs no hash), `adopt`,
-`from` (`"arrangement"`), `client` (`CreateTerminalRequest.client` for its terminals), `columns`,
+`adoptOnly` (issue 0244, below), `from` (`"arrangement"`), `client` (`CreateTerminalRequest.client` for its terminals), `columns`,
 `rows`, and (issue 0196) `labels` (`{key: value}` on every terminal it creates), `slotLabels`
 (`{slot: {key: value}}`, one slot's terminal, over `labels`; each must name a slot the start
 makes), `tags` (on every terminal it creates) and `arrangement` (the run's first arrangement,
@@ -1704,6 +1704,15 @@ false` and runs nothing.
 4. Running terminals labelled for the Project (`belfry.project=<id>`, `batty.project=<id>`, or
    the previous run's `belfry.run`) with no live run: `conflict`, reason `running`, with their ids
    in `terminals`, unless the start says `adopt: true`.
+
+   **`adoptOnly: true`** (issue 0244, `ServerCapability.projectsRunsAdoptOnly`,
+   `projects.runs.adoptOnly`, both tiers) is checked after step 2 and before step 3: when none of
+   the Project's terminals runs, the start is `409 conflict` with reason `nothing_to_adopt` and
+   creates nothing, whatever the definition (even a stale `revision`) and `commandsHash` say.
+   Otherwise it adopts exactly as `adopt: true` does (steps 3 to 5; it needs a definition, and
+   can't be combined with `from`). A live run is still returned with `started: false` (step 1).
+   An older server ignores the field and goes on as without it, which can start the Project, so
+   check the capability before relying on it.
 5. **Adopt** (`adopt: true`, needs a definition): takes every one of those terminals and **never
    runs a command**. Each must be one the caller may control (`Caller.check(.control)` on the
    device API; on the local tier only another creator's `creatorOnly` process is refused), else
@@ -1821,6 +1830,7 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 | 404 `not_found` | | no run of that Project, no such slot, a hidden terminal |
 | 409 `not_permitted` | | no `controlOwn`; adopting or adding terminals the caller may not control (`terminals`) |
 | 409 `conflict` | `running` | the Project's terminals run without a run (`terminals`) |
+| 409 `conflict` | `nothing_to_adopt` | an `adoptOnly` start found none of the Project's terminals running; nothing started |
 | 409 `conflict` | `changed` | the stored definition's revision isn't the one named (`revision`) |
 | 409 `conflict` | `commands` | `commandsHash` is missing or doesn't match |
 | 409 `conflict` | `members` | a stale `membersRevision` (`revision`) |
@@ -1876,7 +1886,9 @@ every terminal; it is left for later.
 
 **On the Batty side:** check `projects.runs`. Open: `startRun` with the definition and the hash
 of the commands you showed; `started: false` is a reconnect (attach to each slot's terminal,
-never type anything). On `conflict` `running`, offer to adopt (`adopt: true`, which runs nothing).
+never type anything). On `conflict` `running`, offer to adopt (`adopt: true`, which runs nothing;
+with `projects.runs.adoptOnly`, send `adoptOnly: true` too, and on `nothing_to_adopt` the
+terminals ended meanwhile: start again as a plain open).
 On `commands` or `changed`, read the Project again and ask. Poll `runs()` for the Running list.
 Write the arrangement with `ifRevision` and a fresh `writeId` per change; on `arrangement`, read
 the run, apply your change to its arrangement and write again. End with the `membersRevision`
@@ -3650,6 +3662,21 @@ revision of https://github.com/brennanMKE/Belfry.
   if you want to rule out a dropped network, then stop retrying and ask the user to pair this Mac
   again. Until Batty maps it, `GatewayCallError(error)` turns it into `.other(...)`, which the data
   hub treats as final rather than retrying.
+
+- 2026-12-25 (#0244): **a start can adopt or do nothing**: `RunStartRequest.adoptOnly` (optional
+  bool) adopts the Project's running terminals as `adopt` does; when none of them runs, the start
+  answers `409 conflict` with the new reason `nothing_to_adopt` (`RunRefusal.Reason.nothingToAdopt`)
+  and creates nothing, whatever the definition and `commandsHash` say (checked before the
+  definition is resolved or the hash checked; a live run is still returned with `started: false`).
+  `adoptOnly` with `from` is `400`. New capability `projects.runs.adoptOnly`
+  (`ServerCapability.projectsRunsAdoptOnly`), on both tiers wherever `projects.runs` is listed.
+  `belfry project open` sends `adoptOnly: true` with each adoption and, on `nothing_to_adopt`, reads
+  the Project again and asks as a plain open. New API: `RunStartRequest.adoptOnly`,
+  `RunStartRequest.init(..., adoptOnly:)` (last parameter, defaulted). Wire: additive; an older
+  host ignores the field and may start the Project. **Batty changes:** when the host lists
+  `projects.runs.adoptOnly`, send `adoptOnly: true` for an adoption instead of a hash that can't
+  match, and treat `nothing_to_adopt` as "nothing to adopt, nothing started"; keep the deliberate
+  hash for hosts without it.
 
 ## Later: multiplexed connection
 

@@ -217,7 +217,8 @@ public actor RunStore {
         if let from = request.from, from != ProjectRuns.fromArrangement {
             throw RunStoreError.invalid("from is \"\(ProjectRuns.fromArrangement)\" or absent")
         }
-        if fromArrangement, request.adopt == true { throw RunStoreError.invalid("adopt and from can't be combined") }
+        let adopting = request.adopt == true || request.adoptOnly == true
+        if fromArrangement, adopting { throw RunStoreError.invalid("adopt and from can't be combined") }
         if let definition = request.definition, (definition.revision == nil) == (definition.inline == nil) {
             throw RunStoreError.invalid("a definition names exactly one of revision and inline")
         }
@@ -244,14 +245,19 @@ public actor RunStore {
         } else if fromArrangement {
             throw RunStoreError.conflict("there is no lost run to rebuild", reason: RunRefusal.Reason.notLost)
         }
-        let resolved = try await resolve(request.definition, projectId)
         let labelled = live.values.filter { terminal in
             terminal.state == .running
                 && (ProjectRuns.isLabelled(terminal.labels, for: projectId)
                     || (existing.map { terminal.labels[ProjectRuns.runLabel] == $0.id } ?? false))
         }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        if request.adoptOnly == true, labelled.isEmpty {
+            Self.logger.notice("runs: start \(projectId, privacy: .public): adopt only, and none of its terminals runs")
+            throw RunStoreError.conflict("none of the Project's terminals runs; nothing to adopt, nothing started",
+                                         reason: RunRefusal.Reason.nothingToAdopt)
+        }
+        let resolved = try await resolve(request.definition, projectId)
         if !labelled.isEmpty {
-            guard request.adopt == true, let resolved else {
+            guard adopting, let resolved else {
                 throw RunStoreError.conflict("the Project's terminals are running without a run; adopt them or end them",
                                              reason: RunRefusal.Reason.running, terminals: labelled.map(\.id))
             }

@@ -174,7 +174,9 @@ public struct BelfryLocalServer: Sendable {
                 info.capabilities = (info.capabilities ?? []) + [ServerCapability.documents]
                 info.documentLimits = documents.limits
             }
-            if tier.runs != nil { info.capabilities = (info.capabilities ?? []) + [ServerCapability.projectsRuns] }
+            if tier.runs != nil {
+                info.capabilities = (info.capabilities ?? []) + [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly]
+            }
             if tier.provider is any LocalPTYProvider {
                 info.capabilities = (info.capabilities ?? []) + [ServerCapability.localCreateAsParent]
             }

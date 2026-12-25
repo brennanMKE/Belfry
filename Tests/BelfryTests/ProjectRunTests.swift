@@ -227,6 +227,31 @@ import Testing
         #expect(try await runs.start(projectID, RunStartRequest(definition: inline, adopt: true), for: both).adopted)
     }
 
+    /// Issue 0244.
+    @Test func adoptOnlyAdoptsRunningTerminalsAndOtherwiseStartsNothing() async throws {
+        let provider = EchoProvider()
+        let runs = try store(provider)
+        let request = RunStartRequest(definition: inline, commandsHash: hash, adoptOnly: true)
+        let nothing = await refusal { try await runs.start(projectID, request, for: local) }
+        #expect(nothing?.code == BelfryErrorCode.conflict && nothing?.reason == RunRefusal.Reason.nothingToAdopt)
+        let stale = RunStartRequest(definition: RunDefinition(revision: 7), commandsHash: String(repeating: "0", count: 64), adoptOnly: true)
+        #expect(await refusal { try await runs.start(projectID, stale, for: local) }?.reason == RunRefusal.Reason.nothingToAdopt)
+        #expect(await provider.terminals().isEmpty)
+        #expect(await provider.typed.isEmpty)
+        await #expect(throws: RunStoreError.self) { try await runs.status(projectID, for: local) }
+
+        let running = try await provider.create(CreateTerminalRequest(labels: [ProjectRuns.legacyProjectLabel: projectID,
+                                                                               ProjectRuns.legacySlotLabel: tabs[0].id]),
+                                                for: Self.batty).terminal.id
+        let adopted = try await runs.start(projectID, request, for: local)
+        #expect(adopted.started && adopted.adopted && adopted.results.isEmpty)
+        #expect(adopted.run.slots[0].terminal == running && adopted.run.slots[0].state == .running)
+        #expect(await provider.terminals().count == 1)
+        #expect(await provider.typed.isEmpty)
+        let fromArrangement = RunStartRequest(from: ProjectRuns.fromArrangement, adoptOnly: true)
+        #expect(await refusal { try await runs.start(projectID, fromArrangement, for: local) }?.code == BelfryErrorCode.invalidRequest)
+    }
+
     @Test func terminalsJoinByTheirRunLabelOrTheMembersRoute() async throws {
         let provider = EchoProvider()
         let runs = try store(provider)
@@ -418,6 +443,7 @@ import Testing
         let project = BelfryProject(id: projectID, name: "Belfry", folder: "~", tabs: [tab, BelfryProject.Tab(title: "Shell")])
         try await LoopbackServer.with(pairedClients: [book, air], runs: true) { server in
             #expect(try await server.client(book).info().capabilities?.contains(ServerCapability.projectsRuns) == true)
+            #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsAdoptOnly))
             let bookClient = server.client(book), airClient = server.client(air)
             let request = RunStartRequest(definition: RunDefinition(inline: project.json), commandsHash: ProjectRuns.commandsHash(for: project))
             let started = try await bookClient.startRun(projectID, request)
@@ -458,8 +484,15 @@ import Testing
         let tab = BelfryProject.Tab(title: "Server", command: "make serve")
         let project = BelfryProject(id: projectID, name: "Belfry", folder: "~", tabs: [tab])
 
+        #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsAdoptOnly))
         let missing = await #expect(throws: RunRefusal.self) { try await client.run(projectID) }
         #expect(missing?.code == BelfryErrorCode.notFound)
+        let nothing = await #expect(throws: RunRefusal.self) {
+            try await client.startRun(projectID, RunStartRequest(definition: RunDefinition(inline: project.json),
+                                                                 commandsHash: ProjectRuns.commandsHash(for: project), adoptOnly: true))
+        }
+        #expect(nothing?.code == BelfryErrorCode.conflict && nothing?.reason == RunRefusal.Reason.nothingToAdopt)
+        #expect(await provider.terminals().isEmpty)
         let unapproved = await #expect(throws: RunRefusal.self) {
             try await client.startRun(projectID, RunStartRequest(definition: RunDefinition(inline: project.json)))
         }

@@ -379,7 +379,7 @@ public struct BelfryServer: Sendable {
     func served(_ info: ServerInfo) -> ServerInfo {
         var info = info
         if let account { info.account = account.configuration.requirements }
-        let capabilities = Self.features(of: provider) + dataHub.capabilities + (runs != nil ? [ServerCapability.projectsRuns] : [])
+        let capabilities = Self.features(of: provider) + dataHub.capabilities + (runs != nil ? [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly] : [])
         if !capabilities.isEmpty { info.capabilities = capabilities }
         if info.instanceID != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstanceID) {
             info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID]

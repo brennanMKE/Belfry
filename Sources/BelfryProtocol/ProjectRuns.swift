@@ -106,6 +106,10 @@ extension ServerCapability {
     /// Running Projects (issue 0186): the run routes on the device API and the local tier. A
     /// server without it answers them 404.
     public static let projectsRuns = "projects.runs"
+    /// `RunStartRequest.adoptOnly` (issue 0244): adopt the Project's running terminals, or start
+    /// nothing and answer `409 conflict` with reason `nothing_to_adopt`. A server without it
+    /// ignores the field and may start the Project, so a client checks for it first.
+    public static let projectsRunsAdoptOnly = "projects.runs.adoptOnly"
 }
 
 /// Where a start's definition comes from: exactly one of `revision` (the `belfry.projects`
@@ -130,6 +134,10 @@ public struct RunStartRequest: Codable, Sendable, Equatable {
     public var commands: Bool?
     /// Take the Project's running terminals into a new run, running nothing.
     public var adopt: Bool?
+    /// Adopt as `adopt` does, but when none of the Project's terminals runs, refuse with reason
+    /// `nothing_to_adopt` and start nothing, whatever the definition and `commandsHash` say
+    /// (`ServerCapability.projectsRunsAdoptOnly`).
+    public var adoptOnly: Bool?
     /// `"arrangement"` rebuilds a `lost` run's slots.
     public var from: String?
     /// `CreateTerminalRequest.client` for the terminals it starts.
@@ -151,7 +159,8 @@ public struct RunStartRequest: Codable, Sendable, Equatable {
     public init(definition: RunDefinition? = nil, commandsHash: String? = nil, commands: Bool? = nil, adopt: Bool? = nil,
                 from: String? = nil, client: String? = nil, columns: Int? = nil, rows: Int? = nil,
                 labels: [String: String]? = nil, slotLabels: [String: [String: String]]? = nil, tags: [String]? = nil,
-                arrangement: String? = nil) {
+                arrangement: String? = nil, adoptOnly: Bool? = nil) {
+        self.adoptOnly = adoptOnly
         self.labels = labels
         self.slotLabels = slotLabels
         self.tags = tags
@@ -562,5 +571,7 @@ public struct RunRefusal: Codable, Sendable, Equatable, Error, CustomStringConve
         public static let notLost = "notLost"
         /// The slot's terminal is running.
         public static let slotRunning = "slotRunning"
+        /// An `adoptOnly` start found none of the Project's terminals running; nothing started.
+        public static let nothingToAdopt = "nothing_to_adopt"
     }
 }

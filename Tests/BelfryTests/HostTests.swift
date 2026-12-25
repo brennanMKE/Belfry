@@ -186,7 +186,7 @@ import Testing
             #expect(info.platform == ServerPlatform.current() && info.platform?.os == .macOS)
             #expect(info.capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRecords, ServerCapability.terminalNumbers, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce, ServerCapability.terminalsInput,
                                          ServerCapability.streamModes, ServerCapability.streamInputProgress, ServerCapability.streamControl]
-                + Self.hostCapabilities + [ServerCapability.projectsRuns, ServerCapability.serverInstanceID, ServerCapability.serverInstance,
+                + Self.hostCapabilities + [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly, ServerCapability.serverInstanceID, ServerCapability.serverInstance,
                                            ServerCapability.pairingPIN])
             #expect(info.instance == "prod")
             let created = try await client.create(CreateTerminalRequest(command: "cat"))

@@ -165,7 +165,7 @@ extension Command {
                 try await confirm(Self.plan(project), question: "Run these commands?", declined: "nothing opened")
             }
             let request = adopt
-                ? RunStartRequest(definition: RunDefinition(revision: document.revision), adopt: true)
+                ? RunStartRequest(definition: RunDefinition(revision: document.revision), adopt: true, adoptOnly: true)
                 : RunStartRequest(definition: RunDefinition(revision: document.revision),
                                   commandsHash: typing ? ProjectRuns.commandsHash(commands) : nil, commands: typing ? nil : false)
             do {
@@ -184,6 +184,13 @@ extension Command {
                     }
                     if !parsed.has("adopt") { context.write(found + "\n") }
                     adopt = true
+                case RunRefusal.Reason.nothingToAdopt where adopt:
+                    guard tries < Self.projectTries else {
+                        throw CLIFailure(code: .failed, message: "\(Format.oneLine(project.name))'s terminals ended while adopting, so nothing ran; open it again",
+                                         stdout: json ? try BelfryCLI.encode(refusal) : "")
+                    }
+                    context.write("\(Format.oneLine(project.name))'s terminals ended meanwhile; read it again.\n")
+                    adopt = false
                 case RunRefusal.Reason.changed, RunRefusal.Reason.commands:
                     guard tries < Self.projectTries, !parsed.has("yes") else {
                         throw CLIFailure(code: .failed,

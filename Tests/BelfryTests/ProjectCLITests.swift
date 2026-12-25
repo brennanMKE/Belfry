@@ -211,6 +211,28 @@ import Testing
         #expect(try await fixture.client.run(id).slots.first?.terminal == old.terminal.id)
     }
 
+    /// Issue 0244: an adoption is sent adopt-only, so terminals that end meanwhile start nothing unasked.
+    @Test func terminalsThatEndBeforeTheyAreAdoptedStartNothingUnasked() async throws {
+        let fixture = try await CLIFixture.make(.inProcess, projects: true)
+        let id = try await add(fixture, ["Belfry", "--tab", "Server=make serve"])
+        let (_, project) = try await stored(fixture, id)
+        let old = try await fixture.create(client: "batty", labels: [ProjectRuns.legacyProjectLabel: id,
+                                                                    ProjectRuns.legacySlotLabel: project.tabs[0].id])
+        let adoptions = Mutex(0)
+        let ending: @Sendable (any LocalTierClient) -> any LocalTierClient = { base in
+            HookedLocalTierClient(base: base) { request in
+                if request.adoptOnly == true, adoptions.withLock({ $0 += 1; return $0 }) == 1 { try await base.terminate(old.terminal.id) }
+                return request
+            }
+        }
+        let opened = await fixture.run(["project", "open", id], interactive: true, answers: ["y", "y", "y"], wrap: ending)
+        #expect(opened.exitCode == .ok, "\(opened.stderr)")
+        #expect(adoptions.withLock { $0 } == 1)
+        let prompted = fixture.prompted.withLock { $0 }
+        #expect(prompted.contains("terminals ended meanwhile; read it again.\n") && prompted.contains("Run these commands?"))
+        #expect(await fixture.provider.typed == ["make serve\n"])
+    }
+
     @Test(arguments: CLITransport.allCases) func aServerWithoutProjectsOrRunsSaysSo(_ transport: CLITransport) async throws {
         let bare = try await CLIFixture.make(transport)
         let list = await bare.run(["project", "list"])
