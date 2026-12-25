@@ -379,7 +379,7 @@ public struct BelfryServer: Sendable {
     func served(_ info: ServerInfo) -> ServerInfo {
         var info = info
         if let account { info.account = account.configuration.requirements }
-        let capabilities = Self.features(of: provider) + dataHub.capabilities + (runs != nil ? [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly] : [])
+        let capabilities = Self.features(of: provider) + dataHub.capabilities + (runs != nil ? [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly, ServerCapability.projectsRunsStartOnce] : [])
         if !capabilities.isEmpty { info.capabilities = capabilities }
         if info.instanceID != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstanceID) {
             info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID]
@@ -486,7 +486,7 @@ public struct BelfryServer: Sendable {
                         let created = try await limiter.create(purpose, for: identity, in: provider) {
                             try await provider.create(request, for: identity)
                         }
-                        try await runs?.joined(created, by: identity)
+                        try await RunStore.join(created, by: identity, in: runs)
                         return created
                     }
                     return try Self.json(created, status: .created)

@@ -512,7 +512,8 @@ public final class BelfryHost: Sendable {
         let state = HostHandoffState(variant: configuration.variant.rawValue, hostPID: getpid(), writtenAt: Date(),
                                      handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions,
                                      webSetupCode: await authenticator.exportSetupCode(), instanceID: configuration.instanceID,
-                                     instance: configuration.instance, createAnswers: answers)
+                                     instance: configuration.instance, createAnswers: answers,
+                                     runStarts: RunStartsHandoff(exportedAt: Self.monotonicSeconds(), starts: await runs.exportStarts()))
         handoff.withLock { phase in
             if case .accepted(let executable, _, let keeper) = phase { phase = .accepted(executable: executable, state: state, keeper: keeper) }
         }
@@ -607,6 +608,7 @@ public final class BelfryHost: Sendable {
                 await authenticator.importSessions(state.webSessions)
                 if let setup = state.webSetupCode { await authenticator.importSetupCode(setup) }
                 if let answers = state.createAnswers { await restore(answers) }
+                if let starts = state.runStarts { await restore(starts) }
                 if let recovered {
                     var dropped = 0
                     for index in state.shell.terminals.indices {
@@ -649,6 +651,15 @@ public final class BelfryHost: Sendable {
         let local = await self.local.tier.createOnce.restore(answers.local ?? [], elapsed: elapsed)
         if api + local > 0 {
             logger.notice("hand-off kept \(api + local, privacy: .public) remembered create answers")
+        }
+    }
+
+    /// Remembers the run starts the previous image answered (issue 0239). The new image already
+    /// read them from the starts file; these are measured by the monotonic clock instead.
+    private func restore(_ starts: RunStartsHandoff) async {
+        let restored = await runs.restoreStarts(starts.starts, elapsed: Self.monotonicSeconds() - starts.exportedAt)
+        if restored > 0 {
+            logger.notice("hand-off kept \(restored, privacy: .public) remembered run starts")
         }
     }
 
@@ -985,6 +996,14 @@ struct HostHandoffState: Codable, Sendable {
     /// The creates each server remembers (issue 0229); nil from images before it. An older image
     /// ignores the key, as a property list decoder does any key it doesn't know.
     var createAnswers: CreateAnswersHandoff?
+    /// The run starts the run store remembers (issue 0239); nil from images before it.
+    var runStarts: RunStartsHandoff?
+}
+
+/// The remembered run starts a hand-off carries (issue 0239), as `CreateAnswersHandoff` does.
+struct RunStartsHandoff: Codable, Sendable {
+    var exportedAt: TimeInterval
+    var starts: [RememberedRunStart]
 }
 
 /// The remembered create answers a hand-off carries (issue 0229). `exportedAt` is

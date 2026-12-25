@@ -844,12 +844,18 @@ struct HostHandoffTests {
                         secrets: ProcessSecrets.generate())
     }
 
+    /// Issue 0239: a pending start, as a hand-off carries it.
+    var start: RememberedRunStart {
+        RememberedRunStart(caller: "local:batty", requestID: "s1", age: 2, projectId: "0b6c1d5e-8f53-4a43-9a0e-2f1d7c5b9e10", runID: "r")
+    }
+
     @Test func anOlderImagesStateWithoutAnswersIsAdopted() throws {
         let older = OlderState(variant: "beta", hostPID: 42, writtenAt: Date(), handoffs: 1,
                                shell: ShellProvider.HandoffState(exits: 0, terminals: []), webSessions: ["token": 30],
                                webSetupCode: nil, instanceID: "instance", instance: nil)
         let state = try PropertyListDecoder().decode(HostHandoffState.self, from: plist(older))
         #expect(state.createAnswers == nil && state.instanceID == "instance" && state.webSessions == ["token": 30])
+        #expect(state.runStarts == nil)
     }
 
     @Test func anOlderImageReadsThisStateAndIgnoresTheAnswers() throws {
@@ -857,13 +863,15 @@ struct HostHandoffTests {
         let state = HostHandoffState(variant: "beta", hostPID: 42, writtenAt: Date(), handoffs: 2,
                                      shell: ShellProvider.HandoffState(exits: 0, terminals: []), webSessions: [:],
                                      instanceID: "instance", instance: "work",
-                                     createAnswers: CreateAnswersHandoff(exportedAt: 12, api: nil, local: [remembered]))
+                                     createAnswers: CreateAnswersHandoff(exportedAt: 12, api: nil, local: [remembered]),
+                                     runStarts: RunStartsHandoff(exportedAt: 13, starts: [start]))
         let data = try plist(state)
         let older = try PropertyListDecoder().decode(OlderState.self, from: data)
         #expect(older.handoffs == 2 && older.instance == "work")
         let decoded = try PropertyListDecoder().decode(HostHandoffState.self, from: data)
         #expect(decoded.createAnswers?.local == [remembered] && decoded.createAnswers?.api == nil)
         #expect(decoded.createAnswers?.exportedAt == 12)
+        #expect(decoded.runStarts?.starts == [start] && decoded.runStarts?.exportedAt == 13)
         // The envelope's format is unchanged, so a 0.3.0 or 0.4.0 candidate still passes the check.
         #expect(Handoff.formatVersion == 1)
     }

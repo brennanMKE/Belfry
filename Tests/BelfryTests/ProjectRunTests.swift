@@ -444,6 +444,7 @@ import Testing
         try await LoopbackServer.with(pairedClients: [book, air], runs: true) { server in
             #expect(try await server.client(book).info().capabilities?.contains(ServerCapability.projectsRuns) == true)
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsAdoptOnly))
+            #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsStartOnce))
             let bookClient = server.client(book), airClient = server.client(air)
             let request = RunStartRequest(definition: RunDefinition(inline: project.json), commandsHash: ProjectRuns.commandsHash(for: project))
             let started = try await bookClient.startRun(projectID, request)
@@ -485,6 +486,7 @@ import Testing
         let project = BelfryProject(id: projectID, name: "Belfry", folder: "~", tabs: [tab])
 
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsAdoptOnly))
+        #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsStartOnce))
         let missing = await #expect(throws: RunRefusal.self) { try await client.run(projectID) }
         #expect(missing?.code == BelfryErrorCode.notFound)
         let nothing = await #expect(throws: RunRefusal.self) {

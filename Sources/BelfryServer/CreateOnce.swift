@@ -9,8 +9,8 @@ import Foundation
 /// an id the same caller used gets the first create's answer while it is remembered: for `window`
 /// after it was made, and while it is among the newest `limit`. A repeat while the first is still
 /// starting waits for it and gets the same answer, failure included; a failed create is then
-/// forgotten, so the next repeat tries again. The first create runs to the end even when its
-/// caller goes away, so its answer is there for the repeat.
+/// forgotten, so the next repeat tries again, unless it threw `AnsweredThenFailed`. The first
+/// create runs to the end even when its caller goes away, so its answer is there for the repeat.
 public actor CreateOnce {
     private struct Key: Hashable {
         var kind: String
@@ -56,6 +56,19 @@ public actor CreateOnce {
         }
     }
 
+    /// Thrown by a create that made its answer and then failed, as a terminal that joined a run
+    /// that couldn't be stored (issue 0239): the first caller gets `error`, and the answer is
+    /// remembered, so a repeat gets that terminal instead of starting a second one.
+    public struct AnsweredThenFailed: Error {
+        public let answer: any Sendable
+        public let error: any Error
+
+        public init(answer: any Sendable, error: any Error) {
+            self.answer = answer
+            self.error = error
+        }
+    }
+
     public nonisolated let limit: Int
     public nonisolated let window: TimeInterval
     private let now: @Sendable () -> Date
@@ -85,12 +98,22 @@ public actor CreateOnce {
     /// same kind of answer (a terminal, a batch). Without a `requestID`, just `create`.
     public func run<Answer: Sendable>(caller: ClientIdentity, requestID: String?,
                                       _ create: @escaping @Sendable () async throws -> Answer) async throws -> Answer {
-        guard let requestID else { return try await create() }
+        guard let requestID else {
+            do {
+                return try await create()
+            } catch let kept as AnsweredThenFailed {
+                throw kept.error
+            }
+        }
         forgetExpired()
         let key = Key(kind: String(reflecting: Answer.self), caller: Self.callerKey(caller), requestID: requestID)
         if let entry = entries[key] {
             onRepeat?()
-            return try Self.cast(await entry.task.value)
+            do {
+                return try Self.cast(await entry.task.value)
+            } catch let kept as AnsweredThenFailed {
+                return try Self.cast(kept.answer)
+            }
         }
         makeRoom()
         serial += 1
@@ -104,6 +127,12 @@ public actor CreateOnce {
                 entries[key]?.answer = answer
             }
             return try Self.cast(answer)
+        } catch let kept as AnsweredThenFailed {
+            if entries[key]?.serial == mine {
+                entries[key]?.madeAt = now()
+                entries[key]?.answer = kept.answer
+            }
+            throw kept.error
         } catch {
             if entries[key]?.serial == mine { entries[key] = nil }
             throw error

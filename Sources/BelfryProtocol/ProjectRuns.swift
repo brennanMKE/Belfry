@@ -110,6 +110,9 @@ extension ServerCapability {
     /// nothing and answer `409 conflict` with reason `nothing_to_adopt`. A server without it
     /// ignores the field and may start the Project, so a client checks for it first.
     public static let projectsRunsAdoptOnly = "projects.runs.adoptOnly"
+    /// `RunStartRequest.requestID` (issue 0239): a repeated start answers the first one's answer
+    /// and starts nothing, across a hand-off and a restart. A server without it ignores the field.
+    public static let projectsRunsStartOnce = "projects.runs.startOnce"
 }
 
 /// Where a start's definition comes from: exactly one of `revision` (the `belfry.projects`
@@ -155,11 +158,17 @@ public struct RunStartRequest: Codable, Sendable, Equatable {
     /// for `from: "arrangement"`); checked as `RunArrangementPut.arrangement`. Ignored when a live
     /// run is returned.
     public var arrangement: String?
+    /// Makes the start safe to repeat (issue 0239, `ServerCapability.projectsRunsStartOnce`), with
+    /// `CreateRequestID`'s rules: a start that repeats an id the same caller used within
+    /// `CreateRequestID.window` gets the first start's answer and starts nothing, even after that
+    /// run ended.
+    public var requestID: String?
 
     public init(definition: RunDefinition? = nil, commandsHash: String? = nil, commands: Bool? = nil, adopt: Bool? = nil,
                 from: String? = nil, client: String? = nil, columns: Int? = nil, rows: Int? = nil,
                 labels: [String: String]? = nil, slotLabels: [String: [String: String]]? = nil, tags: [String]? = nil,
-                arrangement: String? = nil, adoptOnly: Bool? = nil) {
+                arrangement: String? = nil, adoptOnly: Bool? = nil, requestID: String? = nil) {
+        self.requestID = requestID
         self.adoptOnly = adoptOnly
         self.labels = labels
         self.slotLabels = slotLabels
@@ -573,5 +582,8 @@ public struct RunRefusal: Codable, Sendable, Equatable, Error, CustomStringConve
         public static let slotRunning = "slotRunning"
         /// An `adoptOnly` start found none of the Project's terminals running; nothing started.
         public static let nothingToAdopt = "nothing_to_adopt"
+        /// A repeated `requestID` whose first start was cut off by a restart after it may have
+        /// created terminals and typed their commands; nothing was started now (issue 0239).
+        public static let interrupted = "interrupted"
     }
 }

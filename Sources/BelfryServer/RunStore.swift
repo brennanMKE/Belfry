@@ -118,11 +118,13 @@ public actor RunStore {
     static let fileDepth = 16
 
     public nonisolated let url: URL?
+    /// The remembered starts (issue 0239), beside `url`.
+    public nonisolated let startsURL: URL?
     let provider: any PTYProvider
     let limiter: TerminalLimiter
     let documents: DocumentStore?
-    private let now: @Sendable () -> Date
-    private var runs: [String: StoredRun] = [:]
+    let now: @Sendable () -> Date
+    var runs: [String: StoredRun] = [:]
     private var busy: Set<String> = []
     private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
     /// Terminals the provider has listed since this store started: one of them that is no longer
@@ -131,6 +133,13 @@ public actor RunStore {
     /// Projects whose end is under way in this store; a stored `ending` outside it is a leftover.
     private var ending: Set<String> = []
     private var settling: Task<Void, Never>?
+    /// Starts remembered by caller and `requestID` (issue 0239), in `startsURL`.
+    var starts: [StartKey: StartEntry] = [:]
+    var startSerial: UInt64 = 0
+    /// Runs when a repeated start finds its first; tests use it to know a repeat is waiting.
+    var onStartRepeat: (@Sendable () -> Void)?
+    /// Makes every save of the runs fail, for tests.
+    var failsSaves = false
 
     /// Loads `url` (nil keeps runs in memory). A file that can't be read, nests too deep or is a
     /// newer format is moved aside (`project-runs.unreadable-<time>.json`) and logged, and the
@@ -142,6 +151,8 @@ public actor RunStore {
         self.limiter = limiter
         self.documents = documents
         self.now = { Date(timeIntervalSince1970: now().timeIntervalSince1970.rounded(.down)) }
+        startsURL = url.map { $0.deletingLastPathComponent().appending(path: Self.startsFileName) }
+        if let startsURL { starts = Self.loadStarts(startsURL, now: self.now()) }
         guard let url else { return }
         let data: Data?
         do {
@@ -210,7 +221,9 @@ public actor RunStore {
 
     // MARK: - Start
 
-    public func start(_ projectId: String, _ request: RunStartRequest, for caller: RunCaller) async throws -> RunStartResponse {
+    /// The start itself; `once` names the remembered start it answers (issue 0239, see `start`).
+    func startRun(_ projectId: String, _ request: RunStartRequest, for caller: RunCaller, once: StartKey?) async throws
+        -> RunStartResponse {
         let projectId = try Self.projectKey(projectId)
         guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not start terminals") }
         let fromArrangement = request.from != nil
@@ -285,6 +298,7 @@ public actor RunStore {
         let typing = request.commands != false
         try Self.approve(plan.compactMap { item in item.command.map { (item.slot, $0) } }, typing: typing, hash: request.commandsHash)
         let dropping = try await makeRoom(for: projectId, live: live)
+        if let once { try markPending(once, projectId: projectId, runID: runID) }
 
         let (slots, results) = try await create(plan, runID: runID, projectId: projectId, typing: typing, extras: extras,
                                                 request: request, for: caller)
@@ -302,7 +316,12 @@ public actor RunStore {
             run.arrangementWriteId = kept.arrangementWriteId
         }
         Self.arrange(&run, request.arrangement)
-        try commit(run, dropping: dropping)
+        do {
+            try commit(run, dropping: dropping)
+        } catch {
+            if let once { rememberFailure(once, error) }
+            throw error
+        }
         Self.logger.notice("runs: started \(projectId, privacy: .public) as \(runID, privacy: .public): \(slots.count(where: { $0.terminal != nil }), privacy: .public) of \(slots.count, privacy: .public) terminals\(fromArrangement ? " from the arrangement" : "", privacy: .public)\(typing ? "" : ", no commands", privacy: .public)")
         let view = await view(run, live: await liveTerminals())
         return RunStartResponse(started: true, run: Self.status(runs[projectId] ?? run, view, caller), results: results)
@@ -687,7 +706,7 @@ public actor RunStore {
         var slots: [SlotView]
     }
 
-    private func liveTerminals() async -> [String: TerminalInfo] {
+    func liveTerminals() async -> [String: TerminalInfo] {
         let listed = await provider.terminals()
         seen.formUnion(listed.map(\.id))
         return Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -964,6 +983,7 @@ public actor RunStore {
     }
 
     private func commit(_ run: StoredRun, dropping: String? = nil) throws(RunStoreError) {
+        if failsSaves { throw .failed("the runs couldn't be saved") }
         var next = runs
         if let dropping, dropping != run.projectId { next[dropping] = nil }
         next[run.projectId] = run

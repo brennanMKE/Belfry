@@ -1561,7 +1561,9 @@ field and starts a second terminal, so check the capability before repeating.
 - **Starting:** a repeat while the first create is still starting waits for it and gets the same
   answer, a failure included.
 - **Failures aren't remembered:** a first create that failed (any non-2xx: invalid, limit refusal,
-  spawn failure) is forgotten once it fails, so a repeat with the same id tries again.
+  spawn failure) is forgotten once it fails, so a repeat with the same id tries again. One
+  exception (issue 0239): a create that joined a run (`belfry.run`) whose run then couldn't be
+  stored answers `500` though its terminal runs; a repeat gets `201` and that terminal.
 - **Ended terminals:** the id names "this create", not a live terminal: when the first terminal has
   since exited, been closed or been forgotten, a repeat still answers its original `CreatedTerminal`
   (with `state` as it was then). Check `GET /v1/terminals/{id}` for what it is now.
@@ -1636,7 +1638,7 @@ a terminal for a Project (`belfry.project`, `batty.project`) match in either cas
 document's revision the client read and showed, or `{"inline": "<Project JSON text>"}` in 0184's
 format, checked by `BelfryProject`, whose `id` must be the route's), `commandsHash`, `commands`
 (default true; false opens the shells without typing anything and needs no hash), `adopt`,
-`adoptOnly` (issue 0244, below), `from` (`"arrangement"`), `client` (`CreateTerminalRequest.client` for its terminals), `columns`,
+`adoptOnly` (issue 0244, below), `requestID` (issue 0239, see "Repeating a start"), `from` (`"arrangement"`), `client` (`CreateTerminalRequest.client` for its terminals), `columns`,
 `rows`, and (issue 0196) `labels` (`{key: value}` on every terminal it creates), `slotLabels`
 (`{slot: {key: value}}`, one slot's terminal, over `labels`; each must name a slot the start
 makes), `tags` (on every terminal it creates) and `arrangement` (the run's first arrangement,
@@ -1738,6 +1740,61 @@ false` and runs nothing.
 `belfry.slot=<slot>`; the server sets them (adopted and joined terminals are relabelled; one with
 no room for three more labels keeps its own).
 
+### Repeating a start (issue 0239)
+
+A start whose answer was lost can be repeated without starting a second run or typing anything
+again, even when the first run has ended meanwhile. Needs `ServerCapability.projectsRunsStartOnce`
+(`projects.runs.startOnce`), listed on both tiers wherever `projects.runs` is; an older server
+ignores the field (a repeat then follows "Start" above: a live run comes back with `started:
+false`, an ended one is started again), so check the capability before relying on it.
+
+- **Field:** `requestID` (`String`, optional) on `RunStartRequest`, with a create's rules
+  (`CreateRequestID`: 1 to 128 printable ASCII characters without spaces; a UUID fits). Anything
+  else is `400 invalid_request`. Without it nothing changes.
+- **Repeat:** a start carrying a `requestID` the same caller used within 10 minutes gets the first
+  start's answer, the same status and body (`201` or `200` and the same `RunStartResponse`,
+  `results` with their secrets included), and starts, adopts and types nothing. The body of a
+  repeat isn't compared (another Project, another definition: the first answer stands), and the
+  answer is the run as it was then, even after it ended: `GET .../run` says what it is now.
+- **Caller:** as for creates, a device by its key hash, a local client by its `Belfry-Client`
+  name; one caller's ids never meet another's. A repeat still needs `controlOwn`.
+- **Starting:** a repeat while the first is still under way waits for it and gets its answer, a
+  failure included.
+- **Failures:** a start refused or failed before it created a terminal (`400`, `409` such as
+  `commands` or `changed`, `429`, every terminal failing) is forgotten, so a repeat with the same
+  id tries again. A start that created its terminals and then couldn't store the run (`500
+  internal`, "the runs couldn't be saved") keeps that answer: a repeat gets the same `500` and
+  starts nothing; read `GET /v1/terminals` (the `belfry.project` label) to find its terminals.
+- **Bounds:** 10 minutes after the answer (`CreateRequestID.window`), at most 1024 per server
+  (`CreateRequestID.maxRemembered`, oldest forgotten first), shared by both tiers. The id is never
+  logged.
+- **Restarts and hand-offs keep them.** The answers are written to `<data>/project-run-starts.json`
+  (`RunStore.startsFileName`, beside `project-runs.json`; 0600, replaced atomically by rename) and
+  read back at start; an exec hand-off also carries them in its state (`HostHandoffState.runStarts`,
+  additive). Order: before a start creates any terminal it writes a `pending` entry naming its new
+  run's id (when it can't, it answers `500` and creates nothing); then it creates the terminals and
+  types their commands, stores the run, and writes its answer over the entry. So a server that
+  stops at any point after a terminal may have been typed into finds the entry when it comes back:
+  - its answer, when it was written: the repeat gets it;
+  - `pending` and the run was stored: the repeat gets that run as it is now, `201` with
+    `started: true` and empty `results` (the terminals' secrets weren't kept);
+  - `pending` and no run was stored (the server stopped while making the terminals): `409
+    conflict` with reason `interrupted` (`RunRefusal.Reason.interrupted`). Nothing is started or
+    typed; after a real restart the terminals it made are gone (after a hand-off they still run,
+    labelled `belfry.project`, and a plain start without the id finds them: `conflict` `running`,
+    adopt them). Start again with a new id when the user wants to.
+- **Clocks:** within a process the window runs on the server's wall clock; across a restart the
+  file's ages count from its `savedAt` by the wall clock (a clock set back counts as no time); a
+  hand-off measures its own duration on the monotonic clock, as for creates (issue 0229).
+- **A create that joins a run** (`belfry.run` label, single `POST /v1/terminals` on either tier,
+  with a `requestID`): the terminal is made first and the run stored after. When storing fails
+  the create answers `500` though its terminal runs; that create's answer is now remembered all the
+  same, so a repeat with its `requestID` gets `201` and that terminal (with its secrets) and starts
+  nothing. (Its slot in the run isn't stored; add it with `POST .../run/members`.)
+- **Clients:** `BelfryClient.startRun` and `LocalTierClient.startRun` send the field as given. In
+  process: `RunStore` keeps them (`exportStarts()`, `restoreStarts(_:elapsed:)`,
+  `RememberedRunStart`).
+
 ### Membership, slots and states
 
 - **Joining.** A Tab added later joins by being created with the `belfry.run=<run id>` label
@@ -1831,6 +1888,7 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 | 409 `not_permitted` | | no `controlOwn`; adopting or adding terminals the caller may not control (`terminals`) |
 | 409 `conflict` | `running` | the Project's terminals run without a run (`terminals`) |
 | 409 `conflict` | `nothing_to_adopt` | an `adoptOnly` start found none of the Project's terminals running; nothing started |
+| 409 `conflict` | `interrupted` | a repeated `requestID` whose first start was cut off by a restart after it may have made terminals; nothing started |
 | 409 `conflict` | `changed` | the stored definition's revision isn't the one named (`revision`) |
 | 409 `conflict` | `commands` | `commandsHash` is missing or doesn't match |
 | 409 `conflict` | `members` | a stale `membersRevision` (`revision`) |
@@ -1851,7 +1909,9 @@ revision and last `writeId`, the start's own labels and tags, and the exits it h
 256 runs (`ProjectRuns.maxRuns`); a new one drops the oldest that has ended (by an end or because
 every member exited), else the oldest `lost` one; with all 256 live it is `429`. A file that can't be read is moved aside (`project-runs.unreadable-<time>.json`)
 and logged, and the store starts empty. Logs name Project and run ids, counts and outcomes; never
-commands, names, folders or arrangements.
+commands, names, folders or arrangements. Remembered starts (issue 0239) are in
+`<data>/project-run-starts.json` beside it (see "Repeating a start"); one that can't be read is
+logged and ignored.
 
 ### Events
 
@@ -1888,7 +1948,9 @@ every terminal; it is left for later.
 of the commands you showed; `started: false` is a reconnect (attach to each slot's terminal,
 never type anything). On `conflict` `running`, offer to adopt (`adopt: true`, which runs nothing;
 with `projects.runs.adoptOnly`, send `adoptOnly: true` too, and on `nothing_to_adopt` the
-terminals ended meanwhile: start again as a plain open).
+terminals ended meanwhile: start again as a plain open). With `projects.runs.startOnce`, send a new
+`requestID` with each start the user asks for and the same one when you repeat it after a lost
+answer; on `interrupted`, read the run and the Project's terminals before asking again.
 On `commands` or `changed`, read the Project again and ask. Poll `runs()` for the Running list.
 Write the arrangement with `ifRevision` and a fresh `writeId` per change; on `arrangement`, read
 the run, apply your change to its arrangement and write again. End with the `membersRevision`
@@ -3677,6 +3739,26 @@ revision of https://github.com/brennanMKE/Belfry.
   `projects.runs.adoptOnly`, send `adoptOnly: true` for an adoption instead of a hash that can't
   match, and treat `nothing_to_adopt` as "nothing to adopt, nothing started"; keep the deliberate
   hash for hosts without it.
+
+- 2026-12-25 (#0239): **a run start can be repeated safely**: `RunStartRequest.requestID`
+  (optional, `CreateRequestID`'s rules; invalid is `400`). A repeat with the same id from the same
+  caller within 10 minutes gets the first start's status and body and starts, adopts and types
+  nothing, even after that run ended; a repeat while it runs waits for it. Failures before a
+  terminal was made are forgotten; a start that made its terminals and couldn't store its run
+  keeps its `500`. The answers outlast a restart (`<data>/project-run-starts.json`, 0600, a
+  `pending` entry written before any terminal is made) and a hand-off (`HostHandoffState.runStarts`).
+  A repeat of a start cut off by a restart answers its run when it was stored, else `409 conflict`
+  with the new reason `interrupted`. New capability `projects.runs.startOnce`
+  (`ServerCapability.projectsRunsStartOnce`) on both tiers. Also: a single create with a
+  `requestID` that joins a run (`belfry.run`) whose run then can't be stored still answers `500`,
+  but a repeat now gets `201` and that terminal instead of starting a second. New API:
+  `RunStartRequest.requestID`, `RunStartRequest.init(..., requestID:)` (last parameter,
+  defaulted), `RunRefusal.Reason.interrupted`, `RememberedRunStart`, `RunStore.exportStarts()`,
+  `RunStore.restoreStarts(_:elapsed:)`, `RunStore.startsURL`, `RunStore.startsFileName`,
+  `RunStore.join(_:by:in:)`, `CreateOnce.AnsweredThenFailed`. Wire: additive; an older host
+  ignores the field. **Batty changes:** when the host lists `projects.runs.startOnce`, send a new
+  UUID as `requestID` with each start and repeat a start whose answer was lost with the same one;
+  handle `interrupted` by reading the run and terminals before asking the user.
 
 ## Later: multiplexed connection
 

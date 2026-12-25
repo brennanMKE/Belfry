@@ -159,7 +159,7 @@ public struct LocalTier: Sendable {
             let created = try await limiter.create(purpose, for: client, in: provider) {
                 try await provider.create(create, for: client)
             }
-            try await runs?.joined(created, by: client)
+            try await RunStore.join(created, by: client, in: runs)
             return created
         }
     }
