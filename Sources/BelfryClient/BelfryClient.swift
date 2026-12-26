@@ -379,8 +379,11 @@ public final class BelfryClient: Sendable {
         try await runCall(BelfryPaths.projectRun(projectId), method: "POST", body: request)
     }
 
-    public func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
-        try await runCall(BelfryPaths.projectRun(projectId) + "?membersRevision=\(membersRevision)", method: "DELETE")
+    /// Ends the Project's run. `run`, with `ServerCapability.projectsRunsEndNamesRun`, is the id
+    /// of the run meant: when the Project's run is another one, nothing ends (`otherRun`).
+    public func endRun(_ projectId: String, membersRevision: UInt64, run: String? = nil) async throws -> RunEndResponse {
+        let named = run.map { "&run=\(Self.queryEncoded($0))" } ?? ""
+        return try await runCall(BelfryPaths.projectRun(projectId) + "?membersRevision=\(membersRevision)" + named, method: "DELETE")
     }
 
     public func addRunMembers(_ projectId: String, terminals: [String]) async throws -> RunStatus {

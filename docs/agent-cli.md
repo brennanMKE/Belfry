@@ -294,8 +294,9 @@ annotate.
   - `status [project]`: every kept run (`PROJECT`, `NAME`, `STATE`, `CONNECTED`), or one run's
     state, ids, members revision, start and connections and a row per slot (`#`, `TERMINAL`,
     `STATE`, `TITLE`, `CONTROLLER`, `SLOT`); a Project that never ran exits 3.
-  - `end <project>`: shows the run and asks, then ends it with the `membersRevision` it showed; a
-    stale one reads the run again and asks again. A run that isn't live exits 1; members this
+  - `end <project>`: shows the run and asks, then ends it with the `membersRevision` and run id it
+    showed; a stale one, or a run started again meanwhile (`otherRun`, issue 0252), reads the run
+    again and asks again (with `--yes` it fails and ends nothing). A run that isn't live exits 1; members this
     client may not end leave it running, exit 1.
   - Asking needs stdin and stdout to be a terminal; otherwise, and always with `--json`, `--yes`
     (and `--adopt` for adopting) says yes, and `open --yes` then fails rather than asks again when

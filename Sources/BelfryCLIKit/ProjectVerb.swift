@@ -236,7 +236,7 @@ extension Command {
             try await confirm(Self.describe(status), question: "End \(Format.oneLine(status.snapshot.name)) and its running terminals?",
                               declined: "nothing ended")
             do {
-                let ended = try await client.endRun(id, membersRevision: status.membersRevision)
+                let ended = try await client.endRun(id, membersRevision: status.membersRevision, run: status.id)
                 let text = json ? try BelfryCLI.encode(ended) : Self.describe(ended, name: status.snapshot.name)
                 guard ended.remaining.isEmpty else {
                     throw CLIFailure(code: .failed, message: "\(ended.remaining.count) terminals still run; this client may not end them",
@@ -250,6 +250,13 @@ extension Command {
                                      stdout: json ? try BelfryCLI.encode(refusal) : "")
                 }
                 context.write("Its terminals changed meanwhile; read them again.\n")
+            } catch let refusal as RunRefusal where refusal.reason == RunRefusal.Reason.otherRun {
+                guard tries < Self.projectTries, !parsed.has("yes") else {
+                    throw CLIFailure(code: .failed,
+                                     message: "\(Format.oneLine(status.snapshot.name)) was started again meanwhile, so nothing ended; run it again",
+                                     stdout: json ? try BelfryCLI.encode(refusal) : "")
+                }
+                context.write("It was started again meanwhile; read it again.\n")
             }
         }
     }

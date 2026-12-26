@@ -579,9 +579,11 @@ public actor RunStore {
 
     // MARK: - End
 
-    /// Ends every member this caller may end, after checking `membersRevision`. The run is
-    /// `ending` meanwhile (it takes no members); it is `ended` only when none remains.
-    public func end(_ projectId: String, membersRevision: UInt64, for caller: RunCaller) async throws -> RunEndResponse {
+    /// Ends every member this caller may end, after checking `run` (when named) and
+    /// `membersRevision`. The run is `ending` meanwhile (it takes no members); it is `ended` only
+    /// when none remains.
+    public func end(_ projectId: String, membersRevision: UInt64, run runID: String? = nil,
+                    for caller: RunCaller) async throws -> RunEndResponse {
         let projectId = try Self.projectKey(projectId)
         guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not end terminals") }
         await settle()
@@ -592,6 +594,10 @@ public actor RunStore {
         let before = await view(first, live: live)
         guard Self.canSee(before, caller) else { throw RunStoreError.notFound("no run of Project \(projectId)") }
         guard var run = runs[projectId], run.id == first.id else { throw RunStoreError.notFound("no run of Project \(projectId)") }
+        if let runID, runID.lowercased() != run.id.lowercased() {
+            Self.logger.notice("runs: end \(projectId, privacy: .public): names another run than \(run.id, privacy: .public); nothing ended")
+            throw RunStoreError.conflict("the Project's run is another one now; nothing ended", reason: RunRefusal.Reason.otherRun)
+        }
         if before.state == .ended || before.state == .lost {
             if run.phase != .ended {
                 run.phase = .ended

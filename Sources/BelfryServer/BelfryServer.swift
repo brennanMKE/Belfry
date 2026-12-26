@@ -379,7 +379,9 @@ public struct BelfryServer: Sendable {
     func served(_ info: ServerInfo) -> ServerInfo {
         var info = info
         if let account { info.account = account.configuration.requirements }
-        let capabilities = Self.features(of: provider) + dataHub.capabilities + (runs != nil ? [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly, ServerCapability.projectsRunsStartOnce] : [])
+        let runCapabilities = [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly,
+                               ServerCapability.projectsRunsStartOnce, ServerCapability.projectsRunsEndNamesRun]
+        let capabilities = Self.features(of: provider) + dataHub.capabilities + (runs != nil ? runCapabilities : [])
         if !capabilities.isEmpty { info.capabilities = capabilities }
         if info.instanceID != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstanceID) {
             info.capabilities = (info.capabilities ?? []) + [ServerCapability.serverInstanceID]
@@ -680,7 +682,7 @@ public struct BelfryServer: Sendable {
             }
             DELETE("/v1/projects/:projectId/run") { request, context in
                 try await runRoute(context) { runs, caller, project in
-                    try Self.json(try await runs.end(project, membersRevision: try Self.membersRevision(request), for: caller))
+                    try Self.json(try await runs.end(project, membersRevision: try Self.membersRevision(request), run: try Self.endRunID(request), for: caller))
                 }
             }
             POST("/v1/projects/:projectId/run/members") { request, context in
@@ -1256,6 +1258,13 @@ public struct BelfryServer: Sendable {
             throw RunStoreError.invalid("an end names membersRevision in its query")
         }
         return revision
+    }
+
+    /// An end's optional `run` query item (issue 0252).
+    static func endRunID(_ request: HTTPRequest) throws -> String? {
+        guard let run = queryItems(request.string(of: request.query))["run"] else { return nil }
+        guard !run.isEmpty else { throw RunStoreError.invalid("an end's run names a run id") }
+        return run
     }
 
     static func queryItems(_ query: String) -> [String: String] {

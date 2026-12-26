@@ -113,6 +113,10 @@ extension ServerCapability {
     /// `RunStartRequest.requestID` (issue 0239): a repeated start answers the first one's answer
     /// and starts nothing, across a hand-off and a restart. A server without it ignores the field.
     public static let projectsRunsStartOnce = "projects.runs.startOnce"
+    /// An end's `run` query item (issue 0252): the id of the run the client means to end. When it
+    /// isn't the Project's run, the end is `409 conflict` with reason `otherRun` and ends nothing.
+    /// A server without it ignores the item, so a client checks for it first.
+    public static let projectsRunsEndNamesRun = "projects.runs.endNamesRun"
 }
 
 /// Where a start's definition comes from: exactly one of `revision` (the `belfry.projects`
@@ -591,5 +595,7 @@ public struct RunRefusal: Codable, Sendable, Equatable, Error, CustomStringConve
         /// A repeated `requestID` whose first start was cut off by a restart after it may have
         /// created terminals and typed their commands; nothing was started now (issue 0239).
         public static let interrupted = "interrupted"
+        /// An end named a run (`run`) that isn't the Project's run; nothing ended (issue 0252).
+        public static let otherRun = "otherRun"
     }
 }

@@ -82,7 +82,8 @@ public protocol LocalTierClient: Sendable {
     func runs() async throws -> RunList
     func run(_ projectId: String) async throws -> RunStatus
     func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse
-    func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse
+    /// `run` names the run meant (`ServerCapability.projectsRunsEndNamesRun`); nil ends whichever is live.
+    func endRun(_ projectId: String, membersRevision: UInt64, run: String?) async throws -> RunEndResponse
     func addRunMembers(_ projectId: String, terminals: [String]) async throws -> RunStatus
     func putRunArrangement(_ projectId: String, _ put: RunArrangementPut) async throws -> RunArrangementResult
     func restartRunSlot(_ projectId: String, slot: String, _ request: RunRestartRequest) async throws -> RunStatus
@@ -146,8 +147,11 @@ extension LocalTierClient {
     public func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse {
         throw LocalTierError.unsupported(ServerCapability.projectsRuns)
     }
-    public func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
+    public func endRun(_ projectId: String, membersRevision: UInt64, run: String?) async throws -> RunEndResponse {
         throw LocalTierError.unsupported(ServerCapability.projectsRuns)
+    }
+    public func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
+        try await endRun(projectId, membersRevision: membersRevision, run: nil)
     }
     public func addRunMembers(_ projectId: String, terminals: [String]) async throws -> RunStatus {
         throw LocalTierError.unsupported(ServerCapability.projectsRuns)

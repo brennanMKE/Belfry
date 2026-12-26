@@ -233,6 +233,35 @@ import Testing
         #expect(await fixture.provider.typed == ["make serve\n"])
     }
 
+    /// Issue 0252: an end names the run it showed, so one confirmed for a run that was replaced ends nothing.
+    @Test func anEndForARunReplacedMeanwhileEndsNothing() async throws {
+        let fixture = try await CLIFixture.make(.socket, projects: true)
+        let id = try await add(fixture, ["Belfry", "--tab", "Server=make serve"])
+        #expect(await fixture.run(["project", "open", id, "--yes"]).exitCode == .ok)
+        let ends = Mutex(0)
+        let replacing: @Sendable (any LocalTierClient) -> any LocalTierClient = { base in
+            HookedLocalTierClient(base: base, beforeStart: { $0 }, beforeEnd: {
+                guard ends.withLock({ $0 += 1; return $0 }) == 1 else { return }
+                let run = try await base.run(id)
+                _ = try await base.endRun(id, membersRevision: run.membersRevision)
+                let revision = try await base.document(BelfryProject.collection, id).revision
+                _ = try await base.startRun(id, RunStartRequest(definition: RunDefinition(revision: revision), commands: false))
+            })
+        }
+        let refused = await fixture.run(["project", "end", id, "--yes", "--json"], wrap: replacing)
+        #expect(refused.exitCode == .failed && refused.stderr.contains("was started again meanwhile, so nothing ended"))
+        #expect(try BelfryJSON.decoder().decode(RunRefusal.self, from: Data(refused.stdout.utf8)).reason == RunRefusal.Reason.otherRun)
+        let replaced = try await fixture.client.run(id)
+        #expect(replaced.state == .running && replaced.membersRevision == 1)
+
+        ends.withLock { $0 = 0 }
+        let asked = await fixture.run(["project", "end", id], interactive: true, answers: ["y", "y"], wrap: replacing)
+        #expect(asked.exitCode == .ok, "\(asked.stderr)")
+        #expect(fixture.prompted.withLock { $0 }.contains("It was started again meanwhile; read it again.\n"))
+        #expect(ends.withLock { $0 } == 2)
+        #expect(try await fixture.client.run(id).state == .ended)
+    }
+
     @Test(arguments: CLITransport.allCases) func aServerWithoutProjectsOrRunsSaysSo(_ transport: CLITransport) async throws {
         let bare = try await CLIFixture.make(transport)
         let list = await bare.run(["project", "list"])
@@ -302,10 +331,11 @@ extension CLIFixture {
     }
 }
 
-/// Forwards to `base`, letting a test change each start or act just before it.
+/// Forwards to `base`, letting a test change each start or act just before it or an end.
 struct HookedLocalTierClient: LocalTierClient {
     let base: any LocalTierClient
     let beforeStart: @Sendable (RunStartRequest) async throws -> RunStartRequest
+    var beforeEnd: @Sendable () async throws -> Void = {}
 
     func terminals(labels: [String: String]) async throws -> [TerminalInfo] { try await base.terminals(labels: labels) }
     func create(_ request: LocalCreateRequest) async throws -> CreatedTerminal { try await base.create(request) }
@@ -336,7 +366,8 @@ struct HookedLocalTierClient: LocalTierClient {
     func startRun(_ projectId: String, _ request: RunStartRequest) async throws -> RunStartResponse {
         try await base.startRun(projectId, try await beforeStart(request))
     }
-    func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
-        try await base.endRun(projectId, membersRevision: membersRevision)
+    func endRun(_ projectId: String, membersRevision: UInt64, run: String?) async throws -> RunEndResponse {
+        try await beforeEnd()
+        return try await base.endRun(projectId, membersRevision: membersRevision, run: run)
     }
 }

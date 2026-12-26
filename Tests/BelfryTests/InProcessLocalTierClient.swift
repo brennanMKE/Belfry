@@ -159,8 +159,8 @@ struct InProcessLocalTierClient: LocalTierClient {
         try await run { try await $0.start(projectId, request, for: .local(identity)) }
     }
 
-    func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
-        try await run { try await $0.end(projectId, membersRevision: membersRevision, for: .local(identity)) }
+    func endRun(_ projectId: String, membersRevision: UInt64, run runID: String?) async throws -> RunEndResponse {
+        try await run { try await $0.end(projectId, membersRevision: membersRevision, run: runID, for: .local(identity)) }
     }
 
     /// As the run routes answer: a store error as its `RunRefusal`, no store as a server without them.

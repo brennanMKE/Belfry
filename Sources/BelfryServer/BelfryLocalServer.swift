@@ -175,7 +175,8 @@ public struct BelfryLocalServer: Sendable {
                 info.documentLimits = documents.limits
             }
             if tier.runs != nil {
-                info.capabilities = (info.capabilities ?? []) + [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly, ServerCapability.projectsRunsStartOnce]
+                info.capabilities = (info.capabilities ?? []) + [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly,
+                                                                 ServerCapability.projectsRunsStartOnce, ServerCapability.projectsRunsEndNamesRun]
             }
             if tier.provider is any LocalPTYProvider {
                 info.capabilities = (info.capabilities ?? []) + [ServerCapability.localCreateAsParent]
@@ -526,7 +527,8 @@ public struct BelfryLocalServer: Sendable {
             }
             DELETE("/v1/local/projects/:projectId/run") { request, context in
                 try await runRoute(request, context) { runs, caller, project in
-                    try BelfryServer.json(try await runs.end(project, membersRevision: try BelfryServer.membersRevision(request), for: caller))
+                    try BelfryServer.json(try await runs.end(project, membersRevision: try BelfryServer.membersRevision(request),
+                                                              run: try BelfryServer.endRunID(request), for: caller))
                 }
             }
             POST("/v1/local/projects/:projectId/run/members") { request, context in

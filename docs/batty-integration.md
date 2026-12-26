@@ -1726,7 +1726,7 @@ writer named by `Belfry-Client`.
 | `GET /v1/runs` | → `RunList {runs: [RunSummary]}` |
 | `GET /v1/projects/{projectId}/run` | → `RunStatus` |
 | `POST /v1/projects/{projectId}/run` | `RunStartRequest` → `201 RunStartResponse` (started), `200` with `started: false` (a live run was there) |
-| `DELETE /v1/projects/{projectId}/run?membersRevision=N` | → `RunEndResponse` |
+| `DELETE /v1/projects/{projectId}/run?membersRevision=N[&run=ID]` | → `RunEndResponse` |
 | `POST /v1/projects/{projectId}/run/members` | `RunMembersRequest {terminals: [id]}` → `RunStatus` |
 | `PUT /v1/projects/{projectId}/run/arrangement` | `RunArrangementPut {arrangement, ifRevision, writeId}` → `RunArrangementResult {run, arrangementRevision}` |
 | `POST /v1/projects/{projectId}/run/slots/{slot}/restart` | `RunRestartRequest {commandsHash?, commands?}` → `RunStatus` |
@@ -1970,7 +1970,14 @@ ended. Kept while the run is `lost`; discarded by an end.
 
 `DELETE .../run?membersRevision=N` (`controlOwn`): `N` must be the run's `membersRevision`, else
 `conflict`, reason `members`, with the current one, so a client asks again when a Tab joined
-after the confirmation was shown. Then the run is `ending` (no joins), and each running member the
+after the confirmation was shown. **`run=ID`** (issue 0252, `ServerCapability.projectsRunsEndNamesRun`,
+`projects.runs.endNamesRun`, both tiers) names the run the client means to end, its `RunStatus.id` (either case):
+`membersRevision` starts at 1 in every run, so without it an End confirmed for one run could end
+the next run of the same Project. When the Project's run (live or not) is another one, the end is
+`409 conflict`, reason `otherRun`, and ends nothing; it is checked before the run's state and
+`membersRevision`, after visibility (a run the caller can't see is still `404`). An empty `run=`
+is `400`. Without `run` an end behaves as before; an older server ignores the item and ends
+whichever run is live, so check the capability before relying on it. Then the run is `ending` (no joins), and each running member the
 caller may end is ended (`Caller.check(.terminate)`: its own with `controlOwn`, others' with
 `controlOthers`, another creator's `creatorOnly` never; the local tier may end any). Terminals
 carrying the run's label that slipped in are ended too. `RunEndResponse {state, membersRevision,
@@ -2006,6 +2013,7 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 | 409 `conflict` | `changed` | the stored definition's revision isn't the one named (`revision`) |
 | 409 `conflict` | `commands` | `commandsHash` is missing or doesn't match |
 | 409 `conflict` | `members` | a stale `membersRevision` (`revision`) |
+| 409 `conflict` | `otherRun` | an end's `run` isn't the Project's run; nothing ended |
 | 409 `conflict` | `arrangement` | a stale arrangement `ifRevision` (`revision`) |
 | 409 `conflict` | `notRunning` | the run isn't running (members, restart, a labelled create), or has ended (arrangement) |
 | 409 `conflict` | `notLost` | `from: "arrangement"` without a lost run |
@@ -2050,7 +2058,7 @@ every terminal; it is left for later.
 
 ### Clients
 
-`BelfryClient`: `runs()`, `run(_:)`, `startRun(_:_:)`, `endRun(_:membersRevision:)`,
+`BelfryClient`: `runs()`, `run(_:)`, `startRun(_:_:)`, `endRun(_:membersRevision:run:)` (`run` optional),
 `addRunMembers(_:terminals:)`, `putRunArrangement(_:_:)`, `restartRunSlot(_:slot:_:)`,
 `removeRunSlot(_:slot:)`; refusals throw `RunRefusal`, limit refusals `BelfryClientError.limit`.
 `LocalTierClient` has the same (defaults throw `LocalTierError.unsupported("projects.runs")`);
@@ -2068,7 +2076,8 @@ answer; on `interrupted`, read the run and the Project's terminals before asking
 On `commands` or `changed`, read the Project again and ask. Poll `runs()` for the Running list.
 Write the arrangement with `ifRevision` and a fresh `writeId` per change; on `arrangement`, read
 the run, apply your change to its arrangement and write again. End with the `membersRevision`
-the confirmation showed. Add Tabs by creating them with the `belfry.run` and `belfry.slot` labels.
+the confirmation showed and, with `projects.runs.endNamesRun`, that run's id as `run`; on
+`otherRun` the Project was started again meanwhile: nothing ended, show the new run and ask again. Add Tabs by creating them with the `belfry.run` and `belfry.slot` labels.
 After a host restart (`lost`), Start Again is `from: "arrangement"`.
 
 ## Agent processes
@@ -3957,6 +3966,24 @@ revision of https://github.com/brennanMKE/Belfry.
   update start it with `--fail-next-handoff`, hand it off, wait for its exit (for `hang`, kill it),
   then start `test-server --json --resume <home>` and wait for its ready line (`takeBacks` one
   higher). The address and key pin stay the same throughout.
+
+- 2026-12-25 (#0252): **an end names its run**: `DELETE .../run` takes an optional `run=<run id>`
+  query item next to `membersRevision`, on both tiers. When the Project's run is another one (it
+  was ended and started again after the confirmation was read; every run's `membersRevision`
+  starts at 1, so that guard alone can't tell), the end answers `409 conflict` with the new reason
+  `otherRun` (`RunRefusal.Reason.otherRun`) and ends nothing. An empty `run=` is `400`; without
+  the item an end behaves as before. New capability `projects.runs.endNamesRun`
+  (`ServerCapability.projectsRunsEndNamesRun`), on both tiers wherever `projects.runs` is listed.
+  `belfry project end` sends the id of the run it showed and, on `otherRun`, reads the run again
+  and asks (with `--yes` it fails, ending nothing). New API: `BelfryClient.endRun(_:membersRevision:run:)`
+  (`run` defaulted to nil), `RunStore.end(_:membersRevision:run:for:)`, and the `LocalTierClient`
+  requirement is now `endRun(_:membersRevision:run:)` (an extension keeps
+  `endRun(_:membersRevision:)` for callers; conformers implement the new one). Wire: additive; an
+  older host ignores the item and ends whichever run is live. **Batty changes:** for End Project,
+  when the host lists `projects.runs.endNamesRun`, send the confirmed run's `RunStatus.id` as
+  `run` with `endRun(_:membersRevision:run:)`; treat `otherRun` as "the Project was started again,
+  nothing ended" and confirm again against the new run. Keep comparing the run id before sending
+  for hosts without it.
 
 ## Later: multiplexed connection
 

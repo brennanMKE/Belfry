@@ -288,8 +288,9 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try await runCall(.post, BelfryLocalPaths.projectRun(Self.escape(projectId)), body: try BelfryJSON.encoder().encode(request))
     }
 
-    public func endRun(_ projectId: String, membersRevision: UInt64) async throws -> RunEndResponse {
-        try await runCall(.delete, BelfryLocalPaths.projectRun(Self.escape(projectId)) + "?membersRevision=\(membersRevision)")
+    public func endRun(_ projectId: String, membersRevision: UInt64, run: String?) async throws -> RunEndResponse {
+        let named = run.map { "&run=\(Self.escape($0))" } ?? ""
+        return try await runCall(.delete, BelfryLocalPaths.projectRun(Self.escape(projectId)) + "?membersRevision=\(membersRevision)" + named)
     }
 
     public func addRunMembers(_ projectId: String, terminals: [String]) async throws -> RunStatus {

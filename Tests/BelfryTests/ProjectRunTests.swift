@@ -365,6 +365,27 @@ import Testing
         #expect(try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local).started)
     }
 
+    /// Issue 0252: every run starts at membersRevision 1, so an End meant for one run names it.
+    @Test func anEndThatNamesAnotherRunEndsNothing() async throws {
+        let provider = EchoProvider()
+        let runs = try store(provider)
+        let first = try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local).run
+        #expect(try await runs.end(projectID, membersRevision: 1, run: first.id, for: local).state == .ended)
+        #expect(try await runs.end(projectID, membersRevision: 1, run: first.id, for: local).state == .ended)
+
+        let second = try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local).run
+        #expect(second.id != first.id && second.membersRevision == first.membersRevision)
+        let other = await refusal { try await runs.end(projectID, membersRevision: 1, run: first.id, for: local) }
+        #expect(other?.code == BelfryErrorCode.conflict && other?.reason == RunRefusal.Reason.otherRun)
+        #expect(try await runs.status(projectID, for: local).state == .running)
+        #expect(await provider.terminals().filter { $0.state == .running }.count == 3)
+
+        let ended = try await runs.end(projectID, membersRevision: 1, run: second.id.uppercased(), for: local)
+        #expect(ended.state == .ended && ended.remaining.isEmpty)
+        let third = try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local).run
+        #expect(try await runs.end(projectID, membersRevision: third.membersRevision, for: local).state == .ended)
+    }
+
     @Test func runsListsEverySummaryTheCallerMaySee() async throws {
         let provider = EchoProvider()
         let runs = try store(provider)
@@ -445,6 +466,7 @@ import Testing
             #expect(try await server.client(book).info().capabilities?.contains(ServerCapability.projectsRuns) == true)
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsAdoptOnly))
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsStartOnce))
+            #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsEndNamesRun))
             let bookClient = server.client(book), airClient = server.client(air)
             let request = RunStartRequest(definition: RunDefinition(inline: project.json), commandsHash: ProjectRuns.commandsHash(for: project))
             let started = try await bookClient.startRun(projectID, request)
@@ -467,7 +489,14 @@ import Testing
                 .arrangementRevision == 2)
             let status = try await airClient.run(projectID)
             #expect(status.arrangement == "[]" && status.slots.allSatisfy { $0.visible })
-            let ended = try await airClient.endRun(projectID, membersRevision: status.membersRevision)
+            let other = await #expect(throws: RunRefusal.self) {
+                try await airClient.endRun(projectID, membersRevision: status.membersRevision, run: UUID().uuidString.lowercased())
+            }
+            #expect(other?.code == BelfryErrorCode.conflict && other?.reason == RunRefusal.Reason.otherRun)
+            #expect(try await airClient.run(projectID).state == .running)
+            await #expect(throws: (any Error).self) { try await airClient.endRun(projectID, membersRevision: status.membersRevision, run: "") }
+            #expect(try await airClient.run(projectID).state == .running)
+            let ended = try await airClient.endRun(projectID, membersRevision: status.membersRevision, run: status.id)
             #expect(ended.state == .ended && ended.results.allSatisfy { $0.outcome == RunEndResult.ended })
             await #expect(throws: BelfryClientError.self) { try await server.client(book).run("not a uuid?") }
         }
@@ -487,6 +516,7 @@ import Testing
 
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsAdoptOnly))
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsStartOnce))
+        #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsEndNamesRun))
         let missing = await #expect(throws: RunRefusal.self) { try await client.run(projectID) }
         #expect(missing?.code == BelfryErrorCode.notFound)
         let nothing = await #expect(throws: RunRefusal.self) {
@@ -519,7 +549,11 @@ import Testing
         try await client.terminate(other.terminal.id)
         status = try await client.removeRunSlot(projectID, slot: try #require(status.slots.last?.slot))
         #expect(status.slots.count == 2)
-        let ended = try await client.endRun(projectID, membersRevision: status.membersRevision)
+        let otherRun = await #expect(throws: RunRefusal.self) {
+            try await client.endRun(projectID, membersRevision: status.membersRevision, run: UUID().uuidString.lowercased())
+        }
+        #expect(otherRun?.code == BelfryErrorCode.conflict && otherRun?.reason == RunRefusal.Reason.otherRun)
+        let ended = try await client.endRun(projectID, membersRevision: status.membersRevision, run: started.run.id)
         #expect(ended.state == .ended)
         #expect(await provider.typed == ["make serve\n"])
         try await server.stop()
