@@ -455,7 +455,11 @@ public final class TestServer: Sendable {
 
     /// Whether something accepts connections on the Unix socket at `path`.
     static func socketAnswers(_ path: String) -> Bool {
+        #if canImport(Glibc)
+        let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        #else
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        #endif
         guard fd >= 0 else { return false }
         defer { close(fd) }
         var address = sockaddr_un()
