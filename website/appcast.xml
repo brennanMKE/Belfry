@@ -11,6 +11,29 @@
         No items yet: Belfry 0.1.0 is unreleased.
     -->
     <item>
+      <title>0.4.2</title>
+      <pubDate>Sat, 26 Dec 2026 03:26:50 +0000</pubDate>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://belfry.sstools.co/changelog.html#v0-4-2</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <p>Startup commands typed safely, repeat-safe Project starts, and test servers that can be updated in place.</p>
+        <ul>
+          <li>A terminal's startup command waits until the shell is ready, then goes in as a paste: tabs no longer complete and long lines are no longer cut.</li>
+          <li>An app that repeats a lost Project start gets the first answer instead of starting the Project again, even after a restart.</li>
+          <li>An app can take over a Project's running terminals without risking a fresh start.</li>
+          <li>Apps that share a device key can no longer take control of a terminal from each other.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://belfry.sstools.co/downloads/Belfry-0.4.2.dmg"
+        sparkle:version="202612260318"
+        sparkle:shortVersionString="0.4.2"
+        sparkle:edSignature="E3QWMpP0uMmghkp5vNj2LUPY/a7bMZBRhU94XChxHdr3CEhak6f3jC6XHhH0hDaaWHgwqF96SZrcOgWjrPRNAA=="
+        length="39940099"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>0.4.1</title>
       <pubDate>Fri, 25 Dec 2026 05:46:37 +0000</pubDate>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
