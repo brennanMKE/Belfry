@@ -123,7 +123,7 @@ import Testing
     /// What belfry-host serves; `logs/1` only when this user may read the log.
     static let hostCapabilities = ["host/1", ServerCapability.hostThermalSensors, "processes/1", ServerCapability.processesWorkingDirectory, "files/1", "git/1", ServerCapability.gitRescan]
         + (BelfryHost.userReadsSystemLog() ? ["logs/1+macos", ServerCapability.logsShowUntil] : [])
-        + ["documents/1", ServerCapability.documents]
+        + ["documents/1", ServerCapability.documents, "terminals/1"]
 
     @Test func theDeviceKeyAndPairingsLiveInTheDataFolder() throws {
         let folder = try RunningHost.makeFolder()

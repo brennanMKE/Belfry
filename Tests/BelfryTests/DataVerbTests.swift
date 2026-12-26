@@ -49,8 +49,13 @@ import Testing
                 == DataOpen(service: "git", version: 1, topic: "status", params: .object(["path": .string("~/src/app"), "touch": .bool(true)])))
     }
 
+    @Test func terminalsStreamsTheList() throws {
+        #expect(try request(["terminals", "--interval", "5"]).open
+                == DataOpen(service: "terminals", version: 1, topic: "list", params: .object(["interval": .int(5)])))
+    }
+
     @Test func badArgumentsAreUsageErrors() {
-        #expect(usage([]) == "which service? host, processes, git or logs (`belfry help data`)")
+        #expect(usage([]) == "which service? host, processes, git, logs or terminals (`belfry help data`)")
         #expect(usage(["files"]) == "files/1 answers requests and sends no updates, so there is nothing to stream")
         #expect(usage(["weather"]) == "weather has no default topic; name one: `belfry data weather <topic>`")
         #expect(usage(["Host"]) == "not a service: Host")

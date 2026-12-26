@@ -20,7 +20,9 @@ actor EchoProvider: LocalPTYProvider {
         var pendingInput: Data?
     }
 
-    private var terminals: [String: Terminal] = [:]
+    private var terminals: [String: Terminal] = [:] {
+        didSet { for watcher in watchers { watcher.yield() } }
+    }
     private var nextID = 1
     private(set) var localRequests: [LocalCreateRequest] = []
     /// Every create's `input`, in order: what a real shell would have run.
@@ -45,6 +47,17 @@ actor EchoProvider: LocalPTYProvider {
 
     func terminalRecords(_ ids: [String]) async -> [String: TerminalRecord] {
         records.filter { ids.contains($0.key) }
+    }
+
+    private var watchers: [AsyncStream<Void>.Continuation] = []
+
+    nonisolated var reportsTerminalChanges: Bool { true }
+
+    func terminalChanges() async -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        watchers.append(continuation)
+        continuation.yield()
+        return stream
     }
 
     /// False: a server from before `ifUncontrolled`, which doesn't list it.

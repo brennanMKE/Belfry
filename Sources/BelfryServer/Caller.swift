@@ -65,6 +65,12 @@ public struct Caller: Sendable, Hashable {
         return permissions.contains(creator?.keyHash == nil ? .observeLocal : .observeOthers)
     }
 
+    /// Whether `other`, the same device with other permissions, may see exactly what this one may.
+    func seesTheSameTerminals(as other: Caller) -> Bool {
+        let creators: [TerminalCreator?] = [nil, .device(name: "", keyHash: ""), .unknown(type: "")]
+        return creators.allSatisfy { canSee(creator: $0) == other.canSee(creator: $0) }
+    }
+
     public func checkCreate() throws(PTYProviderError) {
         guard permissions.contains(.controlOwn) else {
             throw .notPermitted("this device may not create terminals")

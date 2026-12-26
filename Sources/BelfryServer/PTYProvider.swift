@@ -128,6 +128,14 @@ public enum TerminalAnnotation: Sendable, Equatable {
 /// test provider, or a standalone one later. Belfry never spawns processes itself.
 public protocol PTYProvider: Sendable {
     func terminals() async -> [TerminalInfo]
+    /// An element at once, then one after `terminals()` may have changed other than in
+    /// `lastOutputAt` and `lastInputAt` (issue 0259). Changes may share an element, but one after
+    /// the reader took the last always gives another, so `terminals()` read after each element
+    /// misses none. An element for no change is harmless. The default ends at once.
+    func terminalChanges() async -> AsyncStream<Void>
+    /// True when `terminalChanges()` is implemented, so a server can offer `terminals/1`. The
+    /// default is false.
+    var reportsTerminalChanges: Bool { get }
     /// Records `client.creator`, `client.appName(declared: request.client)` as `TerminalInfo.client`,
     /// the request's labels, tags (`TerminalTags.normalized`), description, kind and controller policy. Generates the
     /// process's secrets (`ProcessSecrets.generate()`), puts the ones in `exportSecrets` and
@@ -283,6 +291,10 @@ extension PTYProvider {
     public var numbersTerminals: Bool { false }
 
     public var reportsEndTimes: Bool { false }
+
+    public func terminalChanges() async -> AsyncStream<Void> { AsyncStream { $0.finish() } }
+
+    public var reportsTerminalChanges: Bool { false }
 
     public var typesInput: Bool { false }
 

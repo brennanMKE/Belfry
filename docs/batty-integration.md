@@ -513,6 +513,26 @@ unchanged. To recognise its own control, a device compares the key hash with its
 client compares its client name (`info.isControlled(byLocalClient: "batty")`). Server side,
 `ClientIdentity.isController(of:)` applies the same rule as `isCreator(of:)`.
 
+### The list, pushed: `terminals/1` on `/v1/connect` (issue 0259)
+
+Open `{"service": "terminals", "version": 1, "topic": "list"}` on a data connection
+(`TerminalsService`). Snapshots are `{"terminals": [TerminalInfo...]}` (`TerminalsSnapshot`): the
+whole list the device may see, as `GET /v1/terminals` answers it unfiltered.
+
+- One comes at once, then one after a change: a terminal started, ended, forgotten or evicted, or
+  any `TerminalInfo` field changed other than `lastOutputAt` and `lastInputAt`. Those two move with
+  every byte, so they push nothing on their own and are as of the snapshot that carries them.
+- Each snapshot replaces the last. A terminal that isn't in it is gone, or hidden from this device.
+- Params (optional): `{"interval": s}`, at least `s` seconds between snapshots, 1 to 60 (default 1;
+  `badParams` outside it). After a quiet spell a change is sent at once. Programs that animate their
+  title (claude while it works) change the list about once a second, so ask for more when a few
+  seconds' delay is fine. Pausing the subscription stops them; resuming sends the current list.
+- Offered with `controlOwn`, `observeOthers` or `observeLocal`. A permission change that alters
+  which terminals the device may see closes its data connections with 4001
+  (`permissionsChanged`): reconnect and open again.
+- **Support check:** `terminals/1` in `ServerInfo.capabilities` or `hello`. Without it, poll
+  `GET /v1/terminals`.
+
 ## Terminal status and records (issue 0097)
 
 A client that remembers terminal ids (Batty's panes) asks the server about them by id instead of
@@ -4176,3 +4196,13 @@ could carry unchanged.
   `GET /v1/terminals/{id}` (`TerminalRecordStatus.endedAt`) for the time. New API:
   `PTYProvider.reportsEndTimes` (default false). Wire: additive. **Batty changes:** show how long
   ago an agent ended from `endedAt`.
+- 2026-12-25 (#0259): **the terminal list is pushed**: the data service `terminals/1`, topic `list`, see
+  "The list, pushed". New API: `TerminalsService`, `TerminalsListParams`, `TerminalsSnapshot`,
+  `TerminalsDataService`, `PTYProvider.terminalChanges()` and `.reportsTerminalChanges` (default
+  false: the service isn't offered). `belfry data terminals` prints it. Behavior change: granting a
+  device a permission that shows it more terminals (`observeLocal`, `observeOthers`,
+  `controlOthers`) now also closes its data connections with 4001 on a server with `terminals/1`,
+  as grants that add a service already did. Wire: additive. **Batty changes:** when the server
+  lists `terminals/1`, subscribe instead of polling the list every minute
+  (`subscribe(_:as: TerminalsSnapshot.self)`; an `interval` of a few seconds is enough for a list),
+  and keep polling servers without it.

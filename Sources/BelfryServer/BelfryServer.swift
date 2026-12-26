@@ -155,7 +155,7 @@ public struct BelfryServer: Sendable {
     /// role (`Caller.mayHold`), are closed with `BelfryCloseCode.permissionsChanged` (4001), so
     /// its clients reconnect and are checked against the new permissions; streams it may still
     /// hold stay open. When only permissions are granted and that changes the
-    /// capabilities `dataHub` offers the device, only its data connections are closed with 4001,
+    /// capabilities `dataHub` offers the device, or which terminals `terminals/1` may show it, only its data connections are closed with 4001,
     /// so their next `hello` lists the new services; a grant takes nothing from an open terminal
     /// stream. REST requests are checked against the store every time. Returns the updated
     /// device, or nil when `pin` isn't paired. Throws the store's error, and changes nothing,
@@ -164,6 +164,7 @@ public struct BelfryServer: Sendable {
     public func setPermissions(_ permissions: DevicePermissions, for pin: KeyPin) throws -> PairedDevice? {
         guard var device = devices.device(for: pin) else { return nil }
         let before = Caller(device: device)
+        let pushesTerminals = dataHub.services.contains { $0 is TerminalsDataService }
         let removed = !device.permissions.subtracting(permissions).isEmpty
         device.permissions = permissions
         try devices.save(device)
@@ -171,7 +172,8 @@ public struct BelfryServer: Sendable {
             let after = Caller(device: device)
             liveStreams.drop(pin, .permissionsChanged, kinds: [.data])
             liveStreams.drop(pin, .permissionsChanged, kinds: [.terminal]) { after.mayHold($0.role, on: $0.terminal) }
-        } else if dataHub.capabilities(for: before) != dataHub.capabilities(for: Caller(device: device)) {
+        } else if dataHub.capabilities(for: before) != dataHub.capabilities(for: Caller(device: device))
+                    || pushesTerminals && !before.seesTheSameTerminals(as: Caller(device: device)) {
             liveStreams.drop(pin, .permissionsChanged, kinds: [.data])
         }
         return device

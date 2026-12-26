@@ -192,6 +192,7 @@ public actor ShellProvider: LocalPTYProvider {
     private let configuration: Configuration
     private var sessions: [String: Session] = [:]
     private var exits = 0
+    private var watchers: [UUID: AsyncStream<Void>.Continuation] = [:]
     /// Set from `prepareHandoff()` until `cancelHandoff()`: no creates or attaches.
     private var handingOff = false
     /// Terminals whose `.paused` (or end of events) has been handled, and who waits for it.
@@ -210,6 +211,30 @@ public actor ShellProvider: LocalPTYProvider {
 
     public func terminals() async -> [TerminalInfo] {
         sessions.values.map(\.info).sorted { $0.createdAt < $1.createdAt }
+    }
+
+    public nonisolated var reportsTerminalChanges: Bool { true }
+
+    public func terminalChanges() async -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in Task { await self?.stopWatching(id) } }
+        watchers[id] = continuation
+        continuation.yield()
+        return stream
+    }
+
+    private func stopWatching(_ id: UUID) {
+        watchers[id] = nil
+    }
+
+    /// Live `terminalChanges()` streams, for tests.
+    var watcherCount: Int { watchers.count }
+
+    /// Something in `terminals()` changed. Safe before the change is stored in `sessions`, as long
+    /// as nothing suspends in between: a watcher reads `terminals()` on this actor.
+    private func tellWatchers() {
+        for watcher in watchers.values { watcher.yield() }
     }
 
     public func endingTerminals() async -> Set<String> {
@@ -697,6 +722,7 @@ public actor ShellProvider: LocalPTYProvider {
         }
         session.attachments[attachment.id] = attachment
         Self.updateCounts(&session)
+        tellWatchers()
         if session.ticker == nil { session.ticker = tick(id) }
         sessions[id] = session
         return attachment
@@ -1064,6 +1090,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.info.pixelHeight = Int(grid.pixelHeight)
             send(.geometry(grid), to: Array(session.attachments.keys), in: &session)
             sessions[id] = session
+            tellWatchers()
         default:
             return
         }
@@ -1100,6 +1127,7 @@ public actor ShellProvider: LocalPTYProvider {
         let wasController = session.controller == attachment
         if wasController { Self.releaseControl(&session) }
         Self.updateCounts(&session)
+        tellWatchers()
         if wasController { announceControl(in: &session) }
         if session.attachments.isEmpty {
             session.ticker?.cancel()
@@ -1318,6 +1346,7 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     private func changed() {
+        tellWatchers()
         guard let onChange = configuration.onChange else { return }
         onChange(sessions.values.map(\.info).sorted { $0.createdAt < $1.createdAt })
     }
@@ -1333,6 +1362,7 @@ public actor ShellProvider: LocalPTYProvider {
                 released = true
             }
             Self.updateCounts(&session)
+            tellWatchers()
             let terminal = session.info.id
             logger.notice("dropped an attachment to \(terminal, privacy: .public): its client fell behind")
         }
@@ -1342,6 +1372,7 @@ public actor ShellProvider: LocalPTYProvider {
     /// Tells every attached stream who controls the terminal now (issue 0194). A new controller
     /// isn't attached yet when this runs, so only the others hear of it.
     private func announceControl(in session: inout Session) {
+        tellWatchers()
         let control = TerminalControl(controller: session.info.controller, controlledBy: session.info.controlledBy,
                                       controllerStream: session.info.controllerStream)
         send(.control(control), to: Array(session.attachments.keys), in: &session)

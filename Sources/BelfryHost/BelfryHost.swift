@@ -230,7 +230,7 @@ public final class BelfryHost: Sendable {
     }
 
     /// The data services belfry-host serves on `/v1/connect`, which `ServerInfo.capabilities`
-    /// and `hello` advertise. `terminals` lets `processes/1` follow a terminal's foreground process;
+    /// and `hello` advertise. `terminals` lets `processes/1` follow a terminal's foreground process, and is what `terminals/1` lists;
     /// `home` is what `files/1` expands `~` to. `logs/1` is served only when `readsSystemLog`
     /// (the user is an admin, so `log stream` works). `documents/1` is served when `documents` is
     /// given.
@@ -247,6 +247,7 @@ public final class BelfryHost: Sendable {
         var services: [any DataService] = [FilesDataService(reader: LocalFileReader(home: home))]
         #endif
         if let documents { services.append(DocumentsDataService(store: documents)) }
+        if let terminals, let service = TerminalsDataService(provider: terminals) { services.append(service) }
         return services
     }
 
