@@ -1824,8 +1824,20 @@ false` and runs nothing.
    terminal that an end (or `DELETE /v1/terminals/{id}`) has begun ending: a start never adopts
    one, `adoptOnly` with only those is `nothingToAdopt`, and a plain start starts the Project as
    if they had exited, while they finish exiting beside the new run (they keep the old run's
-   labels, so nothing joins them to it). The provider keeps the mark across an exec hand-off. An
-   older server counts them as running until they exit.
+   labels, so nothing joins them to it). `POST .../run/members` refuses them too, `409 conflict`
+   with reason `notRunning` and their ids in `terminals`, so a client that joins labelled running
+   terminals can't put a dying one in the new run. A terminal that begins ending or exits while
+   the start reads the terminals is never adopted: the start asks which are ending before and
+   after it lists them and lists them again. The provider keeps the mark across an exec hand-off.
+   An older server counts them as running until they exit.
+
+   This only means no dying terminal is adopted or joined. The old programs still run for up to
+   about 4 s: they can hold ports and lock files the new ones want, and they still count toward
+   the terminal limit (`429`/`503`) until they exit.
+
+   A run whose members were each ended one by one (`DELETE /v1/terminals/{id}`, not an End) is
+   still the Project's live run: it reads `running` until they exit, so a start meanwhile answers
+   `started: false` with that run. End the run (`DELETE .../run`) to start again at once.
 
    **`adoptOnly: true`** (issue 0244, `ServerCapability.projectsRunsAdoptOnly`,
    `projects.runs.adoptOnly`, both tiers) is checked after step 2 and before step 3: when none of
@@ -1901,7 +1913,10 @@ false`, an ended one is started again), so check the capability before relying o
     `error` but leaves `terminal` out (the run's `slots` name the terminals; read them with `GET
     /v1/terminals/{id}`). A repeat answered in the same process or after a hand-off still carries
     `terminal` with its secrets. Treat a `201` result without `terminal` as "made; secrets not
-    available";
+    available". The file never holds the run's `arrangement` or a slot's `command` either (a
+    command may hold a secret), so a repeat answered from disk has `run.arrangement` and every
+    `run.slots[].command` nil; read `GET .../run` for them. In memory, for the 10-minute window,
+    and after a hand-off the answer stays whole;
   - `pending` and the run was stored: the repeat gets that run as it is now, `201` with
     `started: true` and empty `results` (the terminals' secrets weren't kept);
   - `pending` and no run was stored (the server stopped while making the terminals): `409
@@ -1911,7 +1926,8 @@ false`, an ended one is started again), so check the capability before relying o
     adopt them). Start again with a new id when the user wants to.
 - **Clocks:** within a process the window runs on the server's wall clock; across a restart the
   file's ages count from its `savedAt` by the wall clock (a clock set back counts as no time), and
-  entries past their window are dropped from the file as it is read, not at the next write; a
+  entries past their window are dropped from the file as it is read, at every write and at every
+  End (`DELETE .../run`); a
   hand-off measures its own duration on the monotonic clock, as for creates (issue 0229).
 - **A create that joins a run** (`belfry.run` label, single `POST /v1/terminals` on either tier,
   with a `requestID`): the terminal is made first and the run stored after. When storing fails
@@ -1940,14 +1956,17 @@ fields on `RunRestartRequest`, each with its own capability, listed on both tier
   `<data>/project-run-starts.json`, under `restarts` (an older server ignores that key), with a
   `pending` entry (naming the slot) written before the terminal is created, and an exec hand-off
   carries them (`HostHandoffState.runStarts.restarts`, additive). A `RunStatus` holds no terminal
-  secret, so an answer read back from disk is the whole answer. A repeat of a restart that was
+  secret; an answer read back from disk is the whole answer except its `arrangement` and each
+  slot's `command`, which the file never holds (nil; read `GET .../run`). A repeat of a restart that was
   `pending` when the server stopped is `409 conflict` with reason `interrupted` and starts nothing:
   read the run (`GET .../run`) to see whether the slot holds a new terminal before asking again.
 - **`replaces`** (`projects.runs.restartReplaces`, `ServerCapability.projectsRunsRestartReplaces`):
   the terminal id the client read in the slot and means to replace (either case). When the slot's
   terminal is another one, or the slot has none, the restart is `409 conflict` with reason
   `slotMoved` (`RunRefusal.Reason.slotMoved`) and starts nothing; it is checked after the run's
-  state and before the slot's. An empty `replaces` is `400`. Leave it out for an `empty` slot.
+  state and before the slot's. An empty `replaces` (`""`) says the client read the slot `empty`:
+  when the slot has a terminal now (running or not), `slotMoved` and nothing starts; when it is
+  still empty, the restart goes on. Same capability (servers before it answered `""` with `400`).
   Without a lost answer to worry about it also stops a restart the client confirmed against an
   older slot.
 - **Clients:** `BelfryClient.restartRunSlot` and `LocalTierClient.restartRunSlot` send the request
@@ -1964,7 +1983,8 @@ fields on `RunRestartRequest`, each with its own capability, listed on both tier
   member exited, or `lost`) is refused `conflict`, reason `notRunning` (issue 0221); one that loses the race with an end is ended and refused the same way. A
   terminal started without the label (an older Batty) joins with `POST .../run/members`: running,
   labelled for the Project, visible and controllable by the caller (`404`, `conflict` with
-  `terminals`, `409 not_permitted` with `terminals`); it keeps its slot when free.
+  `terminals`, `409 not_permitted` with `terminals`); it keeps its slot when free. A terminal
+  being ended (issue 0253) isn't running: `conflict`, reason `notRunning`, with it in `terminals`.
 - **`membersRevision`** starts at 1 and goes up whenever a member joins or leaves: a join, a
   restart (the slot's terminal changes) or a removed slot. Exiting doesn't change it.
 - **Slot states** are read live from the provider and its records: `running`, `exited` (with
@@ -2029,7 +2049,10 @@ after the confirmation was shown. **`run=ID`** (issue 0252, `ServerCapability.pr
 `projects.runs.endNamesRun`, both tiers) names the run the client means to end, its `RunStatus.id` (either case):
 `membersRevision` starts at 1 in every run, so without it an End confirmed for one run could end
 the next run of the same Project. When the Project's run (live or not) is another one, the end is
-`409 conflict`, reason `otherRun`, and ends nothing; it is checked before the run's state and
+`409 conflict`, reason `otherRun`, and ends nothing now. It means the run named is over, or no
+longer the Project's: another run is there. An End repeated after a lost answer that gets
+`otherRun` most likely went through the first time (the Project was started again since), so it
+is not "nothing ended" for the run the user confirmed. It is checked before the run's state and
 `membersRevision`, after visibility (a run the caller can't see is still `404`). An empty `run=`
 is `400`. Without `run` an end behaves as before; an older server ignores the item and ends
 whichever run is live, so check the capability before relying on it. Then the run is `ending` (no joins), and each running member the
@@ -2068,7 +2091,7 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 | 409 `conflict` | `changed` | the stored definition's revision isn't the one named (`revision`) |
 | 409 `conflict` | `commands` | `commandsHash` is missing or doesn't match |
 | 409 `conflict` | `members` | a stale `membersRevision` (`revision`) |
-| 409 `conflict` | `otherRun` | an end's `run` isn't the Project's run; nothing ended |
+| 409 `conflict` | `otherRun` | an end's `run` isn't the Project's run (the run named is over; another is there); this request ended nothing |
 | 409 `conflict` | `arrangement` | a stale arrangement `ifRevision` (`revision`) |
 | 409 `conflict` | `notRunning` | the run isn't running (members, restart, a labelled create), or has ended (arrangement) |
 | 409 `conflict` | `notLost` | `from: "arrangement"` without a lost run |
@@ -2136,9 +2159,13 @@ On `commands` or `changed`, read the Project again and ask. Poll `runs()` for th
 Write the arrangement with `ifRevision` and a fresh `writeId` per change; on `arrangement`, read
 the run, apply your change to its arrangement and write again. End with the `membersRevision`
 the confirmation showed and, with `projects.runs.endNamesRun`, that run's id as `run`; on
-`otherRun` the Project was started again meanwhile: nothing ended, show the new run and ask again.
+`otherRun` the run you named is over and another run is there now (the Project was started again):
+this request ended nothing of it, and if it repeated an End whose answer was lost, that End went
+through. Show the new run and ask before ending it.
 With `projects.runs.startSkipsEnding`, a start right after an end leaves out the terminals still
-exiting, so Start Project Again needs no wait. Add Tabs by creating them with the `belfry.run` and `belfry.slot` labels.
+exiting, so no dying terminal is adopted; the old programs can still hold ports and lock files for
+up to about 4 s and count toward the terminal limit, so a new program may fail to bind until they
+exit. Members ended one by one keep the run `running` until they exit; End the run instead. Add Tabs by creating them with the `belfry.run` and `belfry.slot` labels.
 After a host restart (`lost`), Start Again is `from: "arrangement"`.
 
 ## Agent processes
@@ -4042,8 +4069,9 @@ revision of https://github.com/brennanMKE/Belfry.
   `endRun(_:membersRevision:)` for callers; conformers implement the new one). Wire: additive; an
   older host ignores the item and ends whichever run is live. **Batty changes:** for End Project,
   when the host lists `projects.runs.endNamesRun`, send the confirmed run's `RunStatus.id` as
-  `run` with `endRun(_:membersRevision:run:)`; treat `otherRun` as "the Project was started again,
-  nothing ended" and confirm again against the new run. Keep comparing the run id before sending
+  `run` with `endRun(_:membersRevision:run:)`; treat `otherRun` as "the run you named is over;
+  another run is there now" (on a repeat after a lost answer, the first End went through) and
+  confirm again against the new run before ending it. Keep comparing the run id before sending
   for hosts without it.
 - 2026-12-25 (#0251): **a slot restart can be repeated safely**: `RunRestartRequest` gains two
   optional fields, each with its own capability on both tiers wherever `projects.runs` is listed.
@@ -4056,7 +4084,7 @@ revision of https://github.com/brennanMKE/Belfry.
   (`projects.runs.restartReplaces`, `ServerCapability.projectsRunsRestartReplaces`) names the
   terminal the restart replaces: when the slot's terminal is another one (or none) the restart is
   `409 conflict` with the new reason `slotMoved` (`RunRefusal.Reason.slotMoved`) and starts
-  nothing; an empty one is `400`. New API: `RunRestartRequest(commandsHash:commands:requestID:replaces:)`
+  nothing; an empty one is `400` (but see the follow-up below: `""` now names an empty slot). New API: `RunRestartRequest(commandsHash:commands:requestID:replaces:)`
   (new parameters defaulted), `RunStore.exportRestarts()`, `RememberedRunStart.slot` and
   `.restarted`. No CLI change: `belfry` doesn't restart slots. Wire: additive; an older host
   ignores both fields and restarts the slot again. **Batty changes:** for Restart, when the host
@@ -4073,8 +4101,9 @@ revision of https://github.com/brennanMKE/Belfry.
   (`ServerCapability.projectsRunsStartSkipsEnding`), on both tiers wherever `projects.runs` is
   listed. New API: `PTYProvider.endingTerminals()` (defaulted to none). Wire: unchanged. **Batty
   changes:** for Start Project Again, when the host lists `projects.runs.startSkipsEnding`, start
-  right after the end answers; without it, wait for the ended run's terminals to exit (or retry
-  on `running`) before starting.
+  right after the end answers (the old programs may still hold ports or lock files for a few
+  seconds; see the follow-up below); without it, wait for the ended run's terminals to exit (or
+  retry on `running`) before starting.
 - 2026-12-25 (#0254): **a slot shows its folder, and a restart takes a size**: `RunSlot.folder`
   (optional) is the folder a restart of the slot starts its terminal in (the Tab's folder from the
   run's snapshot, else where the slot's terminal started, else the Project's; may begin with `~`;
@@ -4103,6 +4132,27 @@ revision of https://github.com/brennanMKE/Belfry.
   `.keepsHome`, `TestServerStart`. Wire: additive. See "Restarting a test server" in
   docs/agent-cli.md, which has a script. **Batty changes:** none required; to test a server
   restart, use the sequence there and expect remote Tabs to read lost with the same address and pin.
+- 2026-12-25 (#0251, #0252, #0253 follow-ups, from Batty's review): **joins skip dying terminals,
+  `replaces: ""` guards an empty slot, the starts file keeps no commands**.
+  `POST .../run/members` now refuses a terminal being ended (by an End or `DELETE
+  /v1/terminals/{id}`) as not running: `409 conflict`, reason `notRunning`, the ids in
+  `terminals` (the refusal it already gave for unlabelled or exited terminals), so a client
+  joining labelled running terminals after an End can't add a dying one or bump
+  `membersRevision`. A start or adoption asks which terminals are ending before and after it lists
+  them and lists them again, so one that begins ending or exits meanwhile is never adopted.
+  `RunRestartRequest.replaces: ""` now means "I read the slot empty": `slotMoved` when the slot has
+  a terminal, else the restart goes on (it was `400`; same capability,
+  `projects.runs.restartReplaces`). `<data>/project-run-starts.json` no longer holds the run's
+  `arrangement` or any slot's `command`; a repeat answered from disk after a restart has them nil
+  (in memory and across a hand-off, which travels in an unlinked file, the answer stays whole).
+  Expired entries now leave the file at every write and every End, as well as when it is read; a
+  file from before is rewritten without them when read. Docs: Start Project Again no longer says
+  it needs no wait (old programs can hold ports, lock files and terminal-limit room for up to about
+  4 s); members ended one by one keep the run `running` until they exit; `otherRun` means the run
+  named is over (another run is there), not that nothing ended. New capabilities: none. Wire:
+  additive. **Batty changes:** send `replaces: ""` when restarting a slot you read `empty`; treat
+  `notRunning` from `POST .../run/members` as "that terminal is going away, don't join it"; don't
+  rely on `command` or `arrangement` in a repeated start's or restart's answer (read the run).
 
 ## Later: multiplexed connection
 
