@@ -4,7 +4,7 @@ import Foundation
 
 /// This build of Belfry's version, reported by `GET /v1/local/status` and `belfry status`.
 public enum BelfryVersion {
-    public static let string = "0.4.4"
+    public static let string = "0.4.5"
 }
 
 /// What a running host serves, for debugging: `GET /v1/local/status` on the local tier. Names,
