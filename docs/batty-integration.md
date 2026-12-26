@@ -1519,21 +1519,39 @@ only when the provider types input (`PTYProvider.typesInput`; `ShellProvider` do
 without the token ignores `input`; a server with the token whose provider can't type input refuses
 the create with `409 conflict`, so the text is never silently dropped.
 
-- **When it is typed ("ready"):** right after the terminal's **first output** (the prompt, or
-  whatever the login profile prints first), in the same step that sends that output to attached
-  clients. A shell that prints nothing gets it `typedInputFallback` (2 s) after the spawn
-  (`ShellProvider.Configuration.typedInputFallback`, clocked by `typedInputClock`). It is never
-  typed before the spawn, and never after the terminal ends. What the shell has not read yet waits
-  in the PTY's input queue, so the command usually runs once the shell reads its first line, even
-  when the profile is still running when the text is written.
-- **Limits today (issue 0242):** the text is written as raw keystrokes. A tab character in it
-  triggers the shell's completion, so `echo long<tab>` can run a different command. And while the
-  shell isn't reading yet (its profile still runs), macOS keeps only about 1,024 bytes of a line in
-  the PTY's queue: a longer line is lost whole, and several lines adding up to more can arrive cut.
-  Until 0242 is fixed, send no tab characters and keep `input` (and a Project Tab's `command`)
-  under 1,000 bytes. When the profile prints before the
-  shell's line editor starts, the kernel echoes the typed text once early and the editor may show
-  it again at its prompt; the command still runs once.
+- **When it is typed ("ready", issue 0242):** once the shell's line editor reads, which it shows
+  by turning bracketed paste on (`ESC[?2004h`, alone or among other modes as in `ESC[?1;2004h`,
+  even split across output chunks). zsh's ZLE, bash 5.1+'s readline and fish do so at each prompt.
+  Never before the spawn, and never after the terminal ends.
+- **How it is typed (paste mode):** a line at a time. Each line (ended by `\n`, `\r` or `\r\n`)
+  is written as a bracketed paste, `ESC[200~` + line + `ESC[201~`, then a carriage return `\r`
+  that runs it; an empty line is `\r` alone. The next line waits for the shell to turn bracketed
+  paste on again, i.e. for its next prompt, so a line is never typed into the command before it
+  and a long-running command holds the lines after it until it ends. Text after the last newline
+  is pasted but not submitted (it sits at the prompt): **include the trailing newline to run it**,
+  as before. ESC bytes inside a line are dropped, so nothing in the text can end the paste early.
+  Inside a paste a tab is a tab (no completion), and the editor reads the line itself, so the
+  ~1,024-byte line limit of a canonical-mode queue doesn't apply: lines up to `maxInputBytes`
+  arrive whole. The editor echoes the line once, at its prompt.
+- **Fallback (keystrokes):** a shell that never turns bracketed paste on (`sh`, macOS's bash 3.2,
+  bash with it off, a `command` with no line editor) gets the whole text as raw keystrokes, as before
+  0242, once the terminal has printed nothing for `typedInputFallback` (3 s, counted from the
+  spawn or its latest output), and at the latest `typedInputFallbackLimit` (10 s) after the spawn
+  however much it prints (`ShellProvider.Configuration`, clocked by `typedInputClock`). The
+  fallback keeps the old limits: a tab triggers completion, and while the shell isn't reading yet
+  macOS keeps only about 1,024 bytes of a line, so a longer line can be lost or cut; and the kernel
+  may echo the text early. A shell whose profile is silent for longer than `typedInputFallback`
+  before its editor starts also gets keystrokes. Once the shell has turned bracketed paste on, no
+  fallback applies to the rest.
+- **Capability:** `terminals.input.paste` (`ServerCapability.terminalsInputPaste`, listed with
+  `terminals.input` when `PTYProvider.pastesInput`; `ShellProvider` does) says the server types
+  this way. With it a client can drop its own tab and 1,000-byte limits for shells with a line
+  editor; without it (an older host), keep them: no tab characters, `input` (and a Project Tab's
+  `command`) under 1,000 bytes.
+- **Across a hand-off (#0191):** lines not typed yet travel in `HandoffState.Terminal.typedInput`;
+  `typedInputPasting` (new, optional) says the shell had already turned bracketed paste on, so the
+  new image types the next line at the next prompt with no fallback. Otherwise the new image
+  waits for bracketed paste afresh, its fallback counted from the adoption.
 - **For Project Tabs (issue 0186):** create the Tab's login shell with no `command`, the Tab's
   folder as `workingDirectory` (the Project's `folder` plus the Tab's relative `folder`; `~`
   expands on the host), `purpose: interactive`, and the Tab's command plus `\n` as `input`.
@@ -2665,8 +2683,8 @@ secret, not from an agent's process tree), but the CLI doesn't need a terminal f
 5. The new image reads the state, adopts each PTY (a fresh exit watch, then `waitpid(WNOHANG)`, so
    a shell that exited meanwhile is reported with its real code; a pidfd opens on such a zombie
    too, and is closed once it is reaped), writes each terminal's carried input before any new
-   input, and re-arms typed input (typed after the next output, or `typedInputFallback` after the
-   adoption), then listens. A terminal that
+   input, and re-arms typed input (as pastes at the shell's next prompt, or the keystroke fallback
+   counted from the adoption; see "Typed input"), then listens. A terminal that
    can't be adopted is logged and kept as an ended record (code 129). If exec fails, the host
    undoes it all and serves on.
 
@@ -3759,6 +3777,20 @@ revision of https://github.com/brennanMKE/Belfry.
   ignores the field. **Batty changes:** when the host lists `projects.runs.startOnce`, send a new
   UUID as `requestID` with each start and repeat a start whose answer was lost with the same one;
   handle `interrupted` by reading the run and terminals before asking the user.
+
+- 2026-12-25 (#0242): **typed input waits for the line editor and goes as pastes**:
+  `CreateTerminalRequest.input` (and a Project Tab's command) is typed once the shell turns
+  bracketed paste on (`ESC[?2004h`), a line at a time as `ESC[200~` line `ESC[201~` then `\r`, each
+  line at its own prompt; text after the last newline is pasted, not run; ESC bytes inside a line
+  are dropped. Tabs no longer complete and lines over ~1 KB are no longer lost. A shell that never
+  turns it on gets keystrokes as before, after `typedInputFallback` (now 3 s) of no output or
+  `typedInputFallbackLimit` (10 s) in all, with the old limits. New capability
+  `terminals.input.paste` (`ServerCapability.terminalsInputPaste`). New API:
+  `PTYProvider.pastesInput` (default false), `ShellProvider.Configuration.typedInputFallbackLimit`,
+  `ShellProvider.HandoffState.Terminal.typedInputPasting`. Changed: `typedInputFallback` counts
+  quiet time since the latest output rather than time since the spawn, and its default is 3 s.
+  Wire: additive. **Batty changes:** when the host lists `terminals.input.paste`, drop the refusal
+  of Tab commands with a tab or over 1,000 bytes; keep it for hosts without it.
 
 ## Later: multiplexed connection
 

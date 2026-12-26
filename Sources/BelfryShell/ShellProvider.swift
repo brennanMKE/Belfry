@@ -48,10 +48,15 @@ public actor ShellProvider: LocalPTYProvider {
         /// How far a running terminal's activity may run ahead of its record before the record is
         /// rewritten (issue 0113): bounds both disk writes and how stale a `lost` record's times are.
         public var recordActivityInterval: TimeInterval = 300
-        /// How long after the spawn `CreateTerminalRequest.input` is typed when the terminal has
-        /// printed nothing yet (issue 0185); normally it is typed after the first output.
-        public var typedInputFallback: Duration = .seconds(2)
-        /// The clock for `typedInputFallback`.
+        /// `CreateTerminalRequest.input` is typed as pastes once the shell turns bracketed paste on
+        /// (issue 0242). When the terminal has printed nothing for this long (since the spawn or
+        /// its latest output) without turning it on, the input is typed as keystrokes instead,
+        /// all of it at once (issue 0185's behaviour).
+        public var typedInputFallback: Duration = .seconds(3)
+        /// The longest wait for bracketed paste, however much the terminal prints; then the input
+        /// is typed as keystrokes.
+        public var typedInputFallbackLimit: Duration = .seconds(10)
+        /// The clock for `typedInputFallback` and `typedInputFallbackLimit`.
         public var typedInputClock: any DataClock = ContinuousDataClock()
         /// The most input a terminal may have waiting to be written to its PTY (issue 0191).
         /// Input outside a bracketed paste that would go over it is refused frame by frame.
@@ -162,10 +167,17 @@ public actor ShellProvider: LocalPTYProvider {
         var quietWait: Task<Void, Never>?
         /// Samples every interval while a client is attached.
         var ticker: Task<Void, Never>?
-        /// `CreateTerminalRequest.input` not typed yet, and the wait that types it when nothing
-        /// is printed. Never logged.
+        /// `CreateTerminalRequest.input` not typed yet, and the wait that types it as keystrokes
+        /// when bracketed paste doesn't come on. Never logged.
         var pendingInput: Data?
         var inputFallback: Task<Void, Never>?
+        /// Follows the output for bracketed paste while input waits (issue 0242).
+        var pasteWatch = BracketedPasteWatch()
+        /// The shell has turned bracketed paste on: the rest of the input goes a line per prompt,
+        /// with no fallback.
+        var inputPasting = false
+        /// The `typedInputClock` time of the latest output while the input waits.
+        var inputQuietSince: Duration = .zero
         /// The controller's input so far: an open paste, the limit (issue 0191).
         var inputGate = InputGate(limit: ShellProvider.defaultInputLimit, maxPaste: ShellProvider.defaultMaxPasteBytes)
 
@@ -241,38 +253,74 @@ public actor ShellProvider: LocalPTYProvider {
                                 executable: TerminalInfo.cleanExecutable(configuration.shell))
         start(Session(info: info, process: process, secrets: secrets, grid: grid,
                       pendingInput: request.input.map { Data($0.utf8) }))
-        if request.input != nil { sessions[id]?.inputFallback = typeInputWhenSilent(id) }
+        if request.input != nil { armTypedInput(id) }
         logger.notice("\(LogText.terminalCreated(info), privacy: .public)")
         return CreatedTerminal(terminal: info, secrets: secrets)
     }
 
     public nonisolated var typesInput: Bool { true }
 
-    /// Types the pending input `typedInputFallback` after the spawn if no output came first.
-    private func typeInputWhenSilent(_ id: String) -> Task<Void, Never> {
+    public nonisolated var pastesInput: Bool { true }
+
+    /// Starts waiting for the shell to turn bracketed paste on; past `typedInputFallback` of quiet
+    /// or `typedInputFallbackLimit` in all, the input is typed as keystrokes. Nothing to wait for
+    /// once the shell has shown it pastes: the next line goes at its next prompt.
+    private func armTypedInput(_ id: String) {
+        guard var session = sessions[id], session.pendingInput != nil else { return }
+        session.inputFallback?.cancel()
+        session.inputFallback = nil
+        if !session.inputPasting {
+            let now = configuration.typedInputClock.now
+            session.inputQuietSince = now
+            session.inputFallback = typeInputWhenNoPaste(id, latest: now + configuration.typedInputFallbackLimit)
+        }
+        sessions[id] = session
+    }
+
+    private func typeInputWhenNoPaste(_ id: String, latest: Duration) -> Task<Void, Never> {
         let clock = configuration.typedInputClock
-        let deadline = clock.now + configuration.typedInputFallback
+        let quiet = configuration.typedInputFallback
         return Task {
-            do {
-                try await clock.sleep(until: deadline)
-            } catch {
+            while true {
+                guard let since = sessions[id]?.inputQuietSince else { return }
+                do {
+                    try await clock.sleep(until: min(since + quiet, latest))
+                } catch {
+                    return
+                }
+                guard var session = sessions[id], session.pendingInput != nil, !session.inputPasting else { return }
+                let now = clock.now
+                guard now >= session.inputQuietSince + quiet || now >= latest else { continue }
+                session.inputFallback = nil
+                if let input = session.pendingInput, session.info.state == .running { session.process?.write(input) }
+                session.pendingInput = nil
+                sessions[id] = session
                 return
             }
-            guard var session = sessions[id] else { return }
-            session.inputFallback = nil
-            Self.typePendingInput(&session)
-            sessions[id] = session
         }
     }
 
-    /// Writes the pending input once, as if typed, while the terminal runs.
-    private static func typePendingInput(_ session: inout Session) {
+    /// Follows output for bracketed paste while input waits: each time the shell turns it on,
+    /// its next line is typed as a paste (issue 0242).
+    private func followTypedInput(_ bytes: Data, in session: inout Session) {
+        guard session.pendingInput != nil else { return }
+        if session.pasteWatch.feed(bytes) > 0 {
+            session.inputPasting = true
+            session.inputFallback?.cancel()
+            session.inputFallback = nil
+            guard let input = session.pendingInput, session.info.state == .running else { return }
+            let next = TypedInput.nextLine(of: input)
+            session.process?.write(next.bytes)
+            session.pendingInput = next.rest
+        } else if !session.inputPasting {
+            session.inputQuietSince = configuration.typedInputClock.now
+        }
+    }
+
+    private static func dropTypedInput(_ session: inout Session) {
         session.inputFallback?.cancel()
         session.inputFallback = nil
-        guard let input = session.pendingInput else { return }
         session.pendingInput = nil
-        guard session.info.state == .running else { return }
-        session.process?.write(input)
     }
 
     /// The lowest number no listed terminal holds (issue 0143).
@@ -663,8 +711,11 @@ public actor ShellProvider: LocalPTYProvider {
             /// first (issue 0191). Nil from older images, and when there is none.
             public var unwrittenInput: Data? = nil
             /// `CreateTerminalRequest.input` not typed yet (issue 0185); the next image types it
-            /// after the terminal's next output, or `typedInputFallback` after adopting it.
+            /// as the first image would have (issue 0242), its wait for bracketed paste started anew.
             public var typedInput: Data? = nil
+            /// The shell had turned bracketed paste on (issue 0242): the rest of `typedInput` goes a
+            /// line per prompt with no fallback. Nil from older images, and when false.
+            public var typedInputPasting: Bool? = nil
             /// The modes as of `scrollback`'s first byte (issue 0192). Nil from older images,
             /// which then restore none.
             public var modes: TerminalModes? = nil
@@ -769,6 +820,7 @@ public actor ShellProvider: LocalPTYProvider {
                 let marks = unwritten.marks.map { HandoffState.UnwrittenMark(client: $0.mark.client, seq: $0.mark.seq, end: $0.end) }
                 terminal.unwrittenMarks = marks.isEmpty ? nil : marks
                 terminal.typedInput = session.pendingInput
+                terminal.typedInputPasting = session.pendingInput != nil && session.inputPasting ? true : nil
             }
             terminals.append(terminal)
         }
@@ -805,7 +857,7 @@ public actor ShellProvider: LocalPTYProvider {
         endingStreams.removeAll()
         for session in sessions.values where session.info.state == .running {
             session.process?.resume()
-            if session.pendingInput != nil { sessions[session.info.id]?.inputFallback = typeInputWhenSilent(session.info.id) }
+            if session.pendingInput != nil { armTypedInput(session.info.id) }
         }
     }
 
@@ -864,9 +916,10 @@ public actor ShellProvider: LocalPTYProvider {
                 if let unwritten = terminal.unwrittenInput, !unwritten.isEmpty {
                     Self.write(unwritten, marks: terminal.unwrittenMarks ?? [], to: process, ledger: session.inputLedger)
                 }
-                if let typed = terminal.typedInput {
+                if let typed = terminal.typedInput, !typed.isEmpty {
                     sessions[info.id]?.pendingInput = typed
-                    sessions[info.id]?.inputFallback = typeInputWhenSilent(info.id)
+                    sessions[info.id]?.inputPasting = terminal.typedInputPasting ?? false
+                    armTypedInput(info.id)
                 }
                 if terminal.terminating { sessions[info.id]?.ending = escalate(process) }
                 report.running.append(info.id)
@@ -1050,7 +1103,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.outputAt = configuration.processSampling.clock.now
             if session.quietWait == nil, !handingOff { session.quietWait = waitForQuiet(id) }
             send(.output(bytes), to: Array(session.attachments.keys), in: &session)
-            if session.pendingInput != nil { Self.typePendingInput(&session) }
+            followTypedInput(bytes, in: &session)
             if let title = TitleScanner.lastTitle(in: bytes), title != session.info.title {
                 session.info.title = title
                 send(.metadata(TerminalMetadata(title: title)), to: Array(session.attachments.keys), in: &session)
@@ -1063,7 +1116,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.ending = nil
             session.stopSampling()
             session.info.state = .exited(code: code)
-            Self.typePendingInput(&session)
+            Self.dropTypedInput(&session)
             let runtime = UInt64(max(0, Date().timeIntervalSince(session.info.createdAt)) * 1000)
             for attachment in session.attachments.values {
                 attachment.outlet.yield(.exited(code: code, runtimeMilliseconds: runtime))

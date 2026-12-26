@@ -113,9 +113,9 @@ public protocol PTYProvider: Sendable {
     /// process's secrets (`ProcessSecrets.generate()`), puts the ones in `exportSecrets` and
     /// `BELFRY_TERMINAL_ID` in its environment, keeps them for `secrets(for:)`, and returns them
     /// only here. Throws `conflict` for a kind it can't host. Never logs secrets. When
-    /// `typesInput`, writes `request.input` to the PTY once, after the terminal's first output (or
-    /// a fallback bound when it prints nothing), never before and never in place of the shell;
-    /// never logs it.
+    /// `typesInput`, writes `request.input` to the PTY once the shell is ready (after its first
+    /// output, or when `pastesInput`, as pastes once its line editor reads; with a bounded
+    /// fallback), never before and never in place of the shell; never logs it.
     func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal
     func terminate(_ id: String, by client: ClientIdentity) async throws
     /// Drops an exited terminal's record. Throws `conflict` while it is still running.
@@ -193,6 +193,10 @@ public protocol PTYProvider: Sendable {
     /// `ServerCapability.terminalsInput`; otherwise the server refuses a create with `input`.
     /// The default is false.
     var typesInput: Bool { get }
+    /// True when typed input waits for the shell's line editor and goes as bracketed pastes
+    /// (issue 0242), so the server advertises `ServerCapability.terminalsInputPaste`. The
+    /// default is false.
+    var pastesInput: Bool { get }
     /// True when attachments carry `replayRestore`, so the server advertises
     /// `ServerCapability.streamModes`. The default is false.
     var restoresModes: Bool { get }
@@ -245,6 +249,8 @@ extension PTYProvider {
     public var numbersTerminals: Bool { false }
 
     public var typesInput: Bool { false }
+
+    public var pastesInput: Bool { false }
 
     public var restoresModes: Bool { false }
 

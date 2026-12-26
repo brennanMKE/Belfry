@@ -218,6 +218,10 @@ struct TerminalInputTests {
         let attachment = try await next.attach(created.id, role: .controller, for: client)
         try releaseGate(fifo)
         let echo = Echo()
+        try await read(attachment, into: echo) { $0.bytes.contains(UInt8(ascii: "R")) }
+        // sh never turns bracketed paste on: the new image's wait falls back to keystrokes.
+        #expect(await clock.sleepers() == [.seconds(3)])
+        clock.advance(by: .seconds(3))
         try await read(attachment, into: echo) { String(decoding: $0.bytes, as: UTF8.self).contains("Rtyped") }
         try await next.terminate(created.id, by: client)
         await provider.cancelHandoff()

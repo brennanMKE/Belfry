@@ -40,7 +40,7 @@ struct AttachIfUncontrolledTests {
         let both = [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription]
         #expect(BelfryServer.features(of: EchoProvider()) == both + [ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce, ServerCapability.terminalsInput])
         #expect(BelfryServer.features(of: ShellProviderTests().makeProvider())
-            == both + [ServerCapability.terminalNumbers, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce, ServerCapability.terminalsInput,
+            == both + [ServerCapability.terminalNumbers, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce, ServerCapability.terminalsInput, ServerCapability.terminalsInputPaste,
                        ServerCapability.streamModes, ServerCapability.streamInputProgress, ServerCapability.streamControl])
         #expect(BelfryServer.features(of: ForgetfulProvider(base: EchoProvider())) == [ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce])
     }

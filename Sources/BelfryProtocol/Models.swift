@@ -157,6 +157,11 @@ public enum ServerCapability {
     /// (issue 0185). A server without it ignores `input`; one whose provider can't type input
     /// refuses a create that sends it with `409 conflict`.
     public static let terminalsInput = "terminals.input"
+    /// `CreateTerminalRequest.input` waits for the shell's line editor (it turns bracketed paste
+    /// on) and goes a line at a time as a bracketed paste and a carriage return (issue 0242), so
+    /// tabs are not completed and a long line is not cut. A shell that never turns bracketed paste
+    /// on gets keystrokes as before, with their limits. Listed with `terminalsInput`.
+    public static let terminalsInputPaste = "terminals.input.paste"
     /// The local tier creates a terminal as the device that created the caller's terminal
     /// (`LocalCreateRequest.asParent`, issue 0208): `belfry create --as-parent`. The new
     /// terminal's `creator` is that device, its `client` the caller's own name, and
@@ -613,10 +618,12 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     public var tags: [String]
     /// See `TerminalDescription` for the rules (issue 0110).
     public var description: String?
-    /// UTF-8 text the server writes to the PTY once, as if typed, when the shell is ready: after
-    /// its first output, or `ShellProvider.Configuration.typedInputFallback` after the spawn when it
-    /// prints nothing (issue 0185). Never run in place of the shell, and never logged. 1 to
-    /// `maxInputBytes` bytes; include the newline to run it. Needs `ServerCapability.terminalsInput`.
+    /// UTF-8 text the server writes to the PTY once, as if typed, when the shell is ready (issue
+    /// 0185). With `ServerCapability.terminalsInputPaste`, each line goes as a bracketed paste
+    /// and a carriage return once the shell's line editor reads (issue 0242); otherwise, and when
+    /// the shell never turns bracketed paste on, as keystrokes. Never run in place of the shell,
+    /// and never logged. 1 to `maxInputBytes` bytes; include the newline to run it. Needs
+    /// `ServerCapability.terminalsInput`.
     public var input: String?
     /// Makes the create safe to repeat (issue 0226, `CreateRequestID`): a repeat from the same
     /// caller within 10 minutes answers the first create's answer and starts nothing. Needs

@@ -210,8 +210,8 @@ private func batch(_ count: Int, _ request: CreateTerminalRequest = CreateTermin
         let created = try await provider.create(CreateTerminalRequest(command: "cat", input: "quiet-start\n"), for: client)
         let attachment = try await provider.attach(created.id, role: .controller, for: client)
         let deadlines = await clock.sleepers()
-        #expect(deadlines == [.seconds(2)])
-        clock.advance(by: .seconds(2))
+        #expect(deadlines == [.seconds(3)])
+        clock.advance(by: .seconds(3))
         let text = try await ShellProviderTests().read(attachment) { _, text in
             text.components(separatedBy: "quiet-start").count > 2
         }

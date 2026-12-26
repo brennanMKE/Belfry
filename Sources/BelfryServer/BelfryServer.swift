@@ -412,6 +412,7 @@ public struct BelfryServer: Sendable {
             + [ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch,
                ServerCapability.terminalsCreateOnce]
             + (provider.typesInput ? [ServerCapability.terminalsInput] : [])
+            + (provider.typesInput && provider.pastesInput ? [ServerCapability.terminalsInputPaste] : [])
             + (provider.restoresModes ? [ServerCapability.streamModes] : [])
             + (provider.reportsInputProgress ? [ServerCapability.streamInputProgress] : [])
             + (provider.reportsControl ? [ServerCapability.streamControl] : [])
