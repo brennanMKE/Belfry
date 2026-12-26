@@ -27,6 +27,15 @@ public enum BelfryPaths {
     public static let stream = "/v1/stream"
     /// The `/v1/stream` query item that makes a controller attach conditional.
     public static let ifUncontrolled = "ifUncontrolled"
+    /// The `/v1/stream` query item naming the controller stream (`ControllerStreamName`, issue
+    /// 0243), shown as `TerminalInfo.controllerStream` while it controls. With `ifUncontrolled=1`,
+    /// control held by another named stream of the caller's own key (or local client name) refuses
+    /// with 4002 unless `replaces` names that stream. Not a UUID: `error` frame and 1008. Ignored on
+    /// observers.
+    public static let streamName = "stream"
+    /// The `/v1/stream` query item naming the stream this attach replaces (`ControllerStreamName`,
+    /// issue 0243); needs `stream`. Ignored on observers.
+    public static let replaces = "replaces"
     /// The `/v1/stream` query item with the client's last-seen output offset (decimal bytes,
     /// `StreamReplayRequest`): the stream opens with a `.replayPosition` frame saying whether the
     /// replay covers everything since then. Past the terminal's output: an `error` frame and 1008.
@@ -90,6 +99,11 @@ public enum ServerCapability {
     /// Every attached stream but the new controller's gets a `.control` frame when the
     /// terminal's controller is set, replaced or goes away (issue 0194).
     public static let streamControl = "stream.control"
+    /// `/v1/stream` takes `stream=` and `replaces=` (`BelfryPaths.streamName`, issue 0243): the
+    /// controller's stream name is shown as `TerminalInfo.controllerStream` and in `.control`
+    /// frames, and `ifUncontrolled=1` refuses control held by another named stream of the same
+    /// key. A server without it ignores both.
+    public static let streamControllerStream = "stream.controllerStream"
     /// `logs/1` `show` honours `LogShowParams.until`. Listed only alongside a `logs/1` entry.
     public static let logsShowUntil = "logs.showUntil"
     /// A `git/1` `status` subscription takes `GitService.Request.rescan`. Listed only alongside a
@@ -361,6 +375,10 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// detached, when the server's own user controls it, or from servers older than it. A client
     /// compares it with its own identity (`isControlled(byDevice:)`) to recognise its own control.
     public var controlledBy: TerminalCreator?
+    /// The name the controlling stream gave itself (`stream=` on `/v1/stream`,
+    /// `ControllerStreamName`, issue 0243). Set and cleared with `controlledBy`; nil when the
+    /// controller gave none, and from older servers.
+    public var controllerStream: String?
     public var observerCount: Int
     public var state: TerminalState
     /// Who created it; nil when unknown (the server's own user).
@@ -397,6 +415,9 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// and across hand-offs. Nil when none ever has, for the server's own user, and from older
     /// servers.
     public var lastControlledBy: TerminalCreator?
+    /// `controllerStream` of that last controller (issue 0243), set and kept with
+    /// `lastControlledBy`; nil when it gave none, and from older servers.
+    public var lastControllerStream: String?
     /// A small number the server gave it at create (issue 0143), the lowest one no terminal it
     /// still lists holds, so people can say `belfry control 2`. Fixed for the terminal's life;
     /// freed once it is forgotten or evicted. Nil from servers without
@@ -444,8 +465,11 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 controllerPolicy: ControllerPolicy = .any, attention: TerminalAttention = .none, status: TerminalStatus? = nil,
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
                 foregroundPid: Int32? = nil, lastControlledAt: Date? = nil, number: Int? = nil,
-                lastControlledBy: TerminalCreator? = nil, parent: String? = nil, executable: String? = nil) {
+                lastControlledBy: TerminalCreator? = nil, parent: String? = nil, executable: String? = nil,
+                controllerStream: String? = nil, lastControllerStream: String? = nil) {
         self.executable = executable
+        self.controllerStream = controllerStream
+        self.lastControllerStream = lastControllerStream
         self.lastControlledAt = lastControlledAt
         self.lastControlledBy = lastControlledBy
         self.number = number
@@ -509,7 +533,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
         case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt, number, lastControlledBy
-        case parent, executable
+        case parent, executable, controllerStream, lastControllerStream
     }
 
     public init(from decoder: any Decoder) throws {
@@ -551,6 +575,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         number = try c.decodeIfPresent(Int.self, forKey: .number)
         parent = try c.decodeIfPresent(String.self, forKey: .parent)
         executable = try c.decodeIfPresent(String.self, forKey: .executable)
+        controllerStream = try c.decodeIfPresent(String.self, forKey: .controllerStream)
+        lastControllerStream = try c.decodeIfPresent(String.self, forKey: .lastControllerStream)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -590,6 +616,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(number, forKey: .number)
         try c.encodeIfPresent(parent, forKey: .parent)
         try c.encodeIfPresent(executable, forKey: .executable)
+        try c.encodeIfPresent(controllerStream, forKey: .controllerStream)
+        try c.encodeIfPresent(lastControllerStream, forKey: .lastControllerStream)
     }
 }
 

@@ -41,6 +41,8 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
     public var lastControlledAt: Date?
     /// `TerminalInfo.lastControlledBy` as of the last write (issue 0186).
     public var lastControlledBy: TerminalCreator?
+    /// `TerminalInfo.lastControllerStream` as of the last write (issue 0243).
+    public var lastControllerStream: String?
     /// `TerminalInfo.parent` (issue 0208).
     public var parent: String?
     /// `TerminalInfo.lastOutputAt` and `.lastInputAt` as of the last write (issue 0113). A running
@@ -68,8 +70,9 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
                 state: TerminalLifecycle = .running, endedAt: Date? = nil, exitCode: Int32? = nil, signal: Int32? = nil,
                 outputOffset: UInt64? = nil, client: String? = nil, tags: [String] = [], description: String? = nil,
                 lastControlledAt: Date? = nil, lastOutputAt: Date? = nil, lastInputAt: Date? = nil,
-                lastControlledBy: TerminalCreator? = nil, parent: String? = nil) {
+                lastControlledBy: TerminalCreator? = nil, parent: String? = nil, lastControllerStream: String? = nil) {
         self.parent = parent
+        self.lastControllerStream = lastControllerStream
         self.lastControlledAt = lastControlledAt
         self.lastControlledBy = lastControlledBy
         self.lastOutputAt = lastOutputAt
@@ -100,12 +103,12 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
                   exitCode: code, outputOffset: outputOffset, client: info.client, tags: info.tags,
                   description: info.description, lastControlledAt: info.lastControlledAt,
                   lastOutputAt: info.lastOutputAt, lastInputAt: info.lastInputAt, lastControlledBy: info.lastControlledBy,
-                  parent: info.parent)
+                  parent: info.parent, lastControllerStream: info.lastControllerStream)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, labels, creator, kind, purpose, createdAt, state, endedAt, exitCode, signal, outputOffset, client, tags
-        case description, lastControlledAt, lastOutputAt, lastInputAt, lastControlledBy, parent
+        case description, lastControlledAt, lastOutputAt, lastInputAt, lastControlledBy, parent, lastControllerStream
     }
 
     public init(from decoder: any Decoder) throws {
@@ -129,7 +132,8 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
                   lastOutputAt: try c.decodeIfPresent(Date.self, forKey: .lastOutputAt),
                   lastInputAt: try c.decodeIfPresent(Date.self, forKey: .lastInputAt),
                   lastControlledBy: try c.decodeIfPresent(TerminalCreator.self, forKey: .lastControlledBy),
-                  parent: try c.decodeIfPresent(String.self, forKey: .parent))
+                  parent: try c.decodeIfPresent(String.self, forKey: .parent),
+                  lastControllerStream: try c.decodeIfPresent(String.self, forKey: .lastControllerStream))
     }
 }
 

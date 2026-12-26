@@ -577,6 +577,8 @@ public actor ShellProvider: LocalPTYProvider {
 
     public nonisolated var reportsControl: Bool { true }
 
+    public nonisolated var namesControllerStreams: Bool { true }
+
     public nonisolated var outputKeptBytes: Int? { configuration.scrollbackLimit }
 
     public nonisolated var keepsTerminalRecords: Bool { configuration.records?.url != nil }
@@ -643,7 +645,7 @@ public actor ShellProvider: LocalPTYProvider {
         guard var session = sessions[id] else { throw PTYProviderError.notFound(id) }
         guard session.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
         try checkHandingOff()
-        if ifUncontrolled, session.controller != nil, !client.isController(of: session.info) {
+        if ifUncontrolled, session.controller != nil, !client.mayTakeControl(of: session.info) {
             throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
         }
         let full = maxObservers.map { session.info.observerCount >= $0 } ?? false
@@ -671,6 +673,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.controller = attachment.id
             session.info.controller = client.deviceName
             session.info.controlledBy = client.creator
+            session.info.controllerStream = client.controllerStream
             session.info.lastControlledAt = nil
             announceControl(in: &session)
         }
@@ -873,6 +876,7 @@ public actor ShellProvider: LocalPTYProvider {
             var info = terminal.info
             info.controller = nil
             info.controlledBy = nil
+            info.controllerStream = nil
             info.observerCount = 0
             guard sessions[info.id] == nil else {
                 if let fd = terminal.masterFD { close(fd) }
@@ -1320,7 +1324,8 @@ public actor ShellProvider: LocalPTYProvider {
     /// Tells every attached stream who controls the terminal now (issue 0194). A new controller
     /// isn't attached yet when this runs, so only the others hear of it.
     private func announceControl(in session: inout Session) {
-        let control = TerminalControl(controller: session.info.controller, controlledBy: session.info.controlledBy)
+        let control = TerminalControl(controller: session.info.controller, controlledBy: session.info.controlledBy,
+                                      controllerStream: session.info.controllerStream)
         send(.control(control), to: Array(session.attachments.keys), in: &session)
     }
 
@@ -1331,8 +1336,12 @@ public actor ShellProvider: LocalPTYProvider {
         guard session.controller != nil else { return }
         session.controller = nil
         session.info.controller = nil
-        if let controller = session.info.controlledBy { session.info.lastControlledBy = controller }
+        if let controller = session.info.controlledBy {
+            session.info.lastControlledBy = controller
+            session.info.lastControllerStream = session.info.controllerStream
+        }
         session.info.controlledBy = nil
+        session.info.controllerStream = nil
         session.info.lastControlledAt = Date()
     }
 

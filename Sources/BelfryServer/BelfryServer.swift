@@ -416,6 +416,7 @@ public struct BelfryServer: Sendable {
             + (provider.restoresModes ? [ServerCapability.streamModes] : [])
             + (provider.reportsInputProgress ? [ServerCapability.streamInputProgress] : [])
             + (provider.reportsControl ? [ServerCapability.streamControl] : [])
+            + (provider.namesControllerStreams ? [ServerCapability.streamControllerStream] : [])
     }
 
     func makeRouter() throws -> Router {
@@ -796,6 +797,25 @@ public struct BelfryServer: Sendable {
         }
     }
 
+    /// `client` with a controller attach's `stream` and `replaces` (issue 0243), each a UUID
+    /// (`ControllerStreamName`); `replaces` needs `stream`. Both are checked on every role and
+    /// kept only for a controller.
+    static func naming(_ client: ClientIdentity, _ query: [String: String], role: TerminalRole) throws(PTYProviderError) -> ClientIdentity {
+        func name(_ key: String) throws(PTYProviderError) -> String? {
+            guard let value = query[key] else { return nil }
+            guard let name = ControllerStreamName.parse(value) else { throw .invalidRequest("\(key) must be a UUID") }
+            return name
+        }
+        let stream = try name(BelfryPaths.streamName)
+        let replaces = try name(BelfryPaths.replaces)
+        if replaces != nil, stream == nil { throw .invalidRequest("replaces needs stream") }
+        guard role == .controller else { return client }
+        var named = client
+        named.controllerStream = stream
+        named.replacesStream = replaces
+        return named
+    }
+
     /// A `/v1/stream` query's `since` and `resume` (`StreamReplayRequest.parse`).
     static func replayRequest(_ query: [String: String]) throws(PTYProviderError) -> StreamReplayRequest? {
         do {
@@ -858,10 +878,10 @@ public struct BelfryServer: Sendable {
     /// value, a `since` past the terminal's output, or a provider without offsets is refused with
     /// an `error` frame and 1008 before anything is attached.
     public static func serveStream(socket: WebSocket, query: String, provider: any PTYProvider,
-                                   client: ClientIdentity, liveStreams: LiveStreams? = nil, ticket: LiveStreams.Ticket? = nil,
+                                   client caller: ClientIdentity, liveStreams: LiveStreams? = nil, ticket: LiveStreams.Ticket? = nil,
                                    secret: String? = nil, maxObservers: Int = TerminalLimits().maxObservers,
                                    clientRequests: ClientRequests? = nil) async throws {
-        let ticket = ticket ?? liveStreams?.ticket(client.keyHash.map(KeyPin.init(hex:)), kind: .terminal)
+        let ticket = ticket ?? liveStreams?.ticket(caller.keyHash.map(KeyPin.init(hex:)), kind: .terminal)
         let query = queryItems(query)
         guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
             try await socket.close(code: .policyViolation, reason: "terminal and role required")
@@ -869,7 +889,7 @@ public struct BelfryServer: Sendable {
         }
         do throws(PTYProviderError) {
             if role == .controller {
-                try await ProcessAccess(provider: provider).checkControl(id, by: client, secret: secret)
+                try await ProcessAccess(provider: provider).checkControl(id, by: caller, secret: secret)
             }
         } catch {
             try await refuse(socket, error)
@@ -877,7 +897,9 @@ public struct BelfryServer: Sendable {
         }
         let conditional: Bool
         let replay: StreamReplayRequest?
+        let client: ClientIdentity
         do throws(PTYProviderError) {
+            client = try naming(caller, query, role: role)
             conditional = try ifUncontrolled(query, role: role)
             replay = try replayRequest(query)
             try await checkReplay(replay, id, provider: provider)

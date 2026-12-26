@@ -99,16 +99,33 @@ public struct TerminalControl: Sendable, Hashable, Codable {
     /// The controller's display name.
     public var controller: String?
     public var controlledBy: TerminalCreator?
+    /// `TerminalInfo.controllerStream` (issue 0243): the name the controlling stream gave itself.
+    /// Nil when it gave none, and from older servers.
+    public var controllerStream: String?
 
-    public init(controller: String? = nil, controlledBy: TerminalCreator? = nil) {
+    public init(controller: String? = nil, controlledBy: TerminalCreator? = nil, controllerStream: String? = nil) {
         self.controller = controller
         self.controlledBy = controlledBy
+        self.controllerStream = controllerStream
     }
 
     /// Nobody controls the terminal.
     public static let uncontrolled = TerminalControl()
 
     public var isControlled: Bool { controller != nil || controlledBy != nil }
+}
+
+/// The name a controller stream gives itself with `stream=` on `/v1/stream` (issue 0243), so two
+/// streams of one device key (or one local client name) can tell each other apart. A UUID in any
+/// case, kept in lowercase. A client label, never a credential.
+public enum ControllerStreamName {
+    /// `value` as a UUID in lowercase; nil when it isn't a UUID.
+    public static func parse(_ value: String) -> String? {
+        UUID(uuidString: value).map { $0.uuidString.lowercased() }
+    }
+
+    /// `id` as `stream=` and `replaces=` take it.
+    public static func of(_ id: UUID) -> String { id.uuidString.lowercased() }
 }
 
 /// How far a client's `sequencedInput` from earlier streams got (issue 0192), sent to a

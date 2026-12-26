@@ -118,6 +118,27 @@ import Testing
         #expect(try BelfryJSON.decoder().decode(TerminalRecord.self, from: BelfryJSON.encoder().encode(record)).lastControlledBy == book.creator)
     }
 
+    /// Issue 0243: control ends at a hand-off, so the stream name is carried only as
+    /// `lastControllerStream`, beside `lastControlledBy`.
+    @Test func aHandoffCarriesTheLastControllerStreamName() async throws {
+        let store = TerminalRecordStore()
+        let provider = makeProvider(records: store)
+        var batty = ClientIdentity.local("batty")
+        batty.controllerStream = "0f0e0d0c-0b0a-4908-8706-050403020100"
+        let created = try await provider.createLocal(LocalCreateRequest(arguments: ["/bin/cat"]), for: batty)
+        let id = created.terminal.id
+        let controller = try await provider.attach(id, role: .controller, for: batty)
+        #expect(await info(provider, id)?.controllerStream == batty.controllerStream)
+        let state = await provider.prepareHandoff()
+        let decoded = try PropertyListDecoder().decode(ShellProvider.HandoffState.self, from: try PropertyListEncoder().encode(state))
+        let carried = try #require(decoded.terminals.first?.info)
+        #expect(carried.controllerStream == nil && carried.lastControllerStream == batty.controllerStream)
+        #expect(store.record(id)?.lastControllerStream == batty.controllerStream)
+        await controller.detach()
+        await provider.cancelHandoff()
+        try await provider.terminate(id, by: batty)
+    }
+
     @Test func aHandoffEndsControlAndCarriesTheTime() async throws {
         let provider = makeProvider()
         let batty = ClientIdentity.local("batty")

@@ -11,11 +11,21 @@ public struct ClientIdentity: Sendable, Hashable {
     public var keyHash: String?
     /// A local client's self-declared name (`batty`, `kolo`, `browser`).
     public var localClient: String?
+    /// The name this attach gives its controller stream (`BelfryPaths.streamName`, issue 0243),
+    /// recorded as `TerminalInfo.controllerStream` when it takes control. Nil outside a controller
+    /// attach that named one.
+    public var controllerStream: String?
+    /// The stream this attach replaces (`BelfryPaths.replaces`, issue 0243): `ifUncontrolled` may
+    /// take control from it. Only with `controllerStream`.
+    public var replacesStream: String?
 
-    public init(deviceName: String, keyHash: String? = nil, localClient: String? = nil) {
+    public init(deviceName: String, keyHash: String? = nil, localClient: String? = nil,
+                controllerStream: String? = nil, replacesStream: String? = nil) {
         self.deviceName = deviceName
         self.keyHash = keyHash
         self.localClient = localClient
+        self.controllerStream = controllerStream
+        self.replacesStream = replacesStream
     }
 
     /// A same-user client on this Mac.
@@ -49,6 +59,16 @@ public struct ClientIdentity: Sendable, Hashable {
     /// `isCreator(of:)`. True for any of its streams, a stale one included.
     public func isController(of terminal: TerminalInfo) -> Bool {
         isSame(as: terminal.controlledBy)
+    }
+
+    /// Whether an `ifUncontrolled` attach may take control of `terminal`, which someone controls:
+    /// only from itself (`isController(of:)`), and then (issue 0243) only when this attach names
+    /// no stream, the controller named none (a client from before the names), or the controller's
+    /// name is this attach's `controllerStream` or `replacesStream`.
+    public func mayTakeControl(of terminal: TerminalInfo) -> Bool {
+        guard isController(of: terminal) else { return false }
+        guard let controllerStream, let held = terminal.controllerStream else { return true }
+        return held == controllerStream || held == replacesStream
     }
 
     private func isSame(as other: TerminalCreator?) -> Bool {
@@ -127,7 +147,8 @@ public protocol PTYProvider: Sendable {
     /// `TerminalInfo.controller` to `client.deviceName` and `controlledBy` to `client.creator`.
     func attach(_ id: String, role: TerminalRole, for client: ClientIdentity) async throws -> any TerminalAttachment
     /// Attaches as controller only when nobody controls the terminal or `client` already does
-    /// (`ClientIdentity.isController(of:)`: the same device key, or the same local client name).
+    /// (`ClientIdentity.isController(of:)`: the same device key, or the same local client name),
+    /// by `ClientIdentity.mayTakeControl(of:)` when the provider `namesControllerStreams`.
     /// Taking it from its own earlier attachment, a stale one or a live one, demotes that one with
     /// `.role(.observer)` as `attach` does. Another client's control throws `controlled` and
     /// changes nothing: that controller keeps control and gets no `.role` frame. The provider
@@ -206,6 +227,11 @@ public protocol PTYProvider: Sendable {
     /// True when attachments get `.control` frames when the controller changes, so the server
     /// advertises `ServerCapability.streamControl`. The default is false.
     var reportsControl: Bool { get }
+    /// True when a controller attach records `ClientIdentity.controllerStream` as
+    /// `TerminalInfo.controllerStream` and `ifUncontrolled` checks `ClientIdentity.mayTakeControl(of:)`
+    /// (issue 0243), so the server advertises `ServerCapability.streamControllerStream`. The
+    /// default is false.
+    var namesControllerStreams: Bool { get }
     /// How much of each terminal's newest output is kept for replay (`ServerInfo.outputKeptBytes`).
     /// The default is nil.
     var outputKeptBytes: Int? { get }
@@ -258,6 +284,8 @@ extension PTYProvider {
 
     public var reportsControl: Bool { false }
 
+    public var namesControllerStreams: Bool { false }
+
     public var outputKeptBytes: Int? { nil }
 }
 
@@ -286,6 +314,7 @@ public enum TerminalStatusLookup {
                 record.description = info.description
                 record.lastControlledAt = info.lastControlledAt
                 record.lastControlledBy = info.lastControlledBy
+                record.lastControllerStream = info.lastControllerStream
                 record.lastOutputAt = info.lastOutputAt
                 record.lastInputAt = info.lastInputAt
                 switch info.state {

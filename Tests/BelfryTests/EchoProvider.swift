@@ -189,6 +189,7 @@ actor EchoProvider: LocalPTYProvider {
         terminal.controller = nil
         terminal.info.controller = nil
         terminal.info.controlledBy = nil
+        terminal.info.controllerStream = nil
         terminal.info.observerCount = 0
         terminals[id] = terminal
     }
@@ -227,6 +228,8 @@ actor EchoProvider: LocalPTYProvider {
 
     nonisolated var attachesIfUncontrolled: Bool { true }
 
+    nonisolated var namesControllerStreams: Bool { true }
+
     nonisolated var tracksOutputOffsets: Bool { true }
 
     func outputOffset(of id: String) async -> UInt64? { terminals[id]?.outputOffset }
@@ -235,7 +238,7 @@ actor EchoProvider: LocalPTYProvider {
                         for client: ClientIdentity) throws -> any TerminalAttachment {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
         guard terminal.info.state == .running else { throw PTYProviderError.conflict("terminal \(id) has exited") }
-        if ifUncontrolled, terminal.controller != nil, !client.isController(of: terminal.info) {
+        if ifUncontrolled, terminal.controller != nil, !client.mayTakeControl(of: terminal.info) {
             throw PTYProviderError.controlled("terminal \(id) is controlled by another client")
         }
         let full = maxObservers.map { terminal.info.observerCount >= $0 } ?? false
@@ -258,6 +261,7 @@ actor EchoProvider: LocalPTYProvider {
             terminal.controller = attachment.id
             terminal.info.controller = client.deviceName
             terminal.info.controlledBy = client.creator
+            terminal.info.controllerStream = client.controllerStream
             terminal.info.lastControlledAt = nil
         }
         terminal.attachments[attachment.id] = attachment
@@ -302,6 +306,7 @@ actor EchoProvider: LocalPTYProvider {
             terminal.controller = nil
             terminal.info.controller = nil
             terminal.info.controlledBy = nil
+            terminal.info.controllerStream = nil
             terminal.info.lastControlledAt = Date()
         }
         terminal.info.observerCount = terminal.attachments.count - (terminal.controller == nil ? 0 : 1)
@@ -320,6 +325,7 @@ actor EchoProvider: LocalPTYProvider {
         terminal.controller = nil
         terminal.info.controller = nil
         terminal.info.controlledBy = nil
+        terminal.info.controllerStream = nil
         terminal.info.lastControlledAt = Date()
         terminal.info.observerCount = terminal.attachments.count
         terminals[id] = terminal

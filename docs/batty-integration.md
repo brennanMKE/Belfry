@@ -734,6 +734,58 @@ server can't attach only when uncontrolled`) rather than check and attach separa
 from before 0078 ignores the item and takes control, so send it only to a Belfry at or past this
 change.
 
+### Named controller streams (issue 0243)
+
+Two apps that share one device key (Batty and Batty Beta on one Mac), or two clients with one
+local client name, have the same `controlledBy`, so neither can tell its own lost stream from the
+other's live one, and `ifUncontrolled=1` lets one take control from the other. A controller stream
+can name itself to tell them apart:
+
+`GET /v1/stream?terminal=<id>&role=controller&ifUncontrolled=1&stream=<uuid>[&replaces=<uuid>]`
+
+- `stream` (`BelfryPaths.streamName`): the stream's name, a UUID in any case; the server keeps it
+  in lowercase (`ControllerStreamName.parse`). Pick a new one per stream, or keep one per app
+  window and reuse it on reconnect. A client label, never a credential.
+- `replaces` (`BelfryPaths.replaces`): the name of the stream this attach replaces, typically the
+  app's own stream that was lost. Needs `stream`.
+- Either one not a UUID, or `replaces` without `stream`, is refused with an `error` frame (`stream
+  must be a UUID`, `replaces must be a UUID`, `replaces needs stream`) and 1008, on any role.
+  On an observer both are otherwise ignored.
+
+While a named stream controls the terminal, `TerminalInfo.controllerStream` holds its name, set and
+cleared with `controlledBy`, and the `control` frame carries it as `controllerStream`
+(`TerminalControl.controllerStream`). When it lets go, the name moves to
+`TerminalInfo.lastControllerStream` beside `lastControlledBy` (also kept in records,
+`TerminalRecord.lastControllerStream`). Nil (absent from the JSON) when the controller gave no
+name, and from older servers.
+
+With `ifUncontrolled=1` (`ClientIdentity.mayTakeControl(of:)`):
+
+| Control held by | Attach sends | Result |
+|---|---|---|
+| nobody | anything | takes control |
+| another key (or local client name) | anything | 4002, as before |
+| the caller's key, stream `S` | no `stream` | takes control, as before |
+| the caller's key, stream `S` | `stream=S` | takes control (its own stream again) |
+| the caller's key, stream `S` | `stream=T&replaces=S` | takes control |
+| the caller's key, stream `S` | `stream=T`, `replaces` absent or not `S` | 4002; the holder keeps control and gets no frame |
+| the caller's key, no name (a client from before 0243) | anything | takes control, as before |
+
+Taking control demotes the earlier stream with `role(.observer)` as before. Without
+`ifUncontrolled=1`, `role=controller` still always takes control and the names are only recorded.
+
+**Hand-off.** Control doesn't survive a hand-off (the streams end with 1013), so
+`controllerStream` is nil on the new image; the hand-off's detach moves the name to
+`lastControllerStream`, which is carried with the terminal like `lastControlledBy`.
+
+**Support check.** `ServerCapability.streamControllerStream` (`"stream.controllerStream"`) on
+both tiers, listed when the provider's `namesControllerStreams` is true (`ShellProvider`: true;
+the `PTYProvider` default: false). A server without it ignores both items, so with
+`ifUncontrolled=1` it still treats any stream of the caller's key as its own.
+
+Client: `BelfryClient.stream(_:role:ifUncontrolled:replay:advertisement:stream:replaces:)`, both
+`UUID?` defaulting to nil. The local tier's `/v1/stream` takes the same items.
+
 ### Reattaching without losing output (issue 0086)
 
 Every byte a terminal outputs has an **output offset**: the count of bytes it output before that
@@ -906,8 +958,9 @@ API: `StreamFrame.inputProgress(InputProgress)`, `TerminalAttachment.inputProgre
 ### Controller changes (issue 0194)
 
 When a terminal's controller is set, replaced or goes away, every attached stream gets a
-`control` frame (kind 20), JSON `TerminalControl {controller?, controlledBy?}`: the same values
-as `TerminalInfo.controller` (display name) and `controlledBy` (`TerminalCreator`) now hold.
+`control` frame (kind 20), JSON `TerminalControl {controller?, controlledBy?, controllerStream?}`:
+the same values as `TerminalInfo.controller` (display name), `controlledBy` (`TerminalCreator`)
+and `controllerStream` (issue 0243, "Named controller streams") now hold.
 Both absent (`{}`) means nobody controls the terminal.
 
 - **Set or replaced:** a controller attach sends it to every stream already attached, observers
@@ -1373,7 +1426,7 @@ logs.
 | 1008 | `.policy` | unpaired (`.deviceUnpaired`; on connecting `.notPaired`, `.notIdentified`), account owner changed or removed (`.ownerChanged`, `.ownerRemoved`), not permitted, not signed in | final: don't reconnect until that changes |
 | 1013 | `.tryAgainLater` | hand-off (`.serverRestarting`), a terminal stream's client fell behind, or a data connection replaced by a newer one from the same device (`.replacedByNewerConnection`, issue 0199) | reconnect |
 | 4001 | `.permissionsChanged` | `setPermissions` took a permission away (data connections, and the terminal streams the device may no longer hold), or granted one that changes the data capabilities offered (data connections only); the device is still paired (`.permissionsChanged`) | reconnect now; the new connection is checked against the new permissions, and its `hello` lists what the device is offered now |
-| 4002 | `.controlled` | `/v1/stream` with `ifUncontrolled=1` while another client (not the caller's device or local client) controls the terminal (`.controlled`, `"controlled"`) | not attached; attach as an observer, or as a controller without the flag to take control |
+| 4002 | `.controlled` | `/v1/stream` with `ifUncontrolled=1` while another client (not the caller's device or local client) controls the terminal, or (issue 0243) another named stream of the caller's own that `stream`/`replaces` don't name (`.controlled`, `"controlled"`) | not attached; attach as an observer, or as a controller without the flag to take control |
 | 4003 | `.detached` | a local client released the terminal's controller (`belfry disconnect`, issue 0143) (`.detached`) | the terminal keeps running; don't reconnect |
 | 4004 | `.displaced` | another client took control of a terminal already at its observer cap, so this controller was detached instead of demoted (issue 0154; `.displaced`) | the terminal keeps running; treat like losing control and don't reconnect on your own |
 
@@ -3791,6 +3844,24 @@ revision of https://github.com/brennanMKE/Belfry.
   quiet time since the latest output rather than time since the spawn, and its default is 3 s.
   Wire: additive. **Batty changes:** when the host lists `terminals.input.paste`, drop the refusal
   of Tab commands with a tab or over 1,000 bytes; keep it for hosts without it.
+
+- 2026-12-25 (#0243): **named controller streams**, see "Named controller streams" under
+  "Stream". New `/v1/stream` query items `stream=<uuid>` and `replaces=<uuid>` (both tiers):
+  with `ifUncontrolled=1`, control held by another named stream of the caller's own key (or local
+  client name) is refused with 4002 unless `replaces` (or `stream`) names it. Control held by an
+  unnamed stream, and an attach without `stream`, keep the old behaviour. New fields:
+  `TerminalInfo.controllerStream`, `TerminalInfo.lastControllerStream`,
+  `TerminalRecord.lastControllerStream`, `TerminalControl.controllerStream`. New capability
+  `stream.controllerStream` (`ServerCapability.streamControllerStream`). New API:
+  `BelfryPaths.streamName`, `BelfryPaths.replaces`, `ControllerStreamName`,
+  `BelfryClient.stream(...stream:replaces:)` (defaulted), `ClientIdentity.controllerStream`,
+  `.replacesStream`, `.mayTakeControl(of:)`, `PTYProvider.namesControllerStreams` (default false);
+  the `TerminalInfo`, `TerminalRecord` and `TerminalControl` inits take the new fields as
+  defaulted last parameters. A provider that implements it checks `mayTakeControl(of:)` in place
+  of `isController(of:)` and sets `controllerStream` with `controlledBy`. Wire: additive.
+  **Batty changes:** when the host lists `stream.controllerStream`, send `stream=` with each
+  controller attach (and `ifUncontrolled=1`), and `replaces=` naming the app's own lost stream when
+  taking it back; a 4002 then means the other app (or another key) holds control.
 
 ## Later: multiplexed connection
 

@@ -276,12 +276,22 @@ public final class BelfryClient: Sendable {
     /// it accepts (`accept=open/1`) and its own name and version (`app=`): the server then sends it
     /// `.clientRequest` frames for those tokens while it controls the terminal, and it answers each
     /// with `send(.clientReply(...))`. Check the link again with `OpenLink.isAllowed` before opening it.
+    ///
+    /// With `stream` (a controller; issue 0243, `ServerCapability.streamControllerStream`), the
+    /// stream names itself: the server shows the name as `TerminalInfo.controllerStream` and in
+    /// `.control` frames while it controls. With `ifUncontrolled` too, control held by another
+    /// named stream of this device is refused like another client's, unless `replaces` names
+    /// that stream (or `stream` is its name). `replaces` needs `stream`. A server without the
+    /// capability ignores both.
     public func stream(_ id: String, role: TerminalRole, ifUncontrolled: Bool = false,
-                       replay: StreamReplayRequest? = nil, advertisement: ClientAdvertisement? = nil) -> BelfryStream {
+                       replay: StreamReplayRequest? = nil, advertisement: ClientAdvertisement? = nil,
+                       stream name: UUID? = nil, replaces: UUID? = nil) -> BelfryStream {
         var components = URLComponents(url: url(BelfryPaths.stream), resolvingAgainstBaseURL: false)!
         components.scheme = baseURL.scheme?.lowercased() == "https" ? "wss" : "ws"
         components.queryItems = [URLQueryItem(name: "terminal", value: id), URLQueryItem(name: "role", value: role.rawValue)]
         if ifUncontrolled { components.queryItems?.append(URLQueryItem(name: BelfryPaths.ifUncontrolled, value: "1")) }
+        if let name { components.queryItems?.append(URLQueryItem(name: BelfryPaths.streamName, value: ControllerStreamName.of(name))) }
+        if let replaces { components.queryItems?.append(URLQueryItem(name: BelfryPaths.replaces, value: ControllerStreamName.of(replaces))) }
         for item in replay?.queryItems ?? [] { components.queryItems?.append(URLQueryItem(name: item.name, value: item.value)) }
         for item in advertisement?.queryItems ?? [] { components.queryItems?.append(URLQueryItem(name: item.name, value: item.value)) }
         let url = components.url!

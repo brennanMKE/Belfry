@@ -830,7 +830,7 @@ enum DataTestError: Error {
         let book = try DeviceIdentity.ephemeral(name: "book")
         let hub = DataHub(services: [FakeDataService()])
         try await LoopbackServer.with(pairedClients: [book], dataHub: hub) { server in
-            #expect(try await server.client(book).info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce, ServerCapability.terminalsInput, "fake/1"])
+            #expect(try await server.client(book).info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce, ServerCapability.terminalsInput, ServerCapability.streamControllerStream, "fake/1"])
             let task = connect(server, book)
             #expect(try await receive(task) == .hello(DataHello(epoch: hub.epoch, capabilities: ["fake/1"], limits: .standard)))
             let open = DataOpen(service: "fake", version: 1, topic: "state", params: .object(["source": .string("a"), "interval": .int(5)]))
@@ -972,7 +972,7 @@ enum DataTestError: Error {
     @Test func aServerWithoutServicesAdvertisesOnlyItsFeatures() async throws {
         let book = try DeviceIdentity.ephemeral(name: "book")
         try await LoopbackServer.with(pairedClients: [book]) { server in
-            #expect(try await server.client(book).info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce, ServerCapability.terminalsInput])
+            #expect(try await server.client(book).info().capabilities == [ServerCapability.streamIfUncontrolled, ServerCapability.streamReplayTruncation, ServerCapability.streamGeometryFirst, ServerCapability.terminalStatus, ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription, ServerCapability.terminalRelease, ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch, ServerCapability.terminalsCreateOnce, ServerCapability.terminalsInput, ServerCapability.streamControllerStream])
             let task = connect(server, book)
             guard case .hello(let hello) = try await receive(task) else { Issue.record("no hello"); return }
             #expect(hello.capabilities.isEmpty)

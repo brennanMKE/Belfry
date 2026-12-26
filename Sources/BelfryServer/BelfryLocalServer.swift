@@ -579,7 +579,8 @@ public struct BelfryLocalServer: Sendable {
                 guard let id = query["terminal"], let role = TerminalRole(rawValue: query["role"] ?? "observer") else {
                     throw PTYProviderError.invalidRequest("terminal and role required")
                 }
-                let client = try Self.client(name: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) })
+                let caller = try Self.client(name: request.headers.firstValue(named: "Belfry-Client").map { request.headers.string(of: $0) })
+                let client = try BelfryServer.naming(caller, query, role: role)
                 let secret = request.headers.firstValue(named: "Belfry-Secret").map { request.headers.string(of: $0) }
                 let conditional = try BelfryServer.ifUncontrolled(query, role: role)
                 replay = try BelfryServer.replayRequest(query)
