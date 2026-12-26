@@ -1780,7 +1780,7 @@ false` and runs nothing.
 
    **`adoptOnly: true`** (issue 0244, `ServerCapability.projectsRunsAdoptOnly`,
    `projects.runs.adoptOnly`, both tiers) is checked after step 2 and before step 3: when none of
-   the Project's terminals runs, the start is `409 conflict` with reason `nothing_to_adopt` and
+   the Project's terminals runs, the start is `409 conflict` with reason `nothingToAdopt` and
    creates nothing, whatever the definition (even a stale `revision`) and `commandsHash` say.
    Otherwise it adopts exactly as `adopt: true` does (steps 3 to 5; it needs a definition, and
    can't be combined with `from`). A live run is still returned with `started: false` (step 1).
@@ -1958,7 +1958,7 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 | 404 `not_found` | | no run of that Project, no such slot, a hidden terminal |
 | 409 `not_permitted` | | no `controlOwn`; adopting or adding terminals the caller may not control (`terminals`) |
 | 409 `conflict` | `running` | the Project's terminals run without a run (`terminals`) |
-| 409 `conflict` | `nothing_to_adopt` | an `adoptOnly` start found none of the Project's terminals running; nothing started |
+| 409 `conflict` | `nothingToAdopt` | an `adoptOnly` start found none of the Project's terminals running; nothing started |
 | 409 `conflict` | `interrupted` | a repeated `requestID` whose first start was cut off by a restart after it may have made terminals; nothing started |
 | 409 `conflict` | `changed` | the stored definition's revision isn't the one named (`revision`) |
 | 409 `conflict` | `commands` | `commandsHash` is missing or doesn't match |
@@ -2018,7 +2018,7 @@ every terminal; it is left for later.
 **On the Batty side:** check `projects.runs`. Open: `startRun` with the definition and the hash
 of the commands you showed; `started: false` is a reconnect (attach to each slot's terminal,
 never type anything). On `conflict` `running`, offer to adopt (`adopt: true`, which runs nothing;
-with `projects.runs.adoptOnly`, send `adoptOnly: true` too, and on `nothing_to_adopt` the
+with `projects.runs.adoptOnly`, send `adoptOnly: true` too, and on `nothingToAdopt` the
 terminals ended meanwhile: start again as a plain open). With `projects.runs.startOnce`, send a new
 `requestID` with each start the user asks for and the same one when you repeat it after a lost
 answer; on `interrupted`, read the run and the Project's terminals before asking again.
@@ -3804,18 +3804,20 @@ revision of https://github.com/brennanMKE/Belfry.
 
 - 2026-12-25 (#0244): **a start can adopt or do nothing**: `RunStartRequest.adoptOnly` (optional
   bool) adopts the Project's running terminals as `adopt` does; when none of them runs, the start
-  answers `409 conflict` with the new reason `nothing_to_adopt` (`RunRefusal.Reason.nothingToAdopt`)
+  answers `409 conflict` with the new reason `nothingToAdopt` (`RunRefusal.Reason.nothingToAdopt`)
   and creates nothing, whatever the definition and `commandsHash` say (checked before the
   definition is resolved or the hash checked; a live run is still returned with `started: false`).
   `adoptOnly` with `from` is `400`. New capability `projects.runs.adoptOnly`
   (`ServerCapability.projectsRunsAdoptOnly`), on both tiers wherever `projects.runs` is listed.
-  `belfry project open` sends `adoptOnly: true` with each adoption and, on `nothing_to_adopt`, reads
+  `belfry project open` sends `adoptOnly: true` with each adoption and, on `nothingToAdopt`, reads
   the Project again and asks as a plain open. New API: `RunStartRequest.adoptOnly`,
   `RunStartRequest.init(..., adoptOnly:)` (last parameter, defaulted). Wire: additive; an older
   host ignores the field and may start the Project. **Batty changes:** when the host lists
   `projects.runs.adoptOnly`, send `adoptOnly: true` for an adoption instead of a hash that can't
-  match, and treat `nothing_to_adopt` as "nothing to adopt, nothing started"; keep the deliberate
-  hash for hosts without it.
+  match, and treat `nothingToAdopt` as "nothing to adopt, nothing started"; keep the deliberate
+  hash for hosts without it. The reason was first spelled `nothing_to_adopt`; it was renamed to
+  `nothingToAdopt`, camelCase like its siblings (`notLost`, `slotRunning`), before 0.4.2 was
+  released; compare with `RunRefusal.Reason.nothingToAdopt` rather than a literal.
 
 - 2026-12-25 (#0239): **a run start can be repeated safely**: `RunStartRequest.requestID`
   (optional, `CreateRequestID`'s rules; invalid is `400`). A repeat with the same id from the same

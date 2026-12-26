@@ -107,7 +107,7 @@ extension ServerCapability {
     /// server without it answers them 404.
     public static let projectsRuns = "projects.runs"
     /// `RunStartRequest.adoptOnly` (issue 0244): adopt the Project's running terminals, or start
-    /// nothing and answer `409 conflict` with reason `nothing_to_adopt`. A server without it
+    /// nothing and answer `409 conflict` with reason `nothingToAdopt`. A server without it
     /// ignores the field and may start the Project, so a client checks for it first.
     public static let projectsRunsAdoptOnly = "projects.runs.adoptOnly"
     /// `RunStartRequest.requestID` (issue 0239): a repeated start answers the first one's answer
@@ -138,7 +138,7 @@ public struct RunStartRequest: Codable, Sendable, Equatable {
     /// Take the Project's running terminals into a new run, running nothing.
     public var adopt: Bool?
     /// Adopt as `adopt` does, but when none of the Project's terminals runs, refuse with reason
-    /// `nothing_to_adopt` and start nothing, whatever the definition and `commandsHash` say
+    /// `nothingToAdopt` and start nothing, whatever the definition and `commandsHash` say
     /// (`ServerCapability.projectsRunsAdoptOnly`).
     public var adoptOnly: Bool?
     /// `"arrangement"` rebuilds a `lost` run's slots.
@@ -581,7 +581,7 @@ public struct RunRefusal: Codable, Sendable, Equatable, Error, CustomStringConve
         /// The slot's terminal is running.
         public static let slotRunning = "slotRunning"
         /// An `adoptOnly` start found none of the Project's terminals running; nothing started.
-        public static let nothingToAdopt = "nothing_to_adopt"
+        public static let nothingToAdopt = "nothingToAdopt"
         /// A repeated `requestID` whose first start was cut off by a restart after it may have
         /// created terminals and typed their commands; nothing was started now (issue 0239).
         public static let interrupted = "interrupted"
