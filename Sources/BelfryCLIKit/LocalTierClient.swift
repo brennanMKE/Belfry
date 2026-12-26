@@ -50,6 +50,11 @@ public protocol LocalTierClient: Sendable {
     func output(_ id: String, _ request: TerminalOutputRequest) async throws -> TerminalOutputResult
     /// Frames in the order of `/v1/stream`: replay, `replayEnd`, geometry, status if set, live.
     func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream
+    /// Attaches as controller only when no other client controls the terminal (issue 0257), else
+    /// throws `LocalTierControlled` and leaves that client in control. Throws
+    /// `LocalTierError.unsupported(ServerCapability.streamIfUncontrolled)` before attaching when
+    /// the server doesn't list it: it would ignore the condition and take control.
+    func attachIfUncontrolled(_ id: String, secret: String?) async throws -> any LocalTierStream
     /// `GET /v1/local/status`: what the host serves (issue 0029).
     func serverStatus() async throws -> BelfryStatusReport
     /// The pairing window (`BelfryLocalAdmin`, issue 0024). With `known`, waits until the window
@@ -94,6 +99,9 @@ public protocol LocalTierClient: Sendable {
 extension LocalTierClient {
     public func serverStatus() async throws -> BelfryStatusReport { throw Self.unsupported }
     public func serverInfo() async throws -> ServerInfo { throw Self.unsupported }
+    public func attachIfUncontrolled(_ id: String, secret: String?) async throws -> any LocalTierStream {
+        throw LocalTierError.unsupported(ServerCapability.streamIfUncontrolled)
+    }
     public func createAsParent(_ request: LocalCreateRequest, secret: String) async throws -> CreatedTerminal {
         throw LocalTierError.unsupported(ServerCapability.localCreateAsParent)
     }
@@ -178,6 +186,15 @@ public protocol LocalTierStream: Sendable {
     var frames: AsyncThrowingStream<StreamFrame, any Error> { get }
     func send(_ frame: StreamFrame) async throws
     func close() async
+}
+
+/// `attachIfUncontrolled` found another client controlling the terminal.
+public struct LocalTierControlled: Error, Sendable, Equatable {
+    public var message: String
+
+    public init(message: String) {
+        self.message = message
+    }
 }
 
 /// Errors a transport reports, mapped from HTTP statuses: 404 `notFound`, 409 `refused`, 400

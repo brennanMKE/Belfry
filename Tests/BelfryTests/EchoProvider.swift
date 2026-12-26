@@ -47,8 +47,12 @@ actor EchoProvider: LocalPTYProvider {
         records.filter { ids.contains($0.key) }
     }
 
-    init(scrollbackLimit: Int = .max) {
+    /// False: a server from before `ifUncontrolled`, which doesn't list it.
+    nonisolated let conditionalAttach: Bool
+
+    init(scrollbackLimit: Int = .max, conditionalAttach: Bool = true) {
         self.scrollbackLimit = scrollbackLimit
+        self.conditionalAttach = conditionalAttach
     }
 
     private func append(_ bytes: Data, to terminal: inout Terminal) {
@@ -273,7 +277,7 @@ actor EchoProvider: LocalPTYProvider {
         return try attach(id, role: role, ifUncontrolled: ifUncontrolled, maxObservers: Optional(maxObservers), for: client)
     }
 
-    nonisolated var attachesIfUncontrolled: Bool { true }
+    nonisolated var attachesIfUncontrolled: Bool { conditionalAttach }
 
     nonisolated var namesControllerStreams: Bool { true }
 

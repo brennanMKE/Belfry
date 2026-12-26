@@ -4162,3 +4162,10 @@ next to `PTYProvider`. Not built. Terminals stay on `/v1/stream` for the first r
 that open: authentication is per connection (TLS device key, plus the owner's bearer token when
 account binding is on), never per stream frame, and `StreamFrame` stays a self-contained payload that a channel
 could carry unchanged.
+
+- 2026-12-25 (#0257): **`belfry send --if-uncontrolled`** types only when no other client controls the
+  terminal; otherwise it types nothing, the controller keeps control and it exits 5 (`--json`:
+  `{"bytes":0,"controlled":true,"id":"<id>"}`). Another named stream of the same client counts as
+  another client. A server without `stream.ifUncontrolled` is refused (exit 1) before attaching. New
+  API: `ExitCode.controlled`, `LocalTierClient.attachIfUncontrolled(_:secret:)`,
+  `LocalTierControlled`. Wire: unchanged, so it works against any server from issue 0078 on.

@@ -34,7 +34,8 @@ later as a thin wrapper over the same client code, but the CLI is the primary ag
 - Its own process: `BELFRY_TERMINAL_ID`, set by the creator in the spawn env if it wants the agent
   to know it. Verbs that take an id default to it.
 - Output is terse text; `--json` on every verb gives one JSON value on stdout. Errors go to stderr
-  as one line; exit codes: 0 ok, 1 refused or failed, 2 usage, 3 not found, 4 timed out.
+  as one line; exit codes: 0 ok, 1 refused or failed, 2 usage, 3 not found, 4 timed out,
+  5 controlled by another client (`send --if-uncontrolled`).
 
 ## Verbs
 
@@ -823,6 +824,12 @@ belfry send <id> 'text' --enter             # type, then Return
 belfry wait <id> --quiet 10 --timeout 600   # no output for 10 s; exit 4 on timeout (default 60 s)
 belfry close <id>; belfry forget <id>
 ```
+
+`send` takes control: a person's Tab that controls the terminal drops to observing. With
+`--if-uncontrolled` (issue 0257) it types only when no other client is in control; otherwise it
+types nothing, leaves that client in control and exits 5 (`--json`:
+`{"bytes":0,"controlled":true,"id":"t4"}`). A server too old for the condition is refused with
+exit 1 and nothing typed.
 
 Watch every agent terminal for attention with one wait (issue 0209), then bring the person in:
 

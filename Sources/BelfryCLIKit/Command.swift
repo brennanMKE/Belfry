@@ -323,7 +323,16 @@ struct Command {
         if parsed.has("enter") { text += "\r" }
         let bytes = Data(text.utf8)
         let limit = try timeout()
-        let stream = try await client.attach(id, role: .controller, secret: try secret(.control))
+        let controlSecret = try secret(.control)
+        let stream: any LocalTierStream
+        do {
+            stream = parsed.has("if-uncontrolled")
+                ? try await client.attachIfUncontrolled(id, secret: controlSecret)
+                : try await client.attach(id, role: .controller, secret: controlSecret)
+        } catch let refusal as LocalTierControlled {
+            throw CLIFailure(code: .controlled, message: "\(refusal.message); nothing was typed",
+                             stdout: json ? try BelfryCLI.encode(SendResult(id: id, bytes: 0, controlled: true)) : "")
+        }
         let seq: UInt64 = 1
         let outcome = try await Waiter(stream: stream, sleep: context.sleep, timeout: limit, quiet: nil).run(
             start: { try await stream.send(.sequencedInput(seq: seq, bytes)) },
@@ -1021,6 +1030,8 @@ struct PairingOpened: Encodable {
 struct SendResult: Encodable {
     var id: String
     var bytes: Int
+    /// `--if-uncontrolled` typed nothing: another client controls the terminal.
+    var controlled: Bool?
 }
 
 struct SignalResult: Encodable {

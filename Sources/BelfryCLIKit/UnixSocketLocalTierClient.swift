@@ -239,6 +239,17 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         try await attach(id, role: role, replay: nil, secret: secret, stream: role == .controller ? UUID() : nil)
     }
 
+    public func attachIfUncontrolled(_ id: String, secret: String?) async throws -> any LocalTierStream {
+        guard try await serverInfo().capabilities?.contains(ServerCapability.streamIfUncontrolled) == true else {
+            throw LocalTierError.unsupported(ServerCapability.streamIfUncontrolled)
+        }
+        try checkFolder()
+        let path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(TerminalRole.controller.rawValue)"
+            + "&\(BelfryPaths.ifUncontrolled)=1&\(BelfryPaths.streamName)=\(ControllerStreamName.of(UUID()))"
+        return try await SocketStream.open(socketPath: socketPath, path: path, headers: headers(secret: secret),
+                                           serverUID: serverUID, id: id, ifUncontrolled: true)
+    }
+
     // MARK: - Documents
 
     public func documents(_ collection: String) async throws -> DocumentList {
@@ -457,7 +468,7 @@ final class SocketStream: LocalTierStream, Sendable {
 
     private enum Opening: Sendable {
         case open(WebSocket)
-        case failed(LocalTierError)
+        case failed(any Error)
     }
 
     private init(frames: AsyncThrowingStream<StreamFrame, any Error>, socket: WebSocket, session: Task<Void, Never>) {
@@ -468,7 +479,8 @@ final class SocketStream: LocalTierStream, Sendable {
 
     static let configuration = WebSocketConfiguration(maxFrameSize: 16 * 1024 * 1024, maxMessageSize: 16 * 1024 * 1024)
 
-    static func open(socketPath: String, path: String, headers: HTTPFields, serverUID: uid_t, id: String) async throws
+    static func open(socketPath: String, path: String, headers: HTTPFields, serverUID: uid_t, id: String,
+                     ifUncontrolled: Bool = false) async throws
         -> SocketStream {
         let (frames, continuation) = AsyncThrowingStream<StreamFrame, any Error>.makeStream()
         let (opening, report) = AsyncStream<Opening>.makeStream()
@@ -478,17 +490,23 @@ final class SocketStream: LocalTierStream, Sendable {
                                             configuration: configuration,
                                             httpConfiguration: UnixSocketLocalTierClient.httpConfiguration) { socket in
                     guard socket.connectionInfo.peerCredentials?.uid == serverUID else {
-                        report.yield(.failed(.unavailable("\(socketPath) is not served by this user")))
+                        report.yield(.failed(LocalTierError.unavailable("\(socketPath) is not served by this user")))
                         return
                     }
                     var opened = false
+                    var refusal: String?
                     for await message in socket.messages {
                         guard case .binary(let buffer) = message,
                               let frame = try? StreamFrame(decoding: buffer.withUnsafeReadableBytes { Data($0) }) else { continue }
                         if !opened {
                             if case .refusal = frame { continue }
                             if case .error(let message) = frame {
-                                report.yield(.failed(message == "no terminal \(id)" ? .notFound(id) : .refused(message)))
+                                // The close code, not the text, says another client has control.
+                                if ifUncontrolled, message != "no terminal \(id)" {
+                                    refusal = message
+                                    continue
+                                }
+                                report.yield(.failed(message == "no terminal \(id)" ? LocalTierError.notFound(id) : .refused(message)))
                                 return
                             }
                             opened = true
@@ -497,16 +515,20 @@ final class SocketStream: LocalTierStream, Sendable {
                         continuation.yield(frame)
                     }
                     if !opened {
-                        let reason = socket.closeReason
-                        report.yield(.failed(.refused(reason.isEmpty ? "the server closed the stream" : reason)))
+                        let reason = refusal ?? socket.closeReason
+                        if ifUncontrolled, (socket.closeCode?.rawValue).map(Int.init) == Int(BelfryCloseCode.controlled) {
+                            report.yield(.failed(LocalTierControlled(message: reason)))
+                        } else {
+                            report.yield(.failed(LocalTierError.refused(reason.isEmpty ? "the server closed the stream" : reason)))
+                        }
                     }
                 }
                 continuation.finish()
             } catch HTTPClientError.upgradeRefused(let status) {
-                report.yield(.failed(status.code == 409 ? .refused("not permitted") : .failed("stream refused: HTTP \(status.code)")))
+                report.yield(.failed(status.code == 409 ? LocalTierError.refused("not permitted") : .failed("stream refused: HTTP \(status.code)")))
                 continuation.finish()
             } catch {
-                report.yield(.failed(.unavailable("can't reach \(socketPath): \(UnixSocketLocalTierClient.describe(error))")))
+                report.yield(.failed(LocalTierError.unavailable("can't reach \(socketPath): \(UnixSocketLocalTierClient.describe(error))")))
                 continuation.finish(throwing: error)
             }
             report.finish()

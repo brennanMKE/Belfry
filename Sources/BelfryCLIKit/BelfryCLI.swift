@@ -9,6 +9,8 @@ public enum ExitCode: Int32, Sendable {
     case usage = 2
     case notFound = 3
     case timedOut = 4
+    /// `send --if-uncontrolled` found another client in control and typed nothing (issue 0257).
+    case controlled = 5
 }
 
 /// What the CLI reads from and does to the world, so tests can stand in for it.

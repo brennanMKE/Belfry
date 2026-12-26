@@ -57,9 +57,8 @@ final class CLIFixture: Sendable {
 
     /// With `projects`, a document store that takes only Projects in `belfry.projects` and a run
     /// store that reads it, as belfry-host has.
-    static func make(_ transport: CLITransport, clientRequests: ClientRequests = ClientRequests(),
+    static func make(_ transport: CLITransport, provider: EchoProvider = EchoProvider(), clientRequests: ClientRequests = ClientRequests(),
                      documents: DocumentStore? = nil, projects: Bool = false) async throws -> CLIFixture {
-        let provider = EchoProvider()
         let documents = projects ? try DocumentStore(folder: nil, checks: DocumentStore.standardChecks) : documents
         let runs = projects ? try RunStore(url: nil, provider: provider, limiter: TerminalLimiter(), documents: documents) : nil
         switch transport {
@@ -386,6 +385,52 @@ final class CLIFixture: Sendable {
 
         #expect(await fixture.run(["send", "nope", "x"]).exitCode == .notFound)
         #expect(await fixture.run(["send"]).exitCode == .usage)
+    }
+
+    @Test(arguments: CLITransport.allCases) func sendIfUncontrolledLeavesAnotherClientInControl(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport)
+        let created = try await fixture.create()
+        let id = created.id
+        #expect(await fixture.run(["send", id, "one", "--if-uncontrolled", "--json"]).stdout == #"{"bytes":3,"id":"\#(id)"}"# + "\n")
+
+        let air = ClientIdentity(deviceName: "Air", keyHash: "aa")
+        let tab = try await fixture.provider.attach(id, role: .controller, for: air)
+        let refused = await fixture.run(["send", id, "two", "--if-uncontrolled"])
+        #expect(refused.exitCode == .controlled && refused.stdout.isEmpty)
+        #expect(refused.stderr == "belfry: terminal \(id) is controlled by another client; nothing was typed\n")
+        let json = await fixture.run(["send", id, "two", "--if-uncontrolled", "--json"])
+        #expect(json.exitCode == .controlled)
+        #expect(json.stdout == #"{"bytes":0,"controlled":true,"id":"\#(id)"}"# + "\n")
+        #expect(await tab.role == .controller)
+        #expect(await fixture.provider.info(id)?.controller == "Air")
+        #expect(await fixture.run(["output", id]).stdout == "one\n")
+
+        await tab.detach()
+        #expect(await fixture.run(["send", id, "three", "--if-uncontrolled"]).exitCode == .ok)
+        #expect(await fixture.run(["output", id]).stdout == "onethree\n")
+        #expect(await fixture.run(["send", "nope", "x", "--if-uncontrolled"]).exitCode == .notFound)
+    }
+
+    /// `kolo` typing from one place mustn't take control from `kolo` in another (issue 0243).
+    @Test func sendIfUncontrolledLeavesTheSameClientsOtherStreamInControl() async throws {
+        let fixture = try await CLIFixture.make(.socket)
+        let id = try await fixture.create().id
+        let other = UnixSocketLocalTierClient(socketPath: try #require(fixture.server).path, client: "belfry")
+        let held = try await other.attach(id, role: .controller, secret: nil)
+        #expect(await fixture.run(["send", id, "x", "--if-uncontrolled"], env: ["BELFRY_CLIENT": "belfry"]).exitCode == .controlled)
+        await held.close()
+    }
+
+    /// A server that doesn't list the capability would ignore the condition and take control.
+    @Test(arguments: CLITransport.allCases) func sendIfUncontrolledNeedsAServerThatHonoursIt(_ transport: CLITransport) async throws {
+        let fixture = try await CLIFixture.make(transport, provider: EchoProvider(conditionalAttach: false))
+        let id = try await fixture.create().id
+        let refused = await fixture.run(["send", id, "x", "--if-uncontrolled"])
+        #expect(refused.exitCode == .failed)
+        #expect(refused.stderr == "belfry: the server lacks stream.ifUncontrolled\n")
+        #expect(await fixture.provider.info(id)?.lastControlledBy == nil)
+        #expect(await fixture.run(["output", id]).stdout.isEmpty)
+        #expect(await fixture.run(["send", id, "x"]).exitCode == .ok)
     }
 
     @Test(arguments: CLITransport.allCases) func creatorOnlyInputNeedsTheCreatorAndItsControlSecret(_ transport: CLITransport) async throws {

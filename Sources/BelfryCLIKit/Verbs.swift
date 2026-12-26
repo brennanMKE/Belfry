@@ -85,11 +85,12 @@ public enum Verbs {
                  examples: ["belfry output t3 --lines 100", "belfry output t3 --raw --bytes 65536 > screen.bin"],
                  changes: false, needsServer: true),
         VerbSpec(name: "send", summary: "type text into a process; returns once written (not acted on)",
-                 usage: "belfry send [id] <text> [--enter] [--stdin]",
+                 usage: "belfry send [id] <text> [--enter] [--stdin] [--if-uncontrolled]",
                  flags: [FlagSpec("enter", "press Return after the text"),
                          FlagSpec("stdin", "send standard input instead of <text>"),
+                         FlagSpec("if-uncontrolled", "type nothing and exit 5 if another client controls it (else send takes control)"),
                          secretFile, timeout],
-                 examples: ["belfry send t3 'make test' --enter", "printf 'y\\n' | belfry send t3 --stdin",
+                 examples: ["belfry send t3 'make test' --enter", "belfry send t3 'continue' --enter --if-uncontrolled", "printf 'y\\n' | belfry send t3 --stdin",
                             "belfry send t3 -- '-n'"],
                  changes: true, needsServer: true),
         VerbSpec(name: "wait", summary: "block until exit, attention, a match or quiet; never polls",
@@ -512,7 +513,7 @@ public enum Verbs {
             "env: BELFRY_SOCKET, BELFRY_INSTANCE, BELFRY_TERMINAL_ID (default id), BELFRY_STATUS_SECRET, BELFRY_CONTROL_SECRET,",
             "  BELFRY_CLIENT (your local client name, default belfry). Secrets never go in argv.",
             "\(cli) --version (or -v) prints this \(cli)'s version.",
-            "exit: 0 ok, 1 refused or failed, 2 usage, 3 not found, 4 timed out; errors are one line on stderr",
+            "exit: 0 ok, 1 refused or failed, 2 usage, 3 not found, 4 timed out, 5 controlled by another client; errors are one line on stderr",
         ]
         return lines.joined(separator: "\n") + "\n"
     }

@@ -189,6 +189,17 @@ struct InProcessLocalTierClient: LocalTierClient {
         attached?.yield(id)
         return stream
     }
+
+    func attachIfUncontrolled(_ id: String, secret: String?) async throws -> any LocalTierStream {
+        guard tier.provider.attachesIfUncontrolled else { throw LocalTierError.unsupported(ServerCapability.streamIfUncontrolled) }
+        do {
+            return InProcessStream(attachment: try await tier.attach(id, role: .controller, ifUncontrolled: true, for: identity, secret: secret))
+        } catch PTYProviderError.controlled(let message) {
+            throw LocalTierControlled(message: message)
+        } catch {
+            return try await Self.map { throw error }
+        }
+    }
 }
 
 final class InProcessStream: LocalTierStream, @unchecked Sendable {

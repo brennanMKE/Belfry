@@ -147,6 +147,9 @@ struct AnnouncingLocalTierClient: LocalTierClient {
         attached.yield(id)
         return stream
     }
+    func attachIfUncontrolled(_ id: String, secret: String?) async throws -> any LocalTierStream {
+        try await base.attachIfUncontrolled(id, secret: secret)
+    }
 }
 
 /// One raw HTTP/1.1 exchange on the socket, for what the CLI doesn't send.
