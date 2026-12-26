@@ -246,6 +246,7 @@ public actor RunStore {
         await settle()
         await acquire(projectId)
         defer { release(projectId) }
+        let endingBefore = await provider.endingTerminals()
         let live = await liveTerminals()
         let existing = runs[projectId]
         if let existing {
@@ -260,9 +261,9 @@ public actor RunStore {
         } else if fromArrangement {
             throw RunStoreError.conflict("there is no lost run to rebuild", reason: RunRefusal.Reason.notLost)
         }
-        let dying = endedByRuns.union(await provider.endingTerminals())
+        let running = await runningNow(endingBefore: endingBefore)
         let labelled = live.values.filter { terminal in
-            terminal.state == .running && !dying.contains(terminal.id)
+            terminal.state == .running && running.contains(terminal.id)
                 && (ProjectRuns.isLabelled(terminal.labels, for: projectId)
                     || (existing.map { terminal.labels[ProjectRuns.runLabel] == $0.id } ?? false))
         }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
@@ -369,9 +370,22 @@ public actor RunStore {
         return RunStartResponse(started: true, adopted: true, run: Self.status(runs[projectId] ?? run, view, caller))
     }
 
+    /// The terminals running and not being ended (issue 0253), listed again after `live`: those an
+    /// end of this store asked to end, and those the provider says are ending before `live` was
+    /// listed, before this listing or after it, are left out, as are those exited by now. So one
+    /// that began ending or exited while `live` was read is never taken as running.
+    private func runningNow(endingBefore: Set<String>) async -> Set<String> {
+        var dying = endingBefore.union(await provider.endingTerminals())
+        let listed = await provider.terminals()
+        dying.formUnion(await provider.endingTerminals())
+        dying.formUnion(endedByRuns)
+        return Set(listed.filter { $0.state == .running }.map(\.id)).subtracting(dying)
+    }
+
     // MARK: - Members
 
-    /// Adds running terminals labelled for the Project that the caller may control.
+    /// Adds running terminals labelled for the Project that the caller may control. One being
+    /// ended (issue 0253) is refused as one that isn't running.
     public func addMembers(_ projectId: String, _ request: RunMembersRequest, for caller: RunCaller) async throws -> RunStatus {
         let projectId = try Self.projectKey(projectId)
         guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not change runs") }
@@ -382,14 +396,16 @@ public actor RunStore {
         await acquire(projectId)
         defer { release(projectId) }
         guard let first = runs[projectId] else { throw RunStoreError.notFound("no run of Project \(projectId)") }
+        let endingBefore = await provider.endingTerminals()
         let live = await liveTerminals()
+        let running = await runningNow(endingBefore: endingBefore)
         guard var run = runs[projectId], run.id == first.id else { throw RunStoreError.notFound("no run of Project \(projectId)") }
         try requireRunning(run, live: live)
         var hidden: [String] = [], unlabelled: [String] = [], refused: [String] = []
         var adding: [TerminalInfo] = []
         for id in Set(request.terminals).sorted() where !run.slots.contains(where: { $0.terminal == id }) {
             guard let terminal = live[id], caller.canSee(terminal.creator) else { hidden.append(id); continue }
-            guard terminal.state == .running,
+            guard terminal.state == .running, running.contains(id),
                   ProjectRuns.isLabelled(terminal.labels, for: projectId) || terminal.labels[ProjectRuns.runLabel] == run.id else {
                 unlabelled.append(id)
                 continue
@@ -480,7 +496,6 @@ public actor RunStore {
         -> RunStatus {
         let projectId = try Self.projectKey(projectId)
         guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not start terminals") }
-        if let replaces = request.replaces, replaces.isEmpty { throw RunStoreError.invalid("replaces names a terminal id") }
         await settle()
         await acquire(projectId)
         defer { release(projectId) }
@@ -488,7 +503,7 @@ public actor RunStore {
         let live = await liveTerminals()
         try requireRunning(run, live: live)
         guard let index = run.slots.firstIndex(where: { $0.slot == slot }) else { throw RunStoreError.notFound("no slot \(slot)") }
-        if let replaces = request.replaces, run.slots[index].terminal?.lowercased() != replaces.lowercased() {
+        if let replaces = request.replaces, (run.slots[index].terminal ?? "").lowercased() != replaces.lowercased() {
             throw RunStoreError.conflict("the slot's terminal isn't the one named; nothing was started", reason: RunRefusal.Reason.slotMoved)
         }
         let view = await view(run, live: live)
@@ -601,12 +616,13 @@ public actor RunStore {
 
     /// Ends every member this caller may end, after checking `run` (when named) and
     /// `membersRevision`. The run is `ending` meanwhile (it takes no members); it is `ended` only
-    /// when none remains.
+    /// when none remains. Every end also drops expired remembered starts from their file.
     public func end(_ projectId: String, membersRevision: UInt64, run runID: String? = nil,
                     for caller: RunCaller) async throws -> RunEndResponse {
         let projectId = try Self.projectKey(projectId)
         guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not end terminals") }
         await settle()
+        pruneExpiredStarts()
         await acquire(projectId)
         defer { release(projectId) }
         guard let first = runs[projectId] else { throw RunStoreError.notFound("no run of Project \(projectId)") }

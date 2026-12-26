@@ -122,16 +122,17 @@ extension ServerCapability {
     /// field and restarts the slot again.
     public static let projectsRunsRestartOnce = "projects.runs.restartOnce"
     /// `RunRestartRequest.replaces` (issue 0251): when the slot's terminal is another one, the
-    /// restart is `409 conflict` with reason `slotMoved` and starts nothing. A server without it
-    /// ignores the field.
+    /// restart is `409 conflict` with reason `slotMoved` and starts nothing. `""` names an empty
+    /// slot: once the slot has a terminal, `slotMoved`. A server without it ignores the field.
     public static let projectsRunsRestartReplaces = "projects.runs.restartReplaces"
     /// `RunRestartRequest.client`, `columns` and `rows` (issue 0254): the restarted terminal gets
     /// them as a start's terminals do. A server without it ignores them.
     public static let projectsRunsRestartSize = "projects.runs.restartSize"
     /// A run start (and `adopt`, `adoptOnly`) leaves out the terminals an end has begun ending
     /// (issue 0253): it never adopts one, `adoptOnly` with only those is `nothingToAdopt`, and a
-    /// plain start starts the Project as if they had exited. A server without it counts them as
-    /// running until they exit (a few seconds after an end).
+    /// plain start starts the Project as if they had exited; `POST .../run/members` refuses them
+    /// `notRunning`. A server without it counts them as running until they exit (a few seconds
+    /// after an end).
     public static let projectsRunsStartSkipsEnding = "projects.runs.startSkipsEnding"
 }
 
@@ -513,7 +514,8 @@ public struct RunRestartRequest: Codable, Sendable, Equatable {
     public var requestID: String?
     /// The terminal id the client means to replace, the slot's terminal it last read (issue 0251,
     /// `ServerCapability.projectsRunsRestartReplaces`). When the slot's terminal is another one
-    /// (or none), the restart is `409 conflict` with reason `slotMoved` and starts nothing.
+    /// (or none), the restart is `409 conflict` with reason `slotMoved` and starts nothing. `""`
+    /// says the client read the slot empty: when the slot has a terminal now, `slotMoved`.
     public var replaces: String?
     /// As `RunStartRequest.client`, `columns` and `rows`, for the restarted terminal (issue 0254,
     /// `ServerCapability.projectsRunsRestartSize`). A server without it ignores them and starts

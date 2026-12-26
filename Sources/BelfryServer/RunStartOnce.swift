@@ -11,7 +11,8 @@ import os
 /// `requestID`, as the starts file and a hand-off keep it. Exactly one of `response` (a start's),
 /// `restarted` (a restart's) and `failure` is set once it answered; none while it is `pending`: its
 /// terminals may have been created and typed into, and no answer was recorded. In memory and in a
-/// hand-off a start's answer holds terminal secrets (never logged); the file never does.
+/// hand-off a start's answer holds terminal secrets, the arrangement and the slots' commands (never
+/// logged); the file never does.
 public struct RememberedRunStart: Codable, Sendable, Equatable {
     /// `CreateOnce.callerKey`: a device by its key hash, a local client by its name.
     public var caller: String
@@ -92,9 +93,11 @@ struct StartEntry {
 /// keeps its `500`.
 ///
 /// The answers are written to `project-run-starts.json` beside the runs (0600, replaced
-/// atomically by rename) without the terminals' secrets, so a repeat answered from the file after
-/// a restart has each result's `terminal` left out; a hand-off carries them whole. Loading drops
-/// expired entries from the file at once. Order: a start writes a `pending` entry
+/// atomically by rename) without the terminals' secrets, the run's `arrangement` or any slot's
+/// `command` (a command may hold a secret), so a repeat answered from the file after a restart has
+/// each result's `terminal`, the arrangement and the commands left out; in memory and in a hand-off
+/// (an unlinked file) they stay whole. Loading, every write and every end drop expired entries from
+/// the file. Order: a start writes a `pending` entry
 /// naming its new run's id before it creates any terminal (it refuses with `500` and creates
 /// nothing if it can't), stores the run, then writes its answer. So a server that stops at any
 /// point after its terminals may have been typed into finds the entry when it starts again: a
@@ -301,7 +304,7 @@ extension RunStore {
             loaded[item.key] = StartEntry(serial: serial, madeAt: now.addingTimeInterval(-age), remembered: kept)
         }
         if !loaded.isEmpty { logger.notice("runs: remembered starts loaded \(loaded.count, privacy: .public)") }
-        if loaded.count != file.starts.count + (file.restarts?.count ?? 0) || file.starts.contains(where: { $0.response?.results.contains { $0.terminal != nil } == true }) {
+        if loaded.count != file.starts.count + (file.restarts?.count ?? 0) || (file.starts + (file.restarts ?? [])).contains(where: { $0 != stored($0) }) {
             do {
                 try writeStarts(loaded, now: now, to: url)
             } catch {
@@ -311,21 +314,34 @@ extension RunStore {
         return loaded
     }
 
-    /// The starts as the file keeps them: never a terminal's secrets, so each result's `terminal`
-    /// is left out (its slot, status and error stay; the run's slots name the terminals).
+    /// The starts as the file keeps them (`stored`).
     static func writeStarts(_ starts: [StartKey: StartEntry], now: Date, to url: URL) throws {
-        let kept = exported(starts, now: now).map { item -> RememberedRunStart in
-            var item = item
-            if var response = item.response {
-                response.results = response.results.map { RunSlotResult(slot: $0.slot, status: $0.status, error: $0.error) }
-                item.response = response
-            }
-            return item
-        }
+        let kept = exported(starts, now: now).map(stored)
         let restarts = kept.filter { $0.slot != nil }
         let file = StoredRunStarts(version: startsFormatVersion, savedAt: now, starts: kept.filter { $0.slot == nil },
                                    restarts: restarts.isEmpty ? nil : restarts)
         try PrivateFile.write(try BelfryJSON.encoder().encode(file), to: url)
+    }
+
+    /// A remembered start as the file keeps it: never a terminal's secrets, so each result's
+    /// `terminal` is left out (its slot, status and error stay; the run's slots name the
+    /// terminals), and never the arrangement or a slot's `command`.
+    static func stored(_ item: RememberedRunStart) -> RememberedRunStart {
+        var item = item
+        if var response = item.response {
+            response.results = response.results.map { RunSlotResult(slot: $0.slot, status: $0.status, error: $0.error) }
+            response.run = storedStatus(response.run)
+            item.response = response
+        }
+        item.restarted = item.restarted.map(storedStatus)
+        return item
+    }
+
+    private static func storedStatus(_ status: RunStatus) -> RunStatus {
+        var status = status
+        status.arrangement = nil
+        for index in status.slots.indices { status.slots[index].command = nil }
+        return status
     }
 
     private static func exported(_ starts: [StartKey: StartEntry], now: Date) -> [RememberedRunStart] {
@@ -352,9 +368,17 @@ extension RunStore {
         }
     }
 
-    private func forgetExpiredStarts() {
+    @discardableResult
+    private func forgetExpiredStarts() -> Bool {
         let cutoff = now().addingTimeInterval(-CreateRequestID.window)
+        let count = starts.count
         starts = starts.filter { _, entry in entry.task != nil || (entry.madeAt.map { $0 > cutoff } ?? false) }
+        return starts.count != count
+    }
+
+    /// Forgets expired starts and, when any was, writes the file without them.
+    func pruneExpiredStarts() {
+        if forgetExpiredStarts() { saveStartsLogging() }
     }
 
     /// Forgets the oldest remembered starts until there is room for one more; those under way stay.

@@ -132,7 +132,7 @@ import Testing
         let runs = try store(provider)
         let server = try await exitedServer(runs, provider)
         let empty = await refusal { try await runs.restart(projectID, slot: tabs[0].id, restart(nil, replaces: ""), for: local) }
-        #expect(empty?.status == 400)
+        #expect(empty?.status == 409 && empty?.body.reason == RunRefusal.Reason.slotMoved)
         let wrong = await refusal { try await runs.restart(projectID, slot: tabs[0].id, restart(nil, replaces: "nope"), for: local) }
         #expect(wrong?.status == 409 && wrong?.body.reason == RunRefusal.Reason.slotMoved)
         #expect(await provider.typed.count == 1)
@@ -148,6 +148,29 @@ import Testing
         #expect(retryExited?.body.reason == RunRefusal.Reason.slotMoved)
         #expect(await provider.typed.count == 2)
         #expect(await provider.terminals().count == 3)
+    }
+
+    /// `replaces: ""` says the client read the slot empty.
+    @Test func aRestartNamingNoTerminalStartsAnEmptySlotOnce() async throws {
+        let provider = EchoProvider()
+        let runs = try store(provider)
+        let labels = [ProjectRuns.projectLabel: projectID.lowercased(), ProjectRuns.slotLabel: tabs[1].id]
+        let shell = try await provider.create(CreateTerminalRequest(labels: labels), for: Self.batty).terminal.id
+        let start = RunStartRequest(definition: RunDefinition(inline: project.json), commandsHash: ProjectRuns.commandsHash(for: project),
+                                    adopt: true)
+        let adopted = try await runs.start(projectID, start, for: local).run
+        #expect(adopted.slots.map(\.terminal) == [nil, shell])
+
+        let restarted = try await runs.restart(projectID, slot: tabs[0].id, restart(nil, replaces: ""), for: local)
+        let server = try #require(restarted.slots[0].terminal)
+        #expect(await provider.typed == ["make serve\n"])
+        let again = await refusal { try await runs.restart(projectID, slot: tabs[0].id, restart(nil, replaces: ""), for: local) }
+        #expect(again?.status == 409 && again?.body.reason == RunRefusal.Reason.slotMoved)
+        await provider.update(server) { $0.state = .exited(code: 0) }
+        let exited = await refusal { try await runs.restart(projectID, slot: tabs[0].id, restart(nil, replaces: ""), for: local) }
+        #expect(exited?.body.reason == RunRefusal.Reason.slotMoved)
+        #expect(await provider.typed.count == 1)
+        #expect(try await runs.status(projectID, for: local).slots[0].terminal == server)
     }
 
     // MARK: - Server restart and hand-off
@@ -166,7 +189,10 @@ import Testing
 
         let restarted = try store(provider, url: url)
         let repeated = try await restarted.restart(projectID, slot: tabs[0].id, restart("r1"), for: local)
-        #expect(try repeated == wire(first))
+        var fromDisk = try wire(first)
+        for index in fromDisk.slots.indices { fromDisk.slots[index].command = nil }
+        #expect(first.slots[0].command == "make serve")
+        #expect(repeated == fromDisk)
         #expect(await provider.typed.count == 2)
         #expect(await provider.terminals().count == 3)
     }

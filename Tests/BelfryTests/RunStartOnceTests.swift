@@ -40,10 +40,13 @@ private final class StartClock: Sendable {
         try BelfryJSON.decoder().decode(RunStartResponse.self, from: try BelfryJSON.encoder().encode(response))
     }
 
-    /// The answer as a restart reads it back from the file: no terminal, so no secrets.
+    /// The answer as a restart reads it back from the file: no terminal, so no secrets, and no
+    /// arrangement or commands.
     func fromDisk(_ response: RunStartResponse) throws -> RunStartResponse {
         var response = try wire(response)
         response.results = response.results.map { RunSlotResult(slot: $0.slot, status: $0.status, error: $0.error) }
+        response.run.arrangement = nil
+        for index in response.run.slots.indices { response.run.slots[index].command = nil }
         return response
     }
 
@@ -196,6 +199,46 @@ private final class StartClock: Sendable {
         #expect(try await runs.start(projectID, request("s1"), for: local) == first)
     }
 
+    /// Commands may hold secrets, and the arrangement is the client's: neither is written.
+    @Test func theStartsFileHoldsNoCommandsOrArrangement() async throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: RunStore.fileName)
+        let arrangement = #"{"layout":"arrangement-marker"}"#
+        var withArrangement = request("s1")
+        withArrangement.arrangement = arrangement
+        let runs = try store(EchoProvider(), url: url)
+        let first = try await runs.start(projectID, withArrangement, for: local)
+        #expect(first.run.arrangement == arrangement && first.run.slots.map(\.command) == ["make serve", "swift test", nil])
+        let text = try String(contentsOf: folder.appending(path: RunStore.startsFileName), encoding: .utf8)
+        #expect(!text.contains("make serve") && !text.contains("swift test") && !text.contains("arrangement-marker"))
+        #expect(try await runs.start(projectID, withArrangement, for: local) == first)
+
+        let fresh = EchoProvider()
+        let repeated = try await store(fresh, url: url).start(projectID, withArrangement, for: local)
+        #expect(try repeated == fromDisk(first))
+        #expect(repeated.run.arrangement == nil && repeated.run.slots.allSatisfy { $0.command == nil })
+        #expect(await fresh.typed.isEmpty)
+    }
+
+    @Test func anEndDropsExpiredStartsFromTheFile() async throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: RunStore.fileName)
+        let clock = StartClock()
+        let runs = try store(EchoProvider(), url: url, now: clock.now)
+        let first = try await runs.start(projectID, request("s1"), for: local)
+        let starts = folder.appending(path: RunStore.startsFileName)
+        func remembered() throws -> [String] {
+            let data = try #require(try PrivateFile.read(starts))
+            return try BelfryJSON.decoder().decode(StoredRunStarts.self, from: data).starts.map(\.requestID)
+        }
+        #expect(try remembered() == ["s1"])
+        clock.advance(CreateRequestID.window)
+        _ = try await runs.end(projectID, membersRevision: first.run.membersRevision, for: local)
+        #expect(try remembered().isEmpty)
+    }
+
     @Test func loadingDropsExpiredStartsFromTheFile() async throws {
         let folder = try folder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -222,8 +265,10 @@ private final class StartClock: Sendable {
         let starts = folder.appending(path: RunStore.startsFileName)
         try PrivateFile.write(try BelfryJSON.encoder().encode(StoredRunStarts(version: 1, savedAt: Date(), starts: [old])), to: starts)
         #expect(try String(contentsOf: starts, encoding: .utf8).contains(secret))
+        #expect(try String(contentsOf: starts, encoding: .utf8).contains("make serve"))
         _ = try store(EchoProvider(), url: url)
         #expect(try !String(contentsOf: starts, encoding: .utf8).contains(secret))
+        #expect(try !String(contentsOf: starts, encoding: .utf8).contains("make serve"))
     }
 
     @Test func aStartCutOffWhileCreatingIsRefusedAfterARestart() async throws {

@@ -188,7 +188,26 @@ actor EchoProvider: LocalPTYProvider {
         reportsEnding = reported
     }
 
-    func endingTerminals() async -> Set<String> { reportsEnding ? ending : [] }
+    /// Runs at the start of an `endingTerminals` after `skippedEndingQueries` more: an ordering seam for tests.
+    private var beforeEndingQuery: (@Sendable () async -> Void)?
+    private var skippedEndingQueries = 0
+
+    func runBeforeEndingQuery(skipping: Int = 0, _ body: @escaping @Sendable () async -> Void) {
+        skippedEndingQueries = skipping
+        beforeEndingQuery = body
+    }
+
+    func endingTerminals() async -> Set<String> {
+        if let body = beforeEndingQuery {
+            if skippedEndingQueries > 0 {
+                skippedEndingQueries -= 1
+            } else {
+                beforeEndingQuery = nil
+                await body()
+            }
+        }
+        return reportsEnding ? ending : []
+    }
 
     func finishEnding() async {
         let ids = ending

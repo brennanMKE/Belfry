@@ -294,6 +294,53 @@ import Testing
         #expect(plain.started && !plain.adopted)
     }
 
+    /// Issue 0253: a terminal being ended can't join the next run, though it keeps its labels.
+    @Test(arguments: [true, false]) func terminalsBeingEndedCantJoinTheNextRun(reported: Bool) async throws {
+        let provider = EchoProvider()
+        await provider.setSlowExits(true, reported: reported)
+        let runs = try store(provider)
+        let first = try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local).run
+        let old = first.slots.compactMap(\.terminal).sorted()
+        _ = try await runs.end(projectID, membersRevision: first.membersRevision, for: local)
+        let next = try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local).run
+        #expect(next.id != first.id)
+        let refused = await refusal { try await runs.addMembers(projectID, RunMembersRequest(terminals: old), for: local) }
+        #expect(refused?.code == BelfryErrorCode.conflict && refused?.reason == RunRefusal.Reason.notRunning && refused?.terminals == old)
+
+        // One ended by itself (DELETE /v1/terminals/{id}), not by an end.
+        let labels = [ProjectRuns.projectLabel: projectID.lowercased(), ProjectRuns.slotLabel: tabs[0].id]
+        let single = try await provider.create(CreateTerminalRequest(labels: labels), for: Self.batty).terminal.id
+        try await provider.terminate(single, by: Self.batty)
+        let alone = await refusal { try await runs.addMembers(projectID, RunMembersRequest(terminals: [single]), for: local) }
+        if reported {
+            #expect(alone?.reason == RunRefusal.Reason.notRunning && alone?.terminals == [single])
+        } else {
+            #expect(alone == nil)
+        }
+        let status = try await runs.status(projectID, for: local)
+        #expect(Set(status.slots.compactMap(\.terminal)).isDisjoint(with: old))
+        #expect(status.membersRevision == next.membersRevision + (reported ? 0 : 1))
+    }
+
+    /// Issue 0253: a terminal that ends while a start reads the terminals is never adopted, whether
+    /// it finished before the list or between the list and the provider's word on ending.
+    @Test(arguments: [0, 1]) func aTerminalEndingWhileAStartReadsIsNotAdopted(skipping: Int) async throws {
+        let provider = EchoProvider()
+        await provider.setSlowExits(true)
+        let runs = try store(provider)
+        var made: [String] = []
+        for tab in tabs.prefix(2) {
+            let labels = [ProjectRuns.projectLabel: projectID.lowercased(), ProjectRuns.slotLabel: tab.id]
+            made.append(try await provider.create(CreateTerminalRequest(labels: labels), for: Self.batty).terminal.id)
+        }
+        try await provider.terminate(made[0], by: Self.batty)
+        await provider.runBeforeEndingQuery(skipping: skipping) { await provider.finishEnding() }
+        let started = try await runs.start(projectID, RunStartRequest(definition: inline, commandsHash: hash, adopt: true), for: local)
+        #expect(started.started && started.adopted)
+        #expect(started.run.slots.compactMap(\.terminal) == [made[1]])
+        #expect(await provider.info(made[0])?.state == .exited(code: 0))
+    }
+
     @Test func terminalsJoinByTheirRunLabelOrTheMembersRoute() async throws {
         let provider = EchoProvider()
         let runs = try store(provider)
