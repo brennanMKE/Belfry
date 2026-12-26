@@ -218,3 +218,19 @@ struct TestServerRestartTests {
         #expect(FileManager.default.fileExists(atPath: home.path))
     }
 }
+
+/// Issue 0255: only a test server writes `test-server.json` and the key in it. A real host that
+/// runs, serves a terminal and stops as a restart would leaves none anywhere in its data.
+@Suite struct TestServerRecordScopeTests {
+    @Test func aRealHostNeverWritesATestServerRecord() async throws {
+        let folder = try RunningHost.makeFolder()
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let running = try await RunningHost.start(RunningHost.configuration(folder: folder), folder: folder)
+        _ = try await running.host.provider.create(CreateTerminalRequest(), for: .local("record-scope"))
+        try await running.shutdown(endingTerminals: false)
+        await RunningHost.endTerminals(running.host.provider)
+        let names = FileManager.default.enumerator(atPath: folder)?.compactMap { ($0 as? String).map { URL(fileURLWithPath: $0).lastPathComponent } } ?? []
+        #expect(!names.isEmpty)
+        #expect(!names.contains(TestServerRecord.fileName))
+    }
+}
