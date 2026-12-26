@@ -210,6 +210,9 @@ public protocol PTYProvider: Sendable {
     /// True when terminals carry `TerminalInfo.number`, so the server advertises
     /// `ServerCapability.terminalNumbers`. The default is false.
     var numbersTerminals: Bool { get }
+    /// True when ended terminals carry `TerminalInfo.endedAt`, so the server advertises
+    /// `ServerCapability.terminalsEndedAt`. The default is false.
+    var reportsEndTimes: Bool { get }
     /// True when `create` types `CreateTerminalRequest.input`, so the server advertises
     /// `ServerCapability.terminalsInput`; otherwise the server refuses a create with `input`.
     /// The default is false.
@@ -278,6 +281,8 @@ extension PTYProvider {
     public var releasesControl: Bool { false }
 
     public var numbersTerminals: Bool { false }
+
+    public var reportsEndTimes: Bool { false }
 
     public var typesInput: Bool { false }
 

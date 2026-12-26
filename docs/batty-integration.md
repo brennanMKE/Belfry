@@ -424,7 +424,7 @@ with the `KeyPin` of a server this Mac paired with (or pair with it); the TLS ha
 | `GET /v1/runs`, `/v1/projects/{id}/run[...]` | running Projects (issue 0186); see "Running Projects" |
 | `POST /v1/terminals/status` with `{"ids": [...]}` | `200 {"terminals": [TerminalRecordStatus]}`, one per id in order; `400` past 256 ids |
 
-An exited terminal stays listed (state `exited(code)`) until it is forgotten or evicted: providers keep a bounded number of ended records and evict the oldest (see "Limits"). The list lives in the serving process: a restart of the server loses it, so a client that finds an id gone from the list (`404`, including on `forget`) should treat it as forgotten. A server with `ServerCapability.terminalRecords` (belfry-host since issue 0097) also keeps a record of each terminal on disk, which `GET /v1/terminals/{id}` reads after a restart: see "Terminal status and records".
+An exited terminal stays listed (state `exited(code)`, and `endedAt` from a server with `terminals.endedAt`, issue 0258) until it is forgotten or evicted: providers keep a bounded number of ended records and evict the oldest (see "Limits"). The list lives in the serving process: a restart of the server loses it, so a client that finds an id gone from the list (`404`, including on `forget`) should treat it as forgotten. A server with `ServerCapability.terminalRecords` (belfry-host since issue 0097) also keeps a record of each terminal on disk, which `GET /v1/terminals/{id}` reads after a restart: see "Terminal status and records".
 
 Errors: JSON `ErrorBody { error, code }` with `400` (invalid body, labels or filter;
 `PTYProviderError.invalidRequest`), `404` (no such terminal, or one this device may not see),
@@ -4169,3 +4169,10 @@ could carry unchanged.
   another client. A server without `stream.ifUncontrolled` is refused (exit 1) before attaching. New
   API: `ExitCode.controlled`, `LocalTierClient.attachIfUncontrolled(_:secret:)`,
   `LocalTierControlled`. Wire: unchanged, so it works against any server from issue 0078 on.
+- 2026-12-25 (#0258): **`TerminalInfo.endedAt`**: when the terminal's process ended, the same time as
+  `TerminalRecord.endedAt`, kept across hand-offs; absent while it runs. New capability
+  `terminals.endedAt` (`ServerCapability.terminalsEndedAt`). An ended terminal from a server
+  without it has no `endedAt`: read `state` to know whether it ended, and
+  `GET /v1/terminals/{id}` (`TerminalRecordStatus.endedAt`) for the time. New API:
+  `PTYProvider.reportsEndTimes` (default false). Wire: additive. **Batty changes:** show how long
+  ago an agent ended from `endedAt`.

@@ -94,12 +94,12 @@ public struct TerminalRecord: Codable, Sendable, Equatable, Identifiable {
         self.outputOffset = outputOffset
     }
 
-    /// The record of a terminal as the server lists it; `exited` without `endedAt`.
+    /// The record of a terminal as the server lists it.
     public init(_ info: TerminalInfo, outputOffset: UInt64? = nil) {
         var code: Int32?
         if case .exited(let exit) = info.state { code = exit }
         self.init(id: info.id, title: info.title, labels: info.labels, creator: info.creator, kind: info.kind,
-                  purpose: info.purpose, createdAt: info.createdAt, state: code == nil ? .running : .exited,
+                  purpose: info.purpose, createdAt: info.createdAt, state: code == nil ? .running : .exited, endedAt: info.endedAt,
                   exitCode: code, outputOffset: outputOffset, client: info.client, tags: info.tags,
                   description: info.description, lastControlledAt: info.lastControlledAt,
                   lastOutputAt: info.lastOutputAt, lastInputAt: info.lastInputAt, lastControlledBy: info.lastControlledBy,

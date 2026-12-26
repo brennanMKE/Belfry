@@ -412,6 +412,7 @@ public struct BelfryServer: Sendable {
                ServerCapability.terminalTags, ServerCapability.terminalClient, ServerCapability.terminalDescription]
             + (provider.keepsTerminalRecords ? [ServerCapability.terminalRecords] : [])
             + (provider.numbersTerminals ? [ServerCapability.terminalNumbers] : [])
+            + (provider.reportsEndTimes ? [ServerCapability.terminalsEndedAt] : [])
             + (provider.releasesControl ? [ServerCapability.terminalRelease] : [])
             + [ServerCapability.openLink, ServerCapability.clientRequests, ServerCapability.terminalsBatch,
                ServerCapability.terminalsCreateOnce]

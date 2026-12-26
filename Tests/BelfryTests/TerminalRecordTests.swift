@@ -292,6 +292,10 @@ private func mode(_ path: String) -> mode_t {
         #expect(exitedRecord.state == .exited && exitedRecord.exitCode == 3 && exitedRecord.signal == nil)
         #expect(exitedRecord.endedAt != nil && (exitedRecord.outputOffset ?? 0) > 0)
         let exited = await status(exits.terminal.id, provider)
+        // The list says when it ended, as its record does (issue 0258); the running ones don't.
+        let listed = await provider.terminals()
+        #expect(listed.first { $0.id == exits.terminal.id }?.endedAt == exitedRecord.endedAt)
+        #expect(listed.filter { $0.state == .running }.count == 2 && listed.filter { $0.endedAt != nil }.count == 1)
         #expect(exited.state == .exited && exited.exitCode == 3 && exited.terminal != nil)
 
         let killedStream = try await provider.attach(killed.terminal.id, role: .observer, for: client)
@@ -319,6 +323,18 @@ private func mode(_ path: String) -> mode_t {
         await waitForExit(survivorStream, provider)
     }
 
+    @Test func anEndTimeIsOptionalOnTheWireAndHasACapability() throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        var info = TerminalInfo(id: "t1", title: "sh", createdAt: at, columns: 80, rows: 24)
+        #expect(!String(decoding: try BelfryJSON.encoder().encode(info), as: UTF8.self).contains("endedAt"))
+        info.state = .exited(code: 0)
+        info.endedAt = at.addingTimeInterval(60)
+        let decoded = try BelfryJSON.decoder().decode(TerminalInfo.self, from: BelfryJSON.encoder().encode(info))
+        #expect(decoded == info && TerminalRecord(info).endedAt == info.endedAt)
+        #expect(BelfryServer.features(of: makeProvider(try TerminalRecordStore(records: []))).contains(ServerCapability.terminalsEndedAt))
+        #expect(!BelfryServer.features(of: EchoProvider()).contains(ServerCapability.terminalsEndedAt))
+    }
+
     @Test func aRecordsFileIsReadByTheNextImageAfterAHandOff() async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -340,6 +356,15 @@ private func mode(_ path: String) -> mode_t {
         // An image before 0097 sent no end time; the record on disk still has it.
         let adopted = await status(created.terminal.id, restored)
         #expect(adopted.state == .exited && adopted.endedAt == endedAt)
+        let ended = try #require(await provider.terminals().first?.endedAt)
+        let kept = makeProvider(try TerminalRecordStore(url: url))
+        _ = await kept.adopt(state)
+        #expect(await kept.terminals().first?.endedAt == ended)
+        // An image before 0258 handed off a terminal without it.
+        old.terminals[0].info.endedAt = nil
+        let older = makeProvider(try TerminalRecordStore(url: url))
+        _ = await older.adopt(old)
+        #expect(await older.terminals().first?.endedAt == endedAt)
         await provider.cancelHandoff()
     }
 }

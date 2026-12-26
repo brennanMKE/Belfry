@@ -155,8 +155,7 @@ public actor ShellProvider: LocalPTYProvider {
         var ending: Task<Void, Never>?
         /// Order of exit, for evicting the oldest ended first.
         var endedOrder: Int?
-        /// When it exited, and the signal that ended it, for its record.
-        var endedAt: Date?
+        /// The signal that ended it, for its record.
         var exitSignal: Int32?
         /// The output and input times last written to its record.
         var recordedOutputAt: Date?
@@ -350,6 +349,8 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     public nonisolated var numbersTerminals: Bool { true }
+
+    public nonisolated var reportsEndTimes: Bool { true }
 
     public nonisolated var releasesControl: Bool { true }
 
@@ -642,7 +643,6 @@ public actor ShellProvider: LocalPTYProvider {
     private func saveRecord(_ id: String) {
         guard let store = configuration.records, var session = sessions[id] else { return }
         var record = TerminalRecord(session.info, outputOffset: session.outputOffset)
-        record.endedAt = session.endedAt
         record.signal = session.exitSignal
         do {
             try store.save(record)
@@ -831,7 +831,7 @@ public actor ShellProvider: LocalPTYProvider {
                                                  scrollback: session.scrollback, trimmed: session.trimmed,
                                                  outputOffset: session.outputOffset, grid: session.grid,
                                                  endedOrder: session.endedOrder, terminating: running && session.ending != nil,
-                                                 endedAt: session.endedAt, signal: session.exitSignal)
+                                                 endedAt: session.info.endedAt, signal: session.exitSignal)
             terminal.modes = session.modes
             let progress = session.inputLedger.all
             terminal.inputProgress = progress.isEmpty ? nil : progress
@@ -931,7 +931,7 @@ public actor ShellProvider: LocalPTYProvider {
             session.inputLedger = InputLedger(terminal.inputProgress ?? [:])
             session.outputOffset = terminal.outputOffset ?? UInt64(terminal.scrollback.count)
             session.endedOrder = endedOrder
-            session.endedAt = info.state == .running ? nil : (endedAt ?? Date())
+            session.info.endedAt = info.state == .running ? nil : (endedAt ?? Date())
             session.exitSignal = terminal.signal ?? kept?.signal
             start(session)
             if let process {
@@ -1132,7 +1132,7 @@ public actor ShellProvider: LocalPTYProvider {
                 notify = true
             }
         case .exited(let code, let signal):
-            session.endedAt = Date()
+            session.info.endedAt = Date()
             session.exitSignal = signal
             session.ending?.cancel()
             session.ending = nil

@@ -146,6 +146,8 @@ public enum ServerCapability {
     /// frame (`TerminalMetadata.description` / `descriptionCleared`) and kept in records (issue
     /// 0110). A server without it ignores the create's `description` and answers the PATCH 404.
     public static let terminalDescription = "terminals.description"
+    /// Ended terminals carry `TerminalInfo.endedAt` (issue 0258).
+    public static let terminalsEndedAt = "terminals.endedAt"
     /// Terminals carry `TerminalInfo.number`, and their shells `BELFRY_TERMINAL_NUMBER` (issue 0143).
     public static let terminalNumbers = "terminals.numbers"
     /// A local client can end a terminal's controller stream (`BelfryLocalPaths.release`), which
@@ -450,6 +452,10 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// (`InputNotTyped.reason`). Set once, kept while the terminal is listed and across
     /// hand-offs. Nil when the input was typed, when there was none, and from older servers.
     public var inputNotTyped: InputNotTyped?
+    /// When its process ended (issue 0258), the same time as `TerminalRecord.endedAt`; kept
+    /// across hand-offs. Nil while it runs, and from servers without
+    /// `ServerCapability.terminalsEndedAt`: `state` says whether it ended.
+    public var endedAt: Date?
 
     /// At most this many bytes of UTF-8 in `executable`.
     public static let maxExecutableBytes = 1024
@@ -482,7 +488,9 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
                 foregroundPid: Int32? = nil, lastControlledAt: Date? = nil, number: Int? = nil,
                 lastControlledBy: TerminalCreator? = nil, parent: String? = nil, executable: String? = nil,
-                controllerStream: String? = nil, lastControllerStream: String? = nil, inputNotTyped: InputNotTyped? = nil) {
+                controllerStream: String? = nil, lastControllerStream: String? = nil, inputNotTyped: InputNotTyped? = nil,
+                endedAt: Date? = nil) {
+        self.endedAt = endedAt
         self.executable = executable
         self.inputNotTyped = inputNotTyped
         self.controllerStream = controllerStream
@@ -550,7 +558,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
         case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt, number, lastControlledBy
-        case parent, executable, controllerStream, lastControllerStream, inputNotTyped
+        case parent, executable, controllerStream, lastControllerStream, inputNotTyped, endedAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -595,6 +603,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         controllerStream = try c.decodeIfPresent(String.self, forKey: .controllerStream)
         lastControllerStream = try c.decodeIfPresent(String.self, forKey: .lastControllerStream)
         inputNotTyped = try c.decodeIfPresent(InputNotTyped.self, forKey: .inputNotTyped)
+        endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -637,6 +646,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(controllerStream, forKey: .controllerStream)
         try c.encodeIfPresent(lastControllerStream, forKey: .lastControllerStream)
         try c.encodeIfPresent(inputNotTyped, forKey: .inputNotTyped)
+        try c.encodeIfPresent(endedAt, forKey: .endedAt)
     }
 }
 
