@@ -29,6 +29,23 @@
         <h1>Changelog</h1>
         <p class="lede">What changed in each release. Numbers in parentheses are entries in the project's issue tracker.</p>
 
+        <article class="release" id="v0-4-5">
+            <h2>0.4.5 <span class="badge">2026-12-26</span></h2>
+            <p>Apps can follow the terminal list as it changes, and scripts can type without taking control from you.</p>
+
+            <h3>New</h3>
+            <ul>
+                <li><strong>Type only when nobody else has control.</strong> <code>belfry send --if-uncontrolled</code> types nothing when another client controls the terminal, leaves that client in control and exits 5. With <code>--json</code> it names who has control. (0257, 0262)</li>
+                <li><strong>The terminal list is pushed.</strong> An app can subscribe to the list and get it again after each change, instead of asking every minute. Each list says when it was read and in what order, and an app can also ask for updates when only the last output or input times changed. <code>belfry data terminals</code> prints it. (0259, 0261)</li>
+                <li><strong>When a terminal ended.</strong> Terminals that have ended say when, also after an in-place update. (0258)</li>
+            </ul>
+
+            <h3>Changed</h3>
+            <ul>
+                <li>Giving a device a permission that shows it more terminals now closes its data connections, so that it reconnects and gets the wider list. (0259)</li>
+            </ul>
+        </article>
+
         <article class="release" id="v0-4-4">
             <h2>0.4.4 <span class="badge">2026-12-25</span></h2>
             <p>Safer ending and restarting of Projects, and test servers that can restart. 0.4.3 was tagged but not released: it didn't build for Linux. 0.4.4 is 0.4.3 with that fixed.</p>
