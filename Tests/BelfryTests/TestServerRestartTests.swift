@@ -138,7 +138,8 @@ struct TestServerRestartTests {
         server.stop()
         #expect(server.process.terminationStatus == 0)
         try await awaitExit(of: cat, "the device's shell's exit")
-        #expect(await server.lines.text.contains("kept \(first.home)"))
+        // The exit can come before the reader has taken the last stderr line.
+        try await server.lines.wait("the kept home") { $0.contains { $0.contains("kept \(first.home)") } }
         #expect(FileManager.default.fileExists(atPath: TestServerRecord.url(in: home).path))
 
         // Cut off while creating, as a server that stopped mid-start leaves them.
