@@ -14,6 +14,9 @@ import Darwin
 @preconcurrency import Musl
 #endif
 import Foundation
+#if canImport(os)
+import os
+#endif
 
 /// `belfry-host test-server`'s flags (issue 0215).
 public struct TestServerOptions: Sendable, Equatable {
@@ -35,6 +38,12 @@ public struct TestServerOptions: Sendable, Equatable {
     /// `--resume HOME`: takes back the terminals a failed image of the test server in `HOME` left
     /// with its hand-off keeper, and serves on with its key, pairings and port (issue 0238).
     public var resume: URL?
+    /// `--restart HOME`: serves the test server whose home is `HOME` again after it stopped, with its
+    /// key, pairings, port and data and none of its terminals, as after a real restart (issue 0255).
+    public var restart: URL?
+    /// `--keep-home`: stopping keeps the home, for `--restart`, and leaves the terminals to end as a
+    /// real host's do when it exits (hung up).
+    public var keepsHome = false
     /// Set only by a hand-off's exec (issue 0238), as `HostOptions.adoptFD`.
     public var adoptFD: Int32?
     /// Set only by a hand-off's exec, as `HostOptions.handoffKeeper`.
@@ -70,6 +79,9 @@ public struct TestServerOptions: Sendable, Equatable {
                 options.failNextHandoff = failure
             case "--resume":
                 options.resume = URL(fileURLWithPath: (try value(argument) as NSString).expandingTildeInPath, isDirectory: true)
+            case "--restart":
+                options.restart = URL(fileURLWithPath: (try value(argument) as NSString).expandingTildeInPath, isDirectory: true)
+            case "--keep-home": options.keepsHome = true
             case Handoff.adoptFlag:
                 let text = try value(argument)
                 guard let fd = Int32(text), fd > 2 else { throw .badValue(argument, text) }
@@ -99,6 +111,10 @@ public struct TestServerOptions: Sendable, Equatable {
         if options.resume != nil, options.adoptFD == nil, let flag = makesHome.first {
             throw .instance("\(flag) makes a new server; --resume serves the one in its home as it was")
         }
+        if options.restart != nil, options.adoptFD == nil {
+            if let flag = makesHome.first { throw .instance("\(flag) makes a new server; --restart serves the one in its home again") }
+            if options.resume != nil { throw .instance("--restart and --resume don't go together") }
+        }
         return options
     }
 
@@ -123,11 +139,12 @@ public struct TestServerOptions: Sendable, Equatable {
             usage: \(host) test-server [--json] [--instance test-NAME] [--temp-dir DIR] [--pairing-seconds N] [--exit-with-stdin]
                    [--permissions LIST] [--devices N] [--fail-next-handoff crash|exit|hang]
                    \(host) test-server --resume HOME [--json] [--exit-with-stdin] [--fail-next-handoff crash|exit|hang]
+                   \(host) test-server --restart HOME [--json] [--exit-with-stdin] [--keep-home] [--fail-next-handoff ...]
                    (also `\(cli) test-server ...`)
 
             A throwaway server for automated tests: a new temporary home, the paired-device API on a free
-            127.0.0.1 port, no Bonjour, no web UI, a software key kept only in memory (never the Keychain
-            or the Secure Enclave), an instance of its own, and one pairing window opened at start whose
+            127.0.0.1 port, no Bonjour, no web UI, a software key made in memory (never the Keychain
+            or the Secure Enclave; kept in its home for --restart), an instance of its own, and one pairing window opened at start whose
             PINs are printed. It holds nothing of the user's, so agents may run it. When ready it prints one
             line (with --json, one JSON object: address, url, port, pin, socket, pid, instance, home,
             pairingCode, pairingCodes, pairingExpiresAt, variant, version, permissions); pairing events go
@@ -137,7 +154,7 @@ public struct TestServerOptions: Sendable, Equatable {
               BELFRY_CLIENT_HOME=$(mktemp -d) \(cli) hosts pair <address> --pin <pairingCode> --key-pin <pin>
 
             It stops on SIGTERM, SIGINT or SIGHUP (and stdin's end with --exit-with-stdin): it ends its
-            terminals and deletes its home.
+            terminals and deletes its home (with --keep-home it keeps it; see restarting below).
 
             It can be handed off (`\(cli) handoff --socket <socket>`): the same pid execs the binary again
             and keeps its terminals, key, pairings, port and home, and prints its ready line again with
@@ -147,6 +164,13 @@ public struct TestServerOptions: Sendable, Equatable {
             --resume <its home> (the ready line's home), which takes the terminals back and serves the
             same key, pairings and port; its ready line has takeBacks one higher. A home nobody resumes
             stays until the keeper gives up (10 minutes; its shells then end): delete it then.
+
+            It can be restarted as a real server is (crash, reboot): stop it so that its home stays
+            (SIGKILL, or SIGTERM when it was started with --keep-home: it exits as a real host does, its
+            shells hung up, and keeps the home), then start it with --restart <its home>. It serves the same key, pairings, port and
+            data (Projects, runs, remembered run starts) with none of the terminals; its ready line has
+            restarts one higher and lastStart "restart". Its key is kept for this in the home's
+            test-server.json (0600), deleted with the home.
 
               --json               print the ready line as JSON
               --instance test-NAME its instance name (default test-<random>); refused if it is taken
@@ -165,6 +189,11 @@ public struct TestServerOptions: Sendable, Equatable {
               --resume HOME        take back the terminals of the test server whose home is HOME after a
                                    failed image, and serve on as it; only with --json, --exit-with-stdin
                                    and --fail-next-handoff
+              --keep-home          stopping keeps the home (delete it yourself) and hangs up the terminals
+                                   as a real host's exit does
+              --restart HOME       start the stopped test server whose home is HOME again, without its
+                                   terminals; only with --json, --exit-with-stdin, --keep-home and
+                                   --fail-next-handoff; keeps the home on stop when its first start did
             """
     }
 }
@@ -175,6 +204,7 @@ public enum TestServerError: Error, Equatable, CustomStringConvertible {
     case protectedFolder(String, protected: String)
     case home(String)
     case resume(String)
+    case restart(String)
 
     public var description: String {
         switch self {
@@ -186,6 +216,7 @@ public enum TestServerError: Error, Equatable, CustomStringConvertible {
             "\(folder) is in Belfry's data (\(protected)): a test server's home must be somewhere else"
         case .home(let why): "can't make the test server's home: \(why)"
         case .resume(let why): "can't serve on: \(why)"
+        case .restart(let why): "can't restart: \(why)"
         }
     }
 }
@@ -224,12 +255,82 @@ public struct TestServerReady: Codable, Sendable, Equatable {
     public var lastHandoff: HandoffOutcome?
     /// `ServerCapability.testServerHandoff` and later ones; nil from an older server.
     public var capabilities: [String]?
+    /// Restarts on this home (`--restart`, issue 0255), carried across hand-offs; nil from an older
+    /// server.
+    public var restarts: Int?
+    /// How this image began: `TestServerStart`'s values; nil from an older server.
+    public var lastStart: String?
+    /// Whether stopping keeps the home for `--restart` (`--keep-home`); nil from an older server.
+    public var keepsHome: Bool?
 
     /// One line, keys sorted, slashes as they are.
     public func jsonLine() throws -> Data {
         let encoder = BelfryJSON.encoder()
         encoder.outputFormatting.insert(.withoutEscapingSlashes)
         return try encoder.encode(self) + Data("\n".utf8)
+    }
+}
+
+/// `TestServerReady.lastStart`'s values (issue 0255).
+public enum TestServerStart {
+    /// A new home.
+    public static let start = "start"
+    /// `--restart`: a stopped server's home, without its terminals.
+    public static let restart = "restart"
+    /// An exec hand-off of the same pid.
+    public static let handoff = "handoff"
+    /// `--resume`: the terminals taken back from a hand-off keeper.
+    public static let resume = "resume"
+}
+
+/// `test-server.json` in a test server's home (issue 0255): what `--restart` needs to serve it
+/// again, its throwaway key included. Written (0600) each time it is ready; only a test server
+/// writes or reads one, and it goes with the home.
+struct TestServerRecord: Codable, Sendable {
+    static let fileName = "test-server.json"
+    static let formatVersion = 1
+
+    var version = TestServerRecord.formatVersion
+    var variant: String
+    var instance: String
+    var pid: Int32
+    /// `InMemoryDeviceKeyStore.handoffKey`.
+    var key: Data
+    var apiPort: UInt16
+    var pairingCodes: [String]
+    var pairingExpiresAt: Date?
+    /// `DevicePermissions.rawValue`.
+    var permissions: Int
+    var restarts: Int
+    var takeBacks: Int
+    var keepsHome: Bool
+
+    static func url(in home: URL) -> URL { home.appendingPathComponent(fileName) }
+
+    func write(in home: URL) throws {
+        try PrivateFile.write(try BelfryJSON.encoder().encode(self), to: Self.url(in: home))
+    }
+
+    /// The record in `home`: a regular file of this user's only it can read.
+    static func read(in home: URL) throws -> TestServerRecord {
+        let path = url(in: home).path
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            throw TestServerError.restart("\(home.path) has no \(fileName): it wasn't a test server's, or one from before \(BelfryVersion.string)")
+        }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
+            throw TestServerError.restart("\(path) isn't a file only this user can read")
+        }
+        do {
+            guard let data = try PrivateFile.read(url(in: home)) else { throw TestServerError.restart("\(path) is gone") }
+            let record = try BelfryJSON.decoder().decode(TestServerRecord.self, from: data)
+            guard record.version == formatVersion else { throw TestServerError.restart("\(path) is version \(record.version)") }
+            return record
+        } catch let error as TestServerError {
+            throw error
+        } catch {
+            throw TestServerError.restart("\(path) can't be read: \(error)")
+        }
     }
 }
 
@@ -252,6 +353,12 @@ public final class TestServer: Sendable {
     public let keyStore: InMemoryDeviceKeyStore
     /// What the device that pairs gets.
     public let permissions: DevicePermissions
+    /// Restarts on this home so far (issue 0255).
+    public let restarts: Int
+    /// Whether stopping keeps the home (`--keep-home`, or a first start's that did).
+    public let keepsHome: Bool
+    /// `TestServerStart`'s value for how this image began.
+    public let lastStart: String
 
     /// Checks `options`, makes the home and the host. The home is removed again when this throws.
     public convenience init(options: TestServerOptions, variant: BelfryVariant, registry: BelfryInstanceRegistry,
@@ -272,7 +379,7 @@ public final class TestServer: Sendable {
             try self.init(home: home, instance: instance, keyStore: InMemoryDeviceKeyStore(), port: 0,
                           codes: codes, openCodes: codes, window: options.pairingWindow,
                           permissions: options.permissions ?? .standard, instanceID: ServerInfo.makeInstanceID(),
-                          variant: variant, shell: shell)
+                          variant: variant, shell: shell, restarts: 0, keepsHome: options.keepsHome, lastStart: TestServerStart.start)
         } catch {
             try? FileManager.default.removeItem(at: home)
             throw error
@@ -305,12 +412,67 @@ public final class TestServer: Sendable {
                       port: carried.apiPort, codes: carried.pairingCodes, openCodes: left >= 1 ? open : [],
                       window: .milliseconds(Int(max(left, 1) * 1000)),
                       permissions: DevicePermissions(rawValue: carried.permissions),
-                      instanceID: state.instanceID ?? ServerInfo.makeInstanceID(), variant: variant, shell: shell)
+                      instanceID: state.instanceID ?? ServerInfo.makeInstanceID(), variant: variant, shell: shell,
+                      restarts: carried.restarts ?? 0, keepsHome: carried.keepsHome ?? false,
+                      lastStart: resuming == nil ? TestServerStart.handoff : TestServerStart.resume)
+    }
+
+    /// The test server whose home is `home`, stopped (issue 0255), served again as after a real
+    /// restart: the key, instance, port, pairing codes and permissions its record names, and the
+    /// data in its home; a new `instanceID` and no terminals. Refused while it still serves (its
+    /// socket answers) and while a hand-off keeper holds its terminals (`--resume` them).
+    convenience init(restarting home: URL, keepsHome: Bool, variant: BelfryVariant, registry: BelfryInstanceRegistry,
+                     shell: ShellProvider.Configuration = .currentUser()) throws {
+        try Self.checkResumable(home, registry: registry)
+        let home = URL(fileURLWithPath: Self.canonical(home.path), isDirectory: true)
+        let record = try TestServerRecord.read(in: home)
+        guard record.variant == variant.rawValue else {
+            throw TestServerError.restart("\(home.path) is a \(record.variant) test server's")
+        }
+        try Self.checkInstance(record.instance, registry: registry)
+        if Self.socketAnswers(BelfryVariant.socketPath(in: home)) {
+            throw TestServerError.restart("a test server still serves \(home.path) (pid \(record.pid)): stop it first")
+        }
+        if let folder = HandoffKeeper.folder(data: home, create: false), let keeper = HandoffKeeper.running(in: folder).first {
+            throw TestServerError.restart("hand-off keeper \(keeper) holds its terminals: take them back with --resume \(home.path)")
+        }
+        let paired = (try? FilePairedDeviceStore(url: home.appendingPathComponent("paired-devices.json")).all().count) ?? 0
+        let open = Array(record.pairingCodes.dropFirst(paired))
+        let left = record.pairingExpiresAt.map { $0.timeIntervalSinceNow } ?? 0
+        let key: InMemoryDeviceKeyStore
+        do {
+            key = try InMemoryDeviceKeyStore(handoffKey: record.key)
+        } catch {
+            throw TestServerError.restart("the key in \(TestServerRecord.fileName) can't be used: \(error)")
+        }
+        try self.init(home: home, instance: record.instance, keyStore: key, port: record.apiPort, codes: record.pairingCodes,
+                      openCodes: left >= 1 ? open : [], window: .milliseconds(Int(max(left, 1) * 1000)),
+                      permissions: DevicePermissions(rawValue: record.permissions), instanceID: ServerInfo.makeInstanceID(),
+                      variant: variant, shell: shell, restarts: record.restarts + 1, keepsHome: keepsHome || record.keepsHome,
+                      lastStart: TestServerStart.restart)
+        host.handoffs.takeBacks.withLock { $0 = record.takeBacks }
+    }
+
+    /// Whether something accepts connections on the Unix socket at `path`.
+    static func socketAnswers(_ path: String) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            buffer.copyBytes(from: bytes)
+        }
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 }
+        }
     }
 
     private init(home: URL, instance: String, keyStore: InMemoryDeviceKeyStore, port: UInt16, codes: [String], openCodes: [String],
                  window: Duration, permissions: DevicePermissions, instanceID: String, variant: BelfryVariant,
-                 shell: ShellProvider.Configuration) throws {
+                 shell: ShellProvider.Configuration, restarts: Int, keepsHome: Bool, lastStart: String) throws {
         let socket = BelfryVariant.socketPath(in: home)
         guard socket.utf8.count < 104 else {
             throw TestServerError.home("its socket path \(socket) is too long for a Unix socket; pass a shorter --temp-dir")
@@ -323,12 +485,16 @@ public final class TestServer: Sendable {
                        keyStore: keyStore, presetPIN: openCodes.first, pairedDevicePermissions: permissions,
                        presetPINs: Array(openCodes.dropFirst())),
             shell: shell, instanceID: instanceID, instance: instance, registry: nil, servesWeb: false)
-        configuration.testServer = TestServerSettings(pairingCodes: codes, permissions: permissions)
+        configuration.testServer = TestServerSettings(pairingCodes: codes, permissions: permissions, restarts: restarts,
+                                                      keepsHome: keepsHome)
         host = try BelfryHost(configuration: configuration)
         self.home = home
         self.instance = instance
         self.keyStore = keyStore
         self.permissions = permissions
+        self.restarts = restarts
+        self.keepsHome = keepsHome
+        self.lastStart = lastStart
         pairingCode = codes[0]
         pairingCodes = codes
     }
@@ -429,6 +595,12 @@ public final class TestServer: Sendable {
         let codes = pairingCodes
         let permissions = self.permissions.names
         let variant = host.configuration.variant
+        let restarts = self.restarts
+        let lastStart = self.lastStart
+        let keepsHome = self.keepsHome
+        let key = keyStore.handoffKey
+        let rawPermissions = self.permissions.rawValue
+        let homeURL = self.home
         try await host.run(onEvent: { event in
             switch event {
             case .ready(let ready):
@@ -445,7 +617,19 @@ public final class TestServer: Sendable {
                     line.handoffs = host.handoffs.count.withLock { $0 }
                     line.takeBacks = host.handoffs.takeBacks.withLock { $0 }
                     line.lastHandoff = host.handoffs.last.withLock { $0 }
-                    line.capabilities = [ServerCapability.testServerHandoff]
+                    line.capabilities = [ServerCapability.testServerHandoff, ServerCapability.testServerRestart]
+                    line.restarts = restarts
+                    line.lastStart = lastStart
+                    line.keepsHome = keepsHome
+                    // Before the ready line, so a caller that read it can stop and --restart at once.
+                    let record = TestServerRecord(variant: variant.rawValue, instance: instance, pid: getpid(), key: key, apiPort: port,
+                                                  pairingCodes: codes, pairingExpiresAt: expiresAt, permissions: rawPermissions,
+                                                  restarts: restarts, takeBacks: line.takeBacks ?? 0, keepsHome: keepsHome)
+                    do {
+                        try record.write(in: homeURL)
+                    } catch {
+                        Self.logger.error("can't write \(TestServerRecord.fileName, privacy: .public): \(String(describing: error), privacy: .public)")
+                    }
                     onEvent(.ready(line))
                 }
             case .pairing(let pairing):
@@ -472,6 +656,8 @@ public final class TestServer: Sendable {
             try? await provider.signal(terminal.id, SIGKILL, by: client)
         }
     }
+
+    static var logger: Logger { BelfryLogging.logger("TestServer") }
 
     /// Deletes the home and everything in it.
     public func removeHome() throws {
@@ -526,6 +712,10 @@ public enum TestServerMain {
                 handedOff = state
                 server = try TestServer(continuing: state, hostPID: taken.hostPID, resuming: resume, variant: variant,
                                         registry: registry, shell: shell)
+            } else if let restart = options.restart {
+                server = try TestServer(restarting: restart, keepsHome: options.keepsHome, variant: variant, registry: registry,
+                                        shell: shell)
+                FileHandle.standardError.write(Data("\(name): restarted on \(server.home.path) (restart \(server.restarts)); its terminals are gone\n".utf8))
             } else {
                 server = try TestServer(options: options, variant: variant, registry: registry, shell: shell)
             }
@@ -588,15 +778,21 @@ public enum TestServerMain {
             FileHandle.standardError.write(Data("\(name): hand-off failed: \(why); serving on\n".utf8))
             await server.host.provider.republish()
         }
-        await server.endTerminals()
-        do {
-            try server.removeHome()
-        } catch {
-            failure = (failure.map { $0 + "; " } ?? "") + "can't delete \(server.home.path): \(error)"
+        // Kept for --restart: it stops as a real host does, its shells hung up when it exits, so
+        // their records read lost after the restart.
+        if !server.keepsHome { await server.endTerminals() }
+        if !server.keepsHome {
+            do {
+                try server.removeHome()
+            } catch {
+                failure = (failure.map { $0 + "; " } ?? "") + "can't delete \(server.home.path): \(error)"
+            }
         }
         withExtendedLifetime(sources) {}
         if let failure { fail(name, failure, code: 1) }
-        FileHandle.standardError.write(Data("\(name): stopped; deleted \(server.home.path)\n".utf8))
+        let after = server.keepsHome ? "kept \(server.home.path) (start it again with --restart \(server.home.path))"
+            : "deleted \(server.home.path)"
+        FileHandle.standardError.write(Data("\(name): stopped; \(after)\n".utf8))
         exit(0)
     }
 
@@ -611,7 +807,7 @@ public enum TestServerMain {
               address      \(ready.address) (paired-device API, mutual TLS)
               key pin      \(ready.pin)
               socket       \(ready.socket)
-              home         \(ready.home) (deleted when it stops)
+              home         \(ready.home) (\(ready.keepsHome == true ? "kept" : "deleted") when it stops\(ready.lastStart == TestServerStart.restart ? "; restart \(ready.restarts ?? 0)" : ""))
               pairing code \(ready.pairingCode) (until \(expires))
             \(codes)\
               permissions  \(ready.permissions.map { $0.isEmpty ? "none" : $0.joined(separator: ",") } ?? "default") (the paired device's)

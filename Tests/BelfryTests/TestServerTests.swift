@@ -104,7 +104,7 @@ import Testing
         let object = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(Set(object.keys) == ["address", "url", "port", "pin", "socket", "pid", "instance", "home", "pairingCode",
                                      "pairingCodes", "pairingExpiresAt", "variant", "version", "permissions", "handoffs", "takeBacks",
-                                     "capabilities"])
+                                     "capabilities", "restarts", "lastStart", "keepsHome"])
         #expect(ready.permissions == ["controlOwn", "observeOthers", "logs"])
         #expect(ready.pairingCodes == [ready.pairingCode])
         #expect(object["pairingCodes"] as? [String] == [ready.pairingCode])

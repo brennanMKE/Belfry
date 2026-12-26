@@ -4090,6 +4090,20 @@ revision of https://github.com/brennanMKE/Belfry.
   Restart, when the host lists `projects.runs.restartSize`, send the Tab's `client`, `columns` and
   `rows`; show `RunSlot.folder` when present.
 
+- 2026-12-25 (#0255): **a test server can restart as a real server does**: start it with
+  `test-server --json --keep-home`, stop it with SIGTERM (it exits without ending its terminals
+  and keeps its home) or SIGKILL, and start it again with `test-server --json --restart <home>`. It
+  serves the same key, port, socket, instance, pairings and data (Projects, runs, terminal records,
+  remembered run starts and restarts) with none of the terminals: they read `lost`, runs whose
+  terminals are gone read `lost`, and a start or restart cut off by the stop answers `409
+  interrupted`. Its key is kept for this in `<home>/test-server.json` (0600), only by a test server.
+  New ready-line fields: `restarts`, `lastStart` (`start`, `restart`, `handoff`, `resume`) and
+  `keepsHome`; `capabilities` adds `testServer.restart` (`ServerCapability.testServerRestart`). New
+  API: `TestServerOptions.restart`, `.keepsHome`, `TestServerReady.restarts`, `.lastStart`,
+  `.keepsHome`, `TestServerStart`. Wire: additive. See "Restarting a test server" in
+  docs/agent-cli.md, which has a script. **Batty changes:** none required; to test a server
+  restart, use the sequence there and expect remote Tabs to read lost with the same address and pin.
+
 ## Later: multiplexed connection
 
 Batty's `docs/design/remote-views-belfry.md` proposes one multiplexed WebSocket per client and

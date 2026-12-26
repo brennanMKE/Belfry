@@ -464,6 +464,7 @@ test VM, CI on a shared Mac) need no person, no paired host and no shared state:
 belfry-beta test-server --json [--instance test-NAME] [--temp-dir DIR] [--pairing-seconds N] [--exit-with-stdin]
                                [--permissions LIST] [--devices N] [--fail-next-handoff crash|exit|hang]
 belfry-beta test-server --json --resume HOME [--exit-with-stdin] [--fail-next-handoff crash|exit|hang]
+belfry-beta test-server --json --restart HOME [--exit-with-stdin] [--keep-home] [--fail-next-handoff ...]
 ```
 
 `belfry test-server` and `belfry-beta test-server` become the `belfry-host` (`belfry-host-beta`)
@@ -476,8 +477,9 @@ beside them (exec, same pid), which runs `belfry-host test-server` itself. It:
   (`co.sstools.Belfry.beta`) folders, and every instance's data folder.
 - serves the paired-device API (mutual TLS) on `127.0.0.1`, port 0 (a free one), and nothing else:
   no Bonjour, no web UI, no `running.json` in the registry, so `belfry instances` doesn't list it.
-- uses a software P-256 key made in memory (`InMemoryDeviceKeyStore`): no key file, never the
-  Keychain or the Secure Enclave, no dialog, no login session needed.
+- uses a software P-256 key made in memory (`InMemoryDeviceKeyStore`): never the Keychain or the
+  Secure Enclave, no dialog, no login session needed. Its only copy on disk is in its own home's
+  `test-server.json` (0600), for `--restart` (issue 0255), and goes with the home.
 - has its own instance, `test-<8 hex>` by default. `--instance` must start with `test-`; one the
   registry knows (configured, built in, or with a folder) is refused, so prod, beta, alpha, gamma
   and every configured instance are out.
@@ -586,6 +588,66 @@ belfry-beta test-server --json --resume <home> [--exit-with-stdin] [--fail-next-
   same unnamed 0600 file in the home as every host's, and the keeper holds it while it waits. A
   normal host never writes its key into a state (only `InMemoryDeviceKeyStore` can give one) and
   refuses a state that holds one, adopting only the terminals in its header.
+
+### Restarting a test server (issue 0255)
+
+A hand-off keeps the terminals; a real restart (a crash, a reboot, `launchctl kickstart`) loses
+them and keeps the data. A test server can do that too, so a client's tests can check what it
+shows after a server restart. Its ready line lists `"testServer.restart"` in `capabilities` (absent
+from older servers).
+
+```
+belfry-beta test-server --json --keep-home [other first-start flags]   # SIGTERM keeps the home
+belfry-beta test-server --json --restart <home> [--exit-with-stdin] [--keep-home] [--fail-next-handoff ...]
+```
+
+- **Stopping so it can restart**: start it with `--keep-home` and send SIGTERM (or SIGINT, SIGHUP,
+  or stdin's end with `--exit-with-stdin`): it exits as a real host does, without ending its
+  terminals first (their shells are hung up when it exits, so their records stay `running` and
+  read `lost` after the restart), keeps its home and prints `stopped; kept <home>` on stderr. Or
+  kill it with SIGKILL, with or without `--keep-home`, as a crash: nothing deletes the home then.
+  Without `--keep-home`, SIGTERM still ends the terminals and deletes the home.
+- **Starting it again**: `--restart <home>` (the ready line's `home`) serves the same key (so
+  every client's key pin still accepts it), port, socket, instance, paired devices, pairing codes
+  not used yet (while the first window has time left) and data: Projects, runs, terminal records
+  and remembered run starts and restarts (`project-run-starts.json`). It has none of the
+  terminals, a new pid and a new `instanceID`, as a restarted host has. So, as after a real
+  restart: terminals that ran read `lost` (`terminals/status`), a run whose terminals are gone
+  reads `lost`, a repeated start or restart that had answered is answered from disk (results
+  without `terminal`), and one cut off after it may have created terminals answers `409` with
+  reason `interrupted`.
+- It refuses (exit 2, home untouched) a home that isn't a test server's (as `--resume`), one with
+  no `test-server.json` (an older server's), one whose server still serves (its socket answers:
+  stop it first) and one whose terminals a hand-off keeper holds (after a failed hand-off: use
+  `--resume`). `--instance`, `--temp-dir`, `--devices`, `--permissions`, `--pairing-seconds` and
+  `--resume` don't go with it. The restarted server keeps the home on stop when its first start
+  had `--keep-home` (or this one has it); otherwise SIGTERM deletes it.
+- **The ready line** gains `restarts` (restarts on this home so far: 0 on a first start, one
+  higher on each `--restart`, carried across hand-offs), `lastStart` (how this image began:
+  `start`, `restart`, `handoff` or `resume`) and `keepsHome`. A restart has `handoffs` 0 and no
+  `lastHandoff`; `takeBacks` carries on.
+- **The key** is kept for this in `<home>/test-server.json` (0600, the home is 0700), written
+  each time the server is ready, before its ready line, with the port, codes and permissions. Only
+  a test server writes or reads it, and it goes with the home. Every other host's key stays where
+  it was (key file, Keychain or Secure Enclave), and no other host reads this file.
+
+A restart test, as Batty's loop can script it (stdout gives one JSON ready line per image):
+
+```
+home_parent=$(mktemp -d /tmp/bt.XXXX)                  # short: the socket path must stay under 104 bytes
+client=$(mktemp -d /tmp/btc.XXXX)                       # the client's own store, not the user's
+belfry-beta test-server --json --keep-home --temp-dir "$home_parent" &   # ready line 1: restarts 0, lastStart "start"
+pid=$!                                                  # read home, address, pin, pairingCode, socket from it
+BELFRY_CLIENT_HOME=$client belfry-beta hosts pair <address> --pin <pairingCode> --key-pin <pin>
+# ... open remote Tabs, start a Project run with a requestID ...
+kill -TERM $pid; wait $pid                              # exit 0; stderr: "stopped; kept <home>"
+                                                        # (or kill -KILL $pid for a crash)
+belfry-beta test-server --json --restart <home> &       # ready line: restarts 1, lastStart "restart",
+pid=$!                                                  # same address, pin, socket and home
+# ... check the Tabs read lost, the run reads lost, a repeated start answers or says interrupted ...
+kill -TERM $pid; wait $pid                              # keeps the home again (its first start had --keep-home)
+rm -rf "$home_parent" "$client"                         # the home is inside $home_parent
+```
 
 ## Instances (issue 0096)
 

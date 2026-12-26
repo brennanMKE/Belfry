@@ -37,7 +37,7 @@ import Testing
         #expect(carried.apiPort == running.ready.port)
         #expect(carried.home == running.ready.home && carried.instance == running.ready.instance)
         #expect(carried.pairingCodes == running.ready.pairingCodes)
-        #expect(running.ready.capabilities == [ServerCapability.testServerHandoff])
+        #expect(running.ready.capabilities == [ServerCapability.testServerHandoff, ServerCapability.testServerRestart])
         #expect(running.ready.handoffs == 0 && running.ready.takeBacks == 0 && running.ready.lastHandoff == nil)
         try await running.shutdown()
     }
@@ -297,7 +297,7 @@ struct TestServerHandoffTests {
         defer { server.stop() }
         let first = try await server.ready(1)
         defer { try? FileManager.default.removeItem(atPath: first.home) }
-        #expect(first.capabilities == [ServerCapability.testServerHandoff] && first.handoffs == 0 && first.takeBacks == 0)
+        #expect(first.capabilities == [ServerCapability.testServerHandoff, ServerCapability.testServerRestart] && first.handoffs == 0 && first.takeBacks == 0)
         let client = try await Client.pair(first)
         defer { try? FileManager.default.removeItem(at: client.folder) }
         let (before, device) = try await makeTerminals(first, client)

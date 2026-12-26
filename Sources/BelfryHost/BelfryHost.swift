@@ -531,7 +531,8 @@ public final class BelfryHost: Sendable {
               let port = reporter.listening.withLock({ $0?.apiPort }) else { return nil }
         return TestServerHandoff(key: store.handoffKey, home: configuration.data.path, instance: configuration.instance, apiPort: port,
                                  pairingCodes: settings.pairingCodes, pairingExpiresAt: await pairing?.windowExpiresAt,
-                                 permissions: settings.permissions.rawValue)
+                                 permissions: settings.permissions.rawValue, restarts: settings.restarts,
+                                 keepsHome: settings.keepsHome)
     }
 
     /// After `run` returned for an accepted hand-off: writes the state to an unlinked file, keeps
@@ -1038,6 +1039,10 @@ struct HostHandoffState: Codable, Sendable {
 struct TestServerSettings: Sendable {
     var pairingCodes: [String]
     var permissions: DevicePermissions
+    /// Restarts on its home so far (issue 0255).
+    var restarts = 0
+    /// Whether it keeps its home when it stops (`--keep-home`).
+    var keepsHome = false
 }
 
 /// A test server's part of a hand-off state (issue 0238): the in-memory key (so clients' pins
@@ -1053,6 +1058,9 @@ struct TestServerHandoff: Codable, Sendable {
     var pairingExpiresAt: Date?
     /// `DevicePermissions.rawValue`.
     var permissions: Int
+    /// Issue 0255; nil from images before it.
+    var restarts: Int?
+    var keepsHome: Bool?
 }
 
 /// The remembered run starts a hand-off carries (issue 0239), as `CreateAnswersHandoff` does.

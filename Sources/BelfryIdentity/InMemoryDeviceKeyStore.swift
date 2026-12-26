@@ -23,8 +23,9 @@ public struct InMemoryDeviceKeyStore: DeviceKeyStore {
         x963 = handoffKey
     }
 
-    /// The key's bytes, for a test server's hand-off state only (issue 0238): only this store,
-    /// whose key never outlives the server, has them to give. No other store offers its key.
+    /// The key's bytes, for a test server's hand-off state (issue 0238) and the record in its home
+    /// that `--restart` reads (issue 0255): only this store, whose key never outlives the test
+    /// server's home, has them to give. No other store offers its key.
     package var handoffKey: Data { x963 }
 
     public func loadOrCreate() throws(DeviceIdentity.Error) -> DeviceKey {

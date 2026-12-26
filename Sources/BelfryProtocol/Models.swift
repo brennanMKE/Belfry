@@ -195,6 +195,10 @@ public enum ServerCapability {
     /// terminals back (issue 0238). Listed in the test server's ready line (`capabilities`), not
     /// in `ServerInfo`.
     public static let testServerHandoff = "testServer.handoff"
+    /// A test server can be stopped and started again on its home (`test-server --restart HOME`,
+    /// issue 0255): the same key, pairings, port and data, none of its terminals, as after a real
+    /// restart. Listed in the test server's ready line, not in `ServerInfo`.
+    public static let testServerRestart = "testServer.restart"
 }
 
 extension ServerInfo {

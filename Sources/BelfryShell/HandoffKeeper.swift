@@ -133,6 +133,17 @@ public struct HandoffKeeper: Sendable, Equatable {
         }
     }
 
+    /// The pids of the keepers in `folder` that still run (issue 0255), without asking them anything.
+    public static func running(in folder: URL) -> [Int32] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.compactMap { name -> Int32? in
+            guard name.hasPrefix(socketPrefix), name.hasSuffix(socketSuffix),
+                  let pid = Int32(name.dropFirst(socketPrefix.count).dropLast(socketSuffix.count)), pid > 1,
+                  kill(pid, 0) == 0 else { return nil }
+            return pid
+        }.sorted()
+    }
+
     /// Takes the terminals from a keeper in `folder` whose host died, if there is one. A socket
     /// nobody listens on is removed; one whose keeper still serves a live host (it doesn't answer
     /// within `timeout`) is left alone. `notes` says what was found, for the log.
