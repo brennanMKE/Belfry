@@ -103,6 +103,7 @@ enum Format {
         if let by = terminal.lastControlledBy { lines.append("last controlled by: \(creator(by))") }
         if let stream = terminal.lastControllerStream { lines.append("last controller stream: \(oneLine(stream))") }
         if let parent = terminal.parent { lines.append("parent: \(oneLine(parent))") }
+        if let skipped = terminal.inputNotTyped { lines.append("input not typed: \(oneLine(skipped.reason)), \(skipped.bytes) bytes") }
         return lines.joined(separator: "\n") + "\n"
     }
 

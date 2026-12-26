@@ -35,10 +35,14 @@ public struct TerminalMetadata: Sendable, Hashable, Codable {
     /// True when the description was cleared; absent otherwise (issue 0110). Never set together
     /// with `description`.
     public var descriptionCleared: Bool?
+    /// Set when the server left the create's input untyped (issue 0242), as
+    /// `TerminalInfo.inputNotTyped` now shows it; sent once.
+    public var inputNotTyped: InputNotTyped?
 
     public init(title: String? = nil, workingDirectory: String? = nil, labels: [String: String]? = nil,
                 foregroundPid: Int32? = nil, tags: [String]? = nil, description: String? = nil,
-                descriptionCleared: Bool? = nil) {
+                descriptionCleared: Bool? = nil, inputNotTyped: InputNotTyped? = nil) {
+        self.inputNotTyped = inputNotTyped
         self.tags = tags
         self.description = description
         self.descriptionCleared = descriptionCleared

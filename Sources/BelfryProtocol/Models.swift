@@ -174,7 +174,9 @@ public enum ServerCapability {
     /// `CreateTerminalRequest.input` waits for the shell's line editor (it turns bracketed paste
     /// on) and goes a line at a time as a bracketed paste and a carriage return (issue 0242), so
     /// tabs are not completed and a long line is not cut. A shell that never turns bracketed paste
-    /// on gets keystrokes as before, with their limits. Listed with `terminalsInput`.
+    /// on gets keystrokes only when that is safe (`InputNotTyped.problem(with:)`); otherwise the
+    /// input is left untyped and `TerminalInfo.inputNotTyped` says why. Listed with
+    /// `terminalsInput`.
     public static let terminalsInputPaste = "terminals.input.paste"
     /// The local tier creates a terminal as the device that created the caller's terminal
     /// (`LocalCreateRequest.asParent`, issue 0208): `belfry create --as-parent`. The new
@@ -439,6 +441,11 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// Never the arguments. Cleaned with `TerminalInfo.cleanExecutable(_:)`. Nil from older
     /// servers and providers that don't know it.
     public var executable: String?
+    /// The create's `input` (or what was left of it) that the server didn't type (issue 0242):
+    /// the shell never turned bracketed paste on, and the text wasn't safe to type as keystrokes
+    /// (`InputNotTyped.reason`). Set once, kept while the terminal is listed and across
+    /// hand-offs. Nil when the input was typed, when there was none, and from older servers.
+    public var inputNotTyped: InputNotTyped?
 
     /// At most this many bytes of UTF-8 in `executable`.
     public static let maxExecutableBytes = 1024
@@ -471,8 +478,9 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
                 purpose: TerminalPurpose = .interactive, lastInputAt: Date? = nil, lastAttentionAt: Date? = nil,
                 foregroundPid: Int32? = nil, lastControlledAt: Date? = nil, number: Int? = nil,
                 lastControlledBy: TerminalCreator? = nil, parent: String? = nil, executable: String? = nil,
-                controllerStream: String? = nil, lastControllerStream: String? = nil) {
+                controllerStream: String? = nil, lastControllerStream: String? = nil, inputNotTyped: InputNotTyped? = nil) {
         self.executable = executable
+        self.inputNotTyped = inputNotTyped
         self.controllerStream = controllerStream
         self.lastControllerStream = lastControllerStream
         self.lastControlledAt = lastControlledAt
@@ -538,7 +546,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         case id, title, workingDirectory, command, pid, createdAt, lastOutputAt, columns, rows, pixelWidth, pixelHeight
         case controller, controlledBy, observerCount, state, creator, owner, labels, kind, controllerPolicy, attention, status, purpose
         case lastInputAt, lastAttentionAt, foregroundPid, client, tags, description, lastControlledAt, number, lastControlledBy
-        case parent, executable, controllerStream, lastControllerStream
+        case parent, executable, controllerStream, lastControllerStream, inputNotTyped
     }
 
     public init(from decoder: any Decoder) throws {
@@ -582,6 +590,7 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         executable = try c.decodeIfPresent(String.self, forKey: .executable)
         controllerStream = try c.decodeIfPresent(String.self, forKey: .controllerStream)
         lastControllerStream = try c.decodeIfPresent(String.self, forKey: .lastControllerStream)
+        inputNotTyped = try c.decodeIfPresent(InputNotTyped.self, forKey: .inputNotTyped)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -623,6 +632,46 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(executable, forKey: .executable)
         try c.encodeIfPresent(controllerStream, forKey: .controllerStream)
         try c.encodeIfPresent(lastControllerStream, forKey: .lastControllerStream)
+        try c.encodeIfPresent(inputNotTyped, forKey: .inputNotTyped)
+    }
+}
+
+/// A create's `input` the server left untyped (issue 0242), as `TerminalInfo.inputNotTyped`, a
+/// `metadata` frame and `RunSlot.inputNotTyped` show it. Typing waits for the shell to turn
+/// bracketed paste on; a shell that never does gets the text as keystrokes only when that is
+/// safe (`InputNotTyped.problem(with:)`), and otherwise nothing.
+public struct InputNotTyped: Codable, Sendable, Hashable {
+    /// Why: one of `Reason`; a client treats one it doesn't know as "not typed".
+    public var reason: String
+    /// The UTF-8 bytes left untyped.
+    public var bytes: Int
+
+    public init(reason: String, bytes: Int) {
+        self.reason = reason
+        self.bytes = bytes
+    }
+
+    public enum Reason {
+        /// A tab, which a line editor reading keystrokes would take as completion.
+        public static let tab = "tab"
+        /// Another control character (below 0x20 except `\n` and `\r`, or DEL 0x7F): a key such
+        /// as ^C, ^D, ^U or ESC would act rather than be typed.
+        public static let controlCharacter = "controlCharacter"
+        /// More than `maxKeystrokeBytes` in all: a terminal not yet reading keeps only about
+        /// 1,024 unread bytes (macOS), so the rest could be lost or cut.
+        public static let tooLong = "tooLong"
+    }
+
+    /// The most input typed as keystrokes, counting every byte including line ends.
+    public static let maxKeystrokeBytes = 1000
+
+    /// Why `input` can't be typed as keystrokes, or nil when it can: a tab first, then another
+    /// control character, then the length.
+    public static func problem(with input: some Collection<UInt8>) -> String? {
+        if input.contains(0x09) { return Reason.tab }
+        if input.contains(where: { ($0 < 0x20 && $0 != 0x0A && $0 != 0x0D) || $0 == 0x7F }) { return Reason.controlCharacter }
+        if input.count > maxKeystrokeBytes { return Reason.tooLong }
+        return nil
     }
 }
 
@@ -653,8 +702,9 @@ public struct CreateTerminalRequest: Codable, Sendable, Equatable {
     public var description: String?
     /// UTF-8 text the server writes to the PTY once, as if typed, when the shell is ready (issue
     /// 0185). With `ServerCapability.terminalsInputPaste`, each line goes as a bracketed paste
-    /// and a carriage return once the shell's line editor reads (issue 0242); otherwise, and when
-    /// the shell never turns bracketed paste on, as keystrokes. Never run in place of the shell,
+    /// and a carriage return once the shell's line editor reads (issue 0242); when the shell never
+    /// turns bracketed paste on, as keystrokes if `InputNotTyped.problem(with:)` finds nothing,
+    /// else not at all (`TerminalInfo.inputNotTyped`). Never run in place of the shell,
     /// and never logged. 1 to `maxInputBytes` bytes; include the newline to run it. Needs
     /// `ServerCapability.terminalsInput`.
     public var input: String?

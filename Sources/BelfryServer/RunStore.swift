@@ -795,7 +795,7 @@ public actor RunStore {
                                  exitCode: slot.live.exitCode, title: title, controller: info?.controller,
                                  controlledBy: info?.controlledBy, lastControlledAt: info?.lastControlledAt ?? record?.lastControlledAt,
                                  lastControlledBy: info?.lastControlledBy ?? record?.lastControlledBy,
-                                 creator: info?.creator ?? record?.creator, command: command))
+                                 creator: info?.creator ?? record?.creator, command: command, inputNotTyped: info?.inputNotTyped))
             if let info, info.state == .running, let name = info.controller {
                 let key = info.controlledBy.map { "\($0)" } ?? "name:\(name)"
                 if connections[key] == nil {

@@ -142,7 +142,7 @@ import Testing
         let script = try scriptFile()
         defer { unlink(script) }
         let created = try await provider.create(
-            CreateTerminalRequest(command: "exec perl '\(script)' 0", input: "echo a\tb\n"), for: client)
+            CreateTerminalRequest(command: "exec perl '\(script)' 0", input: "echo a b\n"), for: client)
         let attachment = try await provider.attach(created.id, role: .controller, for: client)
         let echo = TerminalInputTests.Echo()
         try await read(attachment, into: echo) { $0 == "R" }
@@ -156,7 +156,107 @@ import Testing
         #expect(Self.shown(echo) == "Rx")
         clock.advance(by: .seconds(2))
         try await read(attachment, into: echo) { $0.hasSuffix("<LF>") }
-        #expect(Self.shown(echo) == "Rxecho a<TAB>b<LF>")
+        #expect(Self.shown(echo) == "Rxecho a b<LF>")
+        #expect(await provider.terminals().first?.inputNotTyped == nil)
+        try await provider.terminate(created.id, by: client)
+    }
+
+    @Test func theKeystrokeRule() {
+        #expect(InputNotTyped.problem(with: Data("echo a b\n".utf8)) == nil)
+        #expect(InputNotTyped.problem(with: Data("one\r\ntwo\rthree\n".utf8)) == nil)
+        #expect(InputNotTyped.problem(with: Data((String(repeating: "x", count: 999) + "\n").utf8)) == nil)
+        #expect(InputNotTyped.problem(with: Data((String(repeating: "x", count: 1000) + "\n").utf8)) == InputNotTyped.Reason.tooLong)
+        #expect(InputNotTyped.problem(with: Data("a\tb\n".utf8)) == InputNotTyped.Reason.tab)
+        #expect(InputNotTyped.problem(with: Data((String(repeating: "x", count: 2000) + "\t").utf8)) == InputNotTyped.Reason.tab)
+        for control: UInt8 in [0x00, 0x03, 0x04, 0x15, 0x1B, 0x7F] {
+            #expect(InputNotTyped.problem(with: Data([0x61, control, 0x0A])) == InputNotTyped.Reason.controlCharacter)
+        }
+        #expect(InputNotTyped.problem(with: Data("café ✓\n".utf8)) == nil)
+    }
+
+    /// Input that isn't safe as keystrokes is never typed when the program doesn't turn paste on:
+    /// the terminal says so in its info, a `metadata` frame and across a hand-off.
+    @Test(arguments: [("echo a\tb\n", InputNotTyped.Reason.tab), ("stop\u{3}\n", InputNotTyped.Reason.controlCharacter),
+                      (String(repeating: "y", count: 1000) + "\n", InputNotTyped.Reason.tooLong)])
+    func unsafeInputIsLeftUntypedAndReported(_ input: String, _ reason: String) async throws {
+        let clock = ManualDataClock()
+        let provider = makeProvider(clock)
+        let script = try scriptFile()
+        defer { unlink(script) }
+        let created = try await provider.create(CreateTerminalRequest(command: "exec perl '\(script)' 0", input: input), for: client)
+        let attachment = try await provider.attach(created.id, role: .controller, for: client)
+        let echo = TerminalInputTests.Echo()
+        try await read(attachment, into: echo) { $0 == "R" }
+        #expect(await clock.sleepers() == [.seconds(3)])
+        clock.advance(by: .seconds(3))
+        let expected = InputNotTyped(reason: reason, bytes: input.utf8.count)
+        try await TerminalInputTests().read(attachment, into: echo) { echo in
+            echo.frames.contains { if case .metadata(let change) = $0 { change.inputNotTyped != nil } else { false } }
+        }
+        #expect(echo.frames.contains(.metadata(TerminalMetadata(inputNotTyped: expected))))
+        #expect(await provider.terminals().first?.inputNotTyped == expected)
+        await attachment.receive(.input(Data("Z".utf8)))
+        try await read(attachment, into: echo) { $0.hasSuffix("Z") }
+        #expect(Self.shown(echo) == "RZ")
+
+        var state = await provider.prepareHandoff()
+        await attachment.detach()
+        #expect(state.terminals.first?.info.inputNotTyped == expected)
+        let fd = try #require(state.terminals[0].masterFD)
+        state.terminals[0].masterFD = dup(fd)
+        let next = makeProvider(clock)
+        #expect(await next.adopt(state).running == [created.id])
+        #expect(await next.terminals().first?.inputNotTyped == expected)
+        try await next.terminate(created.id, by: client)
+        await provider.cancelHandoff()
+    }
+
+    /// A program the shell runs that turns bracketed paste on (an editor, an agent, `ssh`) is not
+    /// the shell's line editor: the next line waits for the shell's own next prompt.
+    static let jobScript = #"""
+        use POSIX;
+        $| = 1;
+        $SIG{TTOU} = 'IGNORE';
+        system("stty raw -echo");
+        sub line { my $l = ""; while (sysread(STDIN, my $b, 1)) { return $l if $b eq "\r"; $l .= ($b eq "\e" ? "<ESC>" : $b); } return $l; }
+        print "R\e[?2004h";
+        print "[1:" . line() . "]";
+        pipe(my $r, my $w);
+        my $child = fork();
+        if ($child == 0) {
+            close $w;
+            setpgid(0, 0);
+            sysread($r, my $go, 1);
+            print "\e[?2004hC>";
+            my $s = "";
+            while (sysread(STDIN, my $b, 1)) { last if $b eq "q"; $s .= ($b eq "\e" ? "<ESC>" : $b); }
+            print "[c:$s]";
+            POSIX::_exit(0);
+        }
+        close $r;
+        setpgid($child, $child);
+        POSIX::tcsetpgrp(0, $child);
+        syswrite($w, "g");
+        waitpid($child, 0);
+        POSIX::tcsetpgrp(0, getpgrp());
+        print "P>\e[?2004h";
+        print "[2:" . line() . "]";
+        sysread(STDIN, my $b, 1);
+        """#
+
+    @Test func aProgramTheShellRunsGetsNoLineWhenItTurnsPasteOn() async throws {
+        let clock = ManualDataClock()
+        let provider = makeProvider(clock)
+        let path = NSTemporaryDirectory() + "belfry-job-\(UUID().uuidString.prefix(8)).pl"
+        try Self.jobScript.write(toFile: path, atomically: true, encoding: .utf8)
+        defer { unlink(path) }
+        let created = try await provider.create(CreateTerminalRequest(command: "exec perl '\(path)'", input: "one\ntwo\n"), for: client)
+        let attachment = try await provider.attach(created.id, role: .controller, for: client)
+        let echo = TerminalInputTests.Echo()
+        try await read(attachment, into: echo) { $0.hasSuffix("C>") }
+        await attachment.receive(.input(Data("q".utf8)))
+        try await read(attachment, into: echo) { $0.hasSuffix("[2:<ESC>[200~two<ESC>[201~]") }
+        #expect(Self.shown(echo) == "R[1:<ESC>[200~one<ESC>[201~]C>[c:]P>[2:<ESC>[200~two<ESC>[201~]")
         try await provider.terminate(created.id, by: client)
     }
 

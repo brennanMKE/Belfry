@@ -292,7 +292,19 @@ public actor ShellProvider: LocalPTYProvider {
                 let now = clock.now
                 guard now >= session.inputQuietSince + quiet || now >= latest else { continue }
                 session.inputFallback = nil
-                if let input = session.pendingInput, session.info.state == .running { session.process?.write(input) }
+                if let input = session.pendingInput, session.info.state == .running {
+                    if let reason = InputNotTyped.problem(with: input) {
+                        let skipped = InputNotTyped(reason: reason, bytes: input.count)
+                        session.info.inputNotTyped = skipped
+                        send(.metadata(TerminalMetadata(inputNotTyped: skipped)), to: Array(session.attachments.keys), in: &session)
+                        session.pendingInput = nil
+                        sessions[id] = session
+                        logger.notice("terminal \(id, privacy: .public): typed input left untyped, \(reason, privacy: .public), \(input.count, privacy: .public) bytes")
+                        changed()
+                        return
+                    }
+                    session.process?.write(input)
+                }
                 session.pendingInput = nil
                 sessions[id] = session
                 return
@@ -301,10 +313,12 @@ public actor ShellProvider: LocalPTYProvider {
     }
 
     /// Follows output for bracketed paste while input waits: each time the shell turns it on,
-    /// its next line is typed as a paste (issue 0242).
+    /// its next line is typed as a paste (issue 0242). Only while the shell itself is the
+    /// foreground group: a program it runs that turns bracketed paste on (an editor, an agent,
+    /// `ssh`) gets nothing, and the line waits for the shell's next prompt.
     private func followTypedInput(_ bytes: Data, in session: inout Session) {
         guard session.pendingInput != nil else { return }
-        if session.pasteWatch.feed(bytes) > 0 {
+        if session.pasteWatch.feed(bytes) > 0, session.process?.leadsForeground() == true {
             session.inputPasting = true
             session.inputFallback?.cancel()
             session.inputFallback = nil

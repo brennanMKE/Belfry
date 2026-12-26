@@ -276,6 +276,12 @@ final class PTYProcess: @unchecked Sendable {
         }
     }
 
+    /// Whether the process's own group is the PTY's foreground group now: a shell at its prompt,
+    /// not a program it runs (issue 0242). False once it has ended.
+    func leadsForeground() -> Bool {
+        queue.sync { !finished && ForegroundProcess.group(ofTerminal: master) == pid }
+    }
+
     /// Runs `sampler` on the master; nil once the process has ended (and the master may be closed).
     func sample(with sampler: any TerminalProcessSampler) async -> TerminalProcessSample? {
         await withCheckedContinuation { continuation in

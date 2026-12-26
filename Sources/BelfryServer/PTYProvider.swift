@@ -214,9 +214,11 @@ public protocol PTYProvider: Sendable {
     /// `ServerCapability.terminalsInput`; otherwise the server refuses a create with `input`.
     /// The default is false.
     var typesInput: Bool { get }
-    /// True when typed input waits for the shell's line editor and goes as bracketed pastes
-    /// (issue 0242), so the server advertises `ServerCapability.terminalsInputPaste`. The
-    /// default is false.
+    /// True when typed input waits for the shell's line editor (the shell, as the foreground
+    /// group, turning bracketed paste on) and goes as bracketed pastes, and its keystroke
+    /// fallback types only what `InputNotTyped.problem(with:)` passes, reporting the rest as
+    /// `TerminalInfo.inputNotTyped` (issue 0242); so the server advertises
+    /// `ServerCapability.terminalsInputPaste`. The default is false.
     var pastesInput: Bool { get }
     /// True when attachments carry `replayRestore`, so the server advertises
     /// `ServerCapability.streamModes`. The default is false.

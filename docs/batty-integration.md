@@ -1587,32 +1587,55 @@ the create with `409 conflict`, so the text is never silently dropped.
 
 - **When it is typed ("ready", issue 0242):** once the shell's line editor reads, which it shows
   by turning bracketed paste on (`ESC[?2004h`, alone or among other modes as in `ESC[?1;2004h`,
-  even split across output chunks). zsh's ZLE, bash 5.1+'s readline and fish do so at each prompt.
-  Never before the spawn, and never after the terminal ends.
+  even split across output chunks) **while the shell itself is the terminal's foreground process
+  group** (`tcgetpgrp` on the PTY equals the shell's pid, checked when the sequence is read).
+  zsh's ZLE, bash 5.1+'s readline and fish do so at each prompt. A program the shell runs that
+  turns bracketed paste on (an editor, an agent, `ssh`, a REPL) is in its own foreground group,
+  so it gets nothing: the line waits for the shell's next prompt. Never before the spawn, and
+  never after the terminal ends.
 - **How it is typed (paste mode):** a line at a time. Each line (ended by `\n`, `\r` or `\r\n`)
   is written as a bracketed paste, `ESC[200~` + line + `ESC[201~`, then a carriage return `\r`
   that runs it; an empty line is `\r` alone. The next line waits for the shell to turn bracketed
-  paste on again, i.e. for its next prompt, so a line is never typed into the command before it
-  and a long-running command holds the lines after it until it ends. Text after the last newline
+  paste on again at its own prompt (as the foreground group), so a line is never typed into the
+  command before it, even one that turns bracketed paste on itself, and a long-running command
+  holds the lines after it until it ends. Text after the last newline
   is pasted but not submitted (it sits at the prompt): **include the trailing newline to run it**,
   as before. ESC bytes inside a line are dropped, so nothing in the text can end the paste early.
   Inside a paste a tab is a tab (no completion), and the editor reads the line itself, so the
   ~1,024-byte line limit of a canonical-mode queue doesn't apply: lines up to `maxInputBytes`
   arrive whole. The editor echoes the line once, at its prompt.
 - **Fallback (keystrokes):** a shell that never turns bracketed paste on (`sh`, macOS's bash 3.2,
-  bash with it off, a `command` with no line editor) gets the whole text as raw keystrokes, as before
-  0242, once the terminal has printed nothing for `typedInputFallback` (3 s, counted from the
-  spawn or its latest output), and at the latest `typedInputFallbackLimit` (10 s) after the spawn
-  however much it prints (`ShellProvider.Configuration`, clocked by `typedInputClock`). The
-  fallback keeps the old limits: a tab triggers completion, and while the shell isn't reading yet
-  macOS keeps only about 1,024 bytes of a line, so a longer line can be lost or cut; and the kernel
-  may echo the text early. A shell whose profile is silent for longer than `typedInputFallback`
-  before its editor starts also gets keystrokes. Once the shell has turned bracketed paste on, no
-  fallback applies to the rest.
+  bash with it off, a `command` with no line editor) falls back once the terminal has printed
+  nothing for `typedInputFallback` (3 s, counted from the spawn or its latest output), and at the
+  latest `typedInputFallbackLimit` (10 s) after the spawn however much it prints
+  (`ShellProvider.Configuration`, clocked by `typedInputClock`). A shell whose profile is silent
+  for longer than `typedInputFallback` before its editor starts falls back too. Once the shell has
+  turned bracketed paste on, no fallback applies to the rest. At the fallback the whole text is
+  checked (`InputNotTyped.problem(with:)`), in this order:
+  1. it contains a tab (`0x09`): reason `tab` (a line editor would complete);
+  2. it contains another control byte, below `0x20` other than `\n` and `\r`, or DEL `0x7F` (^C,
+     ^D, ^U, ESC...): reason `controlCharacter`;
+  3. it is longer than 1,000 bytes in all (`InputNotTyped.maxKeystrokeBytes`), counting every byte
+     including line ends: reason `tooLong` (a terminal not reading yet keeps only about 1,024
+     unread bytes on macOS, for all its lines together, and drops or cuts the rest).
+
+  Text that passes is typed as raw keystrokes, as before 0242 (the kernel may echo it early).
+  Text that fails is **not typed at all**, not even in part, and the terminal reports it:
+  `TerminalInfo.inputNotTyped` = `{"reason": "tab" | "controlCharacter" | "tooLong", "bytes": N}`
+  (`InputNotTyped`, `InputNotTyped.Reason`; `bytes` is the length of the text left untyped). It is
+  set once and kept while the terminal is listed (`GET /v1/terminals`, `.../{id}`, the local
+  tier's list and info, `belfry info` as `input not typed: <reason>, <n> bytes`) and across a
+  hand-off; streams attached at that moment get a `metadata` frame with only
+  `inputNotTyped` set; a Project run's slot shows it as `RunSlot.inputNotTyped` (`GET .../run`;
+  not in a start's answer, which comes before any fallback). It isn't kept in records of ended
+  terminals. Absent (nil) when the input was typed, when there was none, and from older servers.
+  A client can offer to type the command itself, or tell the user it wasn't run.
 - **Capability:** `terminals.input.paste` (`ServerCapability.terminalsInputPaste`, listed with
   `terminals.input` when `PTYProvider.pastesInput`; `ShellProvider` does) says the server types
-  this way. With it a client can drop its own tab and 1,000-byte limits for shells with a line
-  editor; without it (an older host), keep them: no tab characters, `input` (and a Project Tab's
+  this way, with the keystroke rule above. With it a client can drop its own tab and 1,000-byte
+  limits for every shell: the server never types a tab, a control byte or more than 1,000 bytes
+  as keystrokes, and reports what it left untyped in `inputNotTyped` instead of losing it
+  silently. Without it (an older host), keep them: no tab characters, `input` (and a Project Tab's
   `command`) under 1,000 bytes.
 - **Across a hand-off (#0191):** lines not typed yet travel in `HandoffState.Terminal.typedInput`;
   `typedInputPasting` (new, optional) says the shell had already turned bracketed paste on, so the
@@ -3875,6 +3898,18 @@ revision of https://github.com/brennanMKE/Belfry.
   quiet time since the latest output rather than time since the spawn, and its default is 3 s.
   Wire: additive. **Batty changes:** when the host lists `terminals.input.paste`, drop the refusal
   of Tab commands with a tab or over 1,000 bytes; keep it for hosts without it.
+  Follow-up (same release, from Batty's review): (1) the keystroke fallback no longer types text
+  that isn't safe as keys: one with a tab (`tab`), another control byte below `0x20` other than
+  `\n`/`\r` or DEL (`controlCharacter`), or over 1,000 bytes in all (`tooLong`) is left untyped
+  and reported as `TerminalInfo.inputNotTyped` (`{reason, bytes}`, new `InputNotTyped`), in a
+  `metadata` frame (`TerminalMetadata.inputNotTyped`) and as `RunSlot.inputNotTyped`; safe text is
+  still typed raw. (2) A line is typed only when the shell itself is the PTY's foreground group as
+  its `ESC[?2004h` is read, so a program it runs that turns bracketed paste on gets nothing. New
+  API: `InputNotTyped` (`reason`, `bytes`, `Reason.tab`/`.controlCharacter`/`.tooLong`,
+  `maxKeystrokeBytes` = 1000, `problem(with:)`), `TerminalInfo.inputNotTyped`,
+  `TerminalMetadata.inputNotTyped`, `RunSlot.inputNotTyped` (each a defaulted last init
+  parameter). Wire: additive. **Batty changes:** with `terminals.input.paste` drop the limits for
+  every shell, and show a Tab whose `inputNotTyped` is set as "command not run" (with the reason).
 
 - 2026-12-25 (#0243): **named controller streams**, see "Named controller streams" under
   "Stream". New `/v1/stream` query items `stream=<uuid>` and `replaces=<uuid>` (both tiers):

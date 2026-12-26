@@ -281,12 +281,16 @@ public struct RunSlot: Codable, Sendable, Equatable {
     /// The Tab's command from the run's snapshot, for a caller with `controlOwn` (issue 0196), so
     /// any of them can show it before a restart. Nil for a slot that isn't a Tab or has none.
     public var command: String?
+    /// The slot's live terminal's `TerminalInfo.inputNotTyped` (issue 0242): its command wasn't
+    /// typed. Nil otherwise, for a slot this device may not see, and from older servers.
+    public var inputNotTyped: InputNotTyped?
 
     public init(slot: String, terminal: String? = nil, state: RunSlotState, exitCode: Int32? = nil, title: String? = nil,
                 controller: String? = nil, controlledBy: TerminalCreator? = nil, lastControlledAt: Date? = nil,
                 lastControlledBy: TerminalCreator? = nil, creator: TerminalCreator? = nil, visible: Bool = true,
-                command: String? = nil) {
+                command: String? = nil, inputNotTyped: InputNotTyped? = nil) {
         self.command = command
+        self.inputNotTyped = inputNotTyped
         self.slot = slot
         self.terminal = terminal
         self.state = state
@@ -302,6 +306,7 @@ public struct RunSlot: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case slot, terminal, state, exitCode, title, controller, controlledBy, lastControlledAt, lastControlledBy, creator, visible, command
+        case inputNotTyped
     }
 
     public init(from decoder: any Decoder) throws {
@@ -315,7 +320,8 @@ public struct RunSlot: Codable, Sendable, Equatable {
                   lastControlledBy: try c.decodeIfPresent(TerminalCreator.self, forKey: .lastControlledBy),
                   creator: try c.decodeIfPresent(TerminalCreator.self, forKey: .creator),
                   visible: try c.decodeIfPresent(Bool.self, forKey: .visible) ?? true,
-                  command: try c.decodeIfPresent(String.self, forKey: .command))
+                  command: try c.decodeIfPresent(String.self, forKey: .command),
+                  inputNotTyped: try c.decodeIfPresent(InputNotTyped.self, forKey: .inputNotTyped))
     }
 }
 
