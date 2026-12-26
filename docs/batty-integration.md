@@ -1824,7 +1824,8 @@ false`, an ended one is started again), so check the capability before relying o
   else is `400 invalid_request`. Without it nothing changes.
 - **Repeat:** a start carrying a `requestID` the same caller used within 10 minutes gets the first
   start's answer, the same status and body (`201` or `200` and the same `RunStartResponse`,
-  `results` with their secrets included), and starts, adopts and types nothing. The body of a
+  `results` with their secrets included; but see the restart below: an answer read back from disk
+  has no `terminal` in its `results`), and starts, adopts and types nothing. The body of a
   repeat isn't compared (another Project, another definition: the first answer stands), and the
   answer is the run as it was then, even after it ended: `GET .../run` says what it is now.
 - **Caller:** as for creates, a device by its key hash, a local client by its `Belfry-Client`
@@ -1846,7 +1847,12 @@ false`, an ended one is started again), so check the capability before relying o
   run's id (when it can't, it answers `500` and creates nothing); then it creates the terminals and
   types their commands, stores the run, and writes its answer over the entry. So a server that
   stops at any point after a terminal may have been typed into finds the entry when it comes back:
-  - its answer, when it was written: the repeat gets it;
+  - its answer, when it was written: the repeat gets it, **without the terminals' secrets**: the
+    file never holds a terminal secret, so each of its `results` keeps `slot`, `status` and
+    `error` but leaves `terminal` out (the run's `slots` name the terminals; read them with `GET
+    /v1/terminals/{id}`). A repeat answered in the same process or after a hand-off still carries
+    `terminal` with its secrets. Treat a `201` result without `terminal` as "made; secrets not
+    available";
   - `pending` and the run was stored: the repeat gets that run as it is now, `201` with
     `started: true` and empty `results` (the terminals' secrets weren't kept);
   - `pending` and no run was stored (the server stopped while making the terminals): `409
@@ -1855,7 +1861,8 @@ false`, an ended one is started again), so check the capability before relying o
     labelled `belfry.project`, and a plain start without the id finds them: `conflict` `running`,
     adopt them). Start again with a new id when the user wants to.
 - **Clocks:** within a process the window runs on the server's wall clock; across a restart the
-  file's ages count from its `savedAt` by the wall clock (a clock set back counts as no time); a
+  file's ages count from its `savedAt` by the wall clock (a clock set back counts as no time), and
+  entries past their window are dropped from the file as it is read, not at the next write; a
   hand-off measures its own duration on the monotonic clock, as for creates (issue 0229).
 - **A create that joins a run** (`belfry.run` label, single `POST /v1/terminals` on either tier,
   with a `requestID`): the terminal is made first and the run stored after. When storing fails
@@ -3837,7 +3844,10 @@ revision of https://github.com/brennanMKE/Belfry.
   `RunStore.join(_:by:in:)`, `CreateOnce.AnsweredThenFailed`. Wire: additive; an older host
   ignores the field. **Batty changes:** when the host lists `projects.runs.startOnce`, send a new
   UUID as `requestID` with each start and repeat a start whose answer was lost with the same one;
-  handle `interrupted` by reading the run and terminals before asking the user.
+  handle `interrupted` by reading the run and terminals before asking the user. Follow-up
+  (same release): the starts file never holds terminal secrets, so a repeat answered from it after
+  a restart has `results` without `terminal` (in memory and across a hand-off they stay); and
+  entries past their 10 minutes are dropped from the file when it is read.
 
 - 2026-12-25 (#0242): **typed input waits for the line editor and goes as pastes**:
   `CreateTerminalRequest.input` (and a Project Tab's command) is typed once the shell turns

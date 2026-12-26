@@ -40,6 +40,13 @@ private final class StartClock: Sendable {
         try BelfryJSON.decoder().decode(RunStartResponse.self, from: try BelfryJSON.encoder().encode(response))
     }
 
+    /// The answer as a restart reads it back from the file: no terminal, so no secrets.
+    func fromDisk(_ response: RunStartResponse) throws -> RunStartResponse {
+        var response = try wire(response)
+        response.results = response.results.map { RunSlotResult(slot: $0.slot, status: $0.status, error: $0.error) }
+        return response
+    }
+
     func folder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: "belfry-starts-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -167,9 +174,56 @@ private final class StartClock: Sendable {
 
         let fresh = EchoProvider()
         let restarted = try store(fresh, url: url)
-        #expect(try await restarted.start(projectID, request("s1"), for: local) == wire(first))
+        let repeated = try await restarted.start(projectID, request("s1"), for: local)
+        #expect(try repeated == fromDisk(first))
+        #expect(repeated.results.count == first.results.count && repeated.results.allSatisfy { $0.terminal == nil && $0.status == 201 })
         #expect(await fresh.typed.isEmpty)
         #expect(await fresh.terminals().isEmpty)
+    }
+
+    @Test func theStartsFileHoldsNoSecrets() async throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: RunStore.fileName)
+        let runs = try store(EchoProvider(), url: url)
+        let first = try await runs.start(projectID, request("s1"), for: local)
+        let secrets = first.results.compactMap(\.terminal?.secrets).flatMap { [$0.control.value, $0.status.value] }
+        #expect(secrets.count == 6)
+        let text = try String(contentsOf: folder.appending(path: RunStore.startsFileName), encoding: .utf8)
+        #expect(!text.contains("secrets"))
+        for secret in secrets { #expect(!text.contains(secret)) }
+        // In memory the repeat still carries them.
+        #expect(try await runs.start(projectID, request("s1"), for: local) == first)
+    }
+
+    @Test func loadingDropsExpiredStartsFromTheFile() async throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: RunStore.fileName)
+        let clock = StartClock()
+        _ = try await store(EchoProvider(), url: url, now: clock.now).start(projectID, request("s1"), for: local)
+        clock.advance(CreateRequestID.window - 60)
+        _ = try await store(EchoProvider(), url: url, now: clock.now).start(projectID, request("s2"), for: local)
+        clock.advance(60)
+        _ = try store(EchoProvider(), url: url, now: clock.now)
+        let data = try #require(try PrivateFile.read(folder.appending(path: RunStore.startsFileName)))
+        let file = try BelfryJSON.decoder().decode(StoredRunStarts.self, from: data)
+        #expect(file.starts.map(\.requestID) == ["s2"])
+    }
+
+    @Test func loadingStripsSecretsAnOlderFileKept() async throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: RunStore.fileName)
+        let first = try await store(EchoProvider(), url: url).start(projectID, request(nil), for: local)
+        let secret = try #require(first.results.first?.terminal?.secrets.control.value)
+        let old = RememberedRunStart(caller: CreateOnce.callerKey(Self.batty), requestID: "s1", age: 1, projectId: projectID.lowercased(),
+                                     runID: first.run.id, response: first)
+        let starts = folder.appending(path: RunStore.startsFileName)
+        try PrivateFile.write(try BelfryJSON.encoder().encode(StoredRunStarts(version: 1, savedAt: Date(), starts: [old])), to: starts)
+        #expect(try String(contentsOf: starts, encoding: .utf8).contains(secret))
+        _ = try store(EchoProvider(), url: url)
+        #expect(try !String(contentsOf: starts, encoding: .utf8).contains(secret))
     }
 
     @Test func aStartCutOffWhileCreatingIsRefusedAfterARestart() async throws {
@@ -222,7 +276,7 @@ private final class StartClock: Sendable {
         let first = try await store(EchoProvider(), url: url, now: clock.now).start(projectID, request("s1"), for: local)
         clock.advance(CreateRequestID.window - 1)
         let fresh = EchoProvider()
-        #expect(try await store(fresh, url: url, now: clock.now).start(projectID, request("s1"), for: local) == wire(first))
+        #expect(try await store(fresh, url: url, now: clock.now).start(projectID, request("s1"), for: local) == fromDisk(first))
         clock.advance(1)
         let late = try await store(fresh, url: url, now: clock.now).start(projectID, request("s1"), for: local)
         #expect(late.started && late.run.id != first.run.id)
