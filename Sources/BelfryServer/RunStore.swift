@@ -499,13 +499,14 @@ public actor RunStore {
         let tab = run.snapshot.tabs.first { $0.id == slot }
         let records = await provider.terminalRecords(stored.terminal.map { [$0] } ?? [])
         let title = stored.terminal.flatMap { live[$0]?.description ?? records[$0]?.description } ?? stored.title ?? tab?.title
-        let item = PlannedSlot(slot: slot, folder: tab.map { run.snapshot.folder(of: $0) } ?? stored.folder ?? run.snapshot.folder,
-                               title: title, command: tab?.command)
+        let item = PlannedSlot(slot: slot, folder: Self.restartFolder(run, stored, tab: tab), title: title, command: tab?.command)
         let typing = request.commands != false
         try Self.approve(item.command.map { [(slot, $0)] } ?? [], typing: typing, hash: request.commandsHash)
         if let once { try markPending(once, projectId: projectId, runID: run.id, slot: slot) }
         let (slots, results) = try await create([item], runID: run.id, projectId: projectId, typing: typing,
-                                                extras: run.extras ?? RunExtras(), request: RunStartRequest(), for: caller)
+                                                extras: run.extras ?? RunExtras(),
+                                                request: RunStartRequest(client: request.client, columns: request.columns, rows: request.rows),
+                                                for: caller)
         guard let made = slots.first, made.terminal != nil else {
             let first = results.first
             throw RunStoreError.created(status: first?.status ?? 500,
@@ -522,6 +523,10 @@ public actor RunStore {
         }
         Self.logger.notice("runs: restarted a slot of \(projectId, privacy: .public)\(typing ? "" : ", no command", privacy: .public)")
         return Self.status(current, await self.view(current, live: await liveTerminals()), caller)
+    }
+
+    static func restartFolder(_ run: StoredRun, _ stored: StoredSlot, tab: StoredSnapshot.Tab?) -> String {
+        tab.map { run.snapshot.folder(of: $0) } ?? stored.folder ?? run.snapshot.folder
     }
 
     /// Drops a slot whose terminal isn't running.
@@ -818,7 +823,8 @@ public actor RunStore {
                                  exitCode: slot.live.exitCode, title: title, controller: info?.controller,
                                  controlledBy: info?.controlledBy, lastControlledAt: info?.lastControlledAt ?? record?.lastControlledAt,
                                  lastControlledBy: info?.lastControlledBy ?? record?.lastControlledBy,
-                                 creator: info?.creator ?? record?.creator, command: command, inputNotTyped: info?.inputNotTyped))
+                                 creator: info?.creator ?? record?.creator, command: command, inputNotTyped: info?.inputNotTyped,
+                                 folder: restartFolder(run, slot.stored, tab: tab)))
             if let info, info.state == .running, let name = info.controller {
                 let key = info.controlledBy.map { "\($0)" } ?? "name:\(name)"
                 if connections[key] == nil {

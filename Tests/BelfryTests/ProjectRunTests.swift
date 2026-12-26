@@ -511,6 +511,7 @@ import Testing
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsEndNamesRun))
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsRestartOnce))
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsRestartReplaces))
+            #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsRestartSize))
             let bookClient = server.client(book), airClient = server.client(air)
             let request = RunStartRequest(definition: RunDefinition(inline: project.json), commandsHash: ProjectRuns.commandsHash(for: project))
             let started = try await bookClient.startRun(projectID, request)
@@ -563,6 +564,7 @@ import Testing
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsEndNamesRun))
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsRestartOnce))
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsRestartReplaces))
+        #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsRestartSize))
         let missing = await #expect(throws: RunRefusal.self) { try await client.run(projectID) }
         #expect(missing?.code == BelfryErrorCode.notFound)
         let nothing = await #expect(throws: RunRefusal.self) {
@@ -588,9 +590,11 @@ import Testing
         #expect(arranged.arrangementRevision == 1)
         let ended0 = try #require(started.run.slots[0].terminal)
         try await client.terminate(ended0)
-        let restart = RunRestartRequest(commands: false, requestID: UUID().uuidString, replaces: ended0)
+        let restart = RunRestartRequest(commands: false, requestID: UUID().uuidString, replaces: ended0, columns: 132, rows: 43)
         status = try await client.restartRunSlot(projectID, slot: tab.id, restart)
-        #expect(status.slots[0].state == .running && status.membersRevision == 3)
+        #expect(status.slots[0].state == .running && status.membersRevision == 3 && status.slots[0].folder == "~")
+        let restarted = try #require(await provider.terminals().first { $0.id == status.slots[0].terminal })
+        #expect(restarted.columns == 132 && restarted.rows == 43)
         #expect(try await client.restartRunSlot(projectID, slot: tab.id, restart) == status)
         let moved = await #expect(throws: RunRefusal.self) {
             try await client.restartRunSlot(projectID, slot: tab.id, RunRestartRequest(commands: false, replaces: ended0))

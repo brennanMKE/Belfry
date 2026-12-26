@@ -382,7 +382,7 @@ public struct BelfryServer: Sendable {
         let runCapabilities = [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly,
                                ServerCapability.projectsRunsStartOnce, ServerCapability.projectsRunsEndNamesRun,
                                ServerCapability.projectsRunsRestartOnce, ServerCapability.projectsRunsRestartReplaces,
-                               ServerCapability.projectsRunsStartSkipsEnding]
+                               ServerCapability.projectsRunsRestartSize, ServerCapability.projectsRunsStartSkipsEnding]
         let capabilities = Self.features(of: provider) + dataHub.capabilities + (runs != nil ? runCapabilities : [])
         if !capabilities.isEmpty { info.capabilities = capabilities }
         if info.instanceID != nil, !(info.capabilities ?? []).contains(ServerCapability.serverInstanceID) {

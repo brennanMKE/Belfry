@@ -1729,7 +1729,7 @@ writer named by `Belfry-Client`.
 | `DELETE /v1/projects/{projectId}/run?membersRevision=N[&run=ID]` | → `RunEndResponse` |
 | `POST /v1/projects/{projectId}/run/members` | `RunMembersRequest {terminals: [id]}` → `RunStatus` |
 | `PUT /v1/projects/{projectId}/run/arrangement` | `RunArrangementPut {arrangement, ifRevision, writeId}` → `RunArrangementResult {run, arrangementRevision}` |
-| `POST /v1/projects/{projectId}/run/slots/{slot}/restart` | `RunRestartRequest {commandsHash?, commands?, requestID?, replaces?}` → `RunStatus` |
+| `POST /v1/projects/{projectId}/run/slots/{slot}/restart` | `RunRestartRequest {commandsHash?, commands?, requestID?, replaces?, client?, columns?, rows?}` → `RunStatus` |
 | `DELETE /v1/projects/{projectId}/run/slots/{slot}` | → `RunStatus` (drops a slot that isn't running) |
 
 Bodies are at most 6 × 64 KiB + 4 KiB and may nest at most 3 levels (the Project and the
@@ -1773,7 +1773,11 @@ Tab's title, else its title), `controller`, `controlledBy`, `lastControlledAt`, 
 `creator`, `visible` (false for a terminal this device may not see: only `slot`, `state`,
 `exitCode` and `command` are given), and `command` (issue 0196: the Tab's command from the run's
 snapshot, for a caller with `controlOwn` only, so any Mac can show it before it sends a restart's
-`commandsHash`; nil for a slot that isn't a Tab or has no command).
+`commandsHash`; nil for a slot that isn't a Tab or has no command), and `folder` (issue 0254: the
+folder a restart of the slot starts its terminal in, resolved as a restart resolves it: the Tab's
+folder from the run's snapshot, else the folder the slot's terminal started in, else the
+Project's; as the definition gives it, so it may begin with `~`; nil for a slot this device may
+not see and from older servers, meaning unknown).
 
 **`RunSummary`** (`GET /v1/runs`): `id`, `projectId`, `name`, `color`, `icon`, `state`, `members`
 (`{total, running, exited, lost, empty}`), `membersRevision`, `arrangementRevision`, and (issue
@@ -1974,7 +1978,14 @@ fields on `RunRestartRequest`, each with its own capability, listed on both tier
   snapshot), in its Tab's folder (or where its terminal started), named as before. `conflict`
   `slotRunning` for a running slot, `notRunning` when the run isn't running, `slotMoved` when
   `replaces` isn't the slot's terminal; `requestID` makes it safe to repeat (see "Repeating a slot
-  restart").
+  restart"). `RunSlot.folder` says which folder that is (issue 0254). `client`, `columns` and
+  `rows` (issue 0254, `projects.runs.restartSize`, `ServerCapability.projectsRunsRestartSize`,
+  listed on both tiers wherever `projects.runs` is) go to the new terminal as a start's do: the
+  terminal is created at that size (default 80 by 24; out-of-range sizes are clamped by the
+  provider, as for a start) and `client` is its `CreateTerminalRequest.client`, checked as a
+  create's (`400` when malformed). An older server
+  ignores them and starts the terminal at 80 by 24. A restart repeated by `requestID` answers the
+  first restart's `RunStatus` whatever size the repeat names.
 - **Remove** (`DELETE .../slots/{slot}`) drops a slot that isn't running (`slotRunning` otherwise).
 
 ### States
@@ -4064,6 +4075,20 @@ revision of https://github.com/brennanMKE/Belfry.
   changes:** for Start Project Again, when the host lists `projects.runs.startSkipsEnding`, start
   right after the end answers; without it, wait for the ended run's terminals to exit (or retry
   on `running`) before starting.
+- 2026-12-25 (#0254): **a slot shows its folder, and a restart takes a size**: `RunSlot.folder`
+  (optional) is the folder a restart of the slot starts its terminal in (the Tab's folder from the
+  run's snapshot, else where the slot's terminal started, else the Project's; may begin with `~`;
+  nil for a slot this device may not see). `RunRestartRequest` gains optional `client`, `columns`
+  and `rows`, applied to the restarted terminal as a start applies them (`client` checked as a
+  create's; the provider clamps the grid as for a start); a restart repeated by `requestID` answers the first
+  restart's `RunStatus` whatever size it names. New capability `projects.runs.restartSize`
+  (`ServerCapability.projectsRunsRestartSize`), on both tiers wherever `projects.runs` is listed;
+  `RunSlot.folder` needs none (absent means unknown). New API:
+  `RunRestartRequest(commandsHash:commands:requestID:replaces:client:columns:rows:)` and
+  `RunSlot(...folder:)` (new parameters defaulted). Wire: additive; an older host omits `folder`
+  and ignores the new restart fields, starting the terminal at 80 by 24. **Batty changes:** for
+  Restart, when the host lists `projects.runs.restartSize`, send the Tab's `client`, `columns` and
+  `rows`; show `RunSlot.folder` when present.
 
 ## Later: multiplexed connection
 

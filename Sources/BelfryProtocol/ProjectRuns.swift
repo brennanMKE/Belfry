@@ -125,6 +125,9 @@ extension ServerCapability {
     /// restart is `409 conflict` with reason `slotMoved` and starts nothing. A server without it
     /// ignores the field.
     public static let projectsRunsRestartReplaces = "projects.runs.restartReplaces"
+    /// `RunRestartRequest.client`, `columns` and `rows` (issue 0254): the restarted terminal gets
+    /// them as a start's terminals do. A server without it ignores them.
+    public static let projectsRunsRestartSize = "projects.runs.restartSize"
     /// A run start (and `adopt`, `adoptOnly`) leaves out the terminals an end has begun ending
     /// (issue 0253): it never adopts one, `adoptOnly` with only those is `nothingToAdopt`, and a
     /// plain start starts the Project as if they had exited. A server without it counts them as
@@ -301,11 +304,17 @@ public struct RunSlot: Codable, Sendable, Equatable {
     /// The slot's live terminal's `TerminalInfo.inputNotTyped` (issue 0242): its command wasn't
     /// typed. Nil otherwise, for a slot this device may not see, and from older servers.
     public var inputNotTyped: InputNotTyped?
+    /// The folder a restart of the slot starts its terminal in (issue 0254): the Tab's folder from
+    /// the run's snapshot, else the folder the slot's terminal started in, else the Project's. As
+    /// the definition gives it, so it may begin with `~`. Nil for a slot this device may not see,
+    /// and from older servers.
+    public var folder: String?
 
     public init(slot: String, terminal: String? = nil, state: RunSlotState, exitCode: Int32? = nil, title: String? = nil,
                 controller: String? = nil, controlledBy: TerminalCreator? = nil, lastControlledAt: Date? = nil,
                 lastControlledBy: TerminalCreator? = nil, creator: TerminalCreator? = nil, visible: Bool = true,
-                command: String? = nil, inputNotTyped: InputNotTyped? = nil) {
+                command: String? = nil, inputNotTyped: InputNotTyped? = nil, folder: String? = nil) {
+        self.folder = folder
         self.command = command
         self.inputNotTyped = inputNotTyped
         self.slot = slot
@@ -323,7 +332,7 @@ public struct RunSlot: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case slot, terminal, state, exitCode, title, controller, controlledBy, lastControlledAt, lastControlledBy, creator, visible, command
-        case inputNotTyped
+        case inputNotTyped, folder
     }
 
     public init(from decoder: any Decoder) throws {
@@ -338,7 +347,8 @@ public struct RunSlot: Codable, Sendable, Equatable {
                   creator: try c.decodeIfPresent(TerminalCreator.self, forKey: .creator),
                   visible: try c.decodeIfPresent(Bool.self, forKey: .visible) ?? true,
                   command: try c.decodeIfPresent(String.self, forKey: .command),
-                  inputNotTyped: try c.decodeIfPresent(InputNotTyped.self, forKey: .inputNotTyped))
+                  inputNotTyped: try c.decodeIfPresent(InputNotTyped.self, forKey: .inputNotTyped),
+                  folder: try c.decodeIfPresent(String.self, forKey: .folder))
     }
 }
 
@@ -505,8 +515,18 @@ public struct RunRestartRequest: Codable, Sendable, Equatable {
     /// `ServerCapability.projectsRunsRestartReplaces`). When the slot's terminal is another one
     /// (or none), the restart is `409 conflict` with reason `slotMoved` and starts nothing.
     public var replaces: String?
+    /// As `RunStartRequest.client`, `columns` and `rows`, for the restarted terminal (issue 0254,
+    /// `ServerCapability.projectsRunsRestartSize`). A server without it ignores them and starts
+    /// the terminal at 80 by 24.
+    public var client: String?
+    public var columns: Int?
+    public var rows: Int?
 
-    public init(commandsHash: String? = nil, commands: Bool? = nil, requestID: String? = nil, replaces: String? = nil) {
+    public init(commandsHash: String? = nil, commands: Bool? = nil, requestID: String? = nil, replaces: String? = nil,
+                client: String? = nil, columns: Int? = nil, rows: Int? = nil) {
+        self.client = client
+        self.columns = columns
+        self.rows = rows
         self.commandsHash = commandsHash
         self.commands = commands
         self.requestID = requestID
