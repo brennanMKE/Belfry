@@ -93,6 +93,9 @@ public struct HostConfiguration: Sendable {
     /// How long ended terminals' records are kept, and what time it is (tests).
     public var recordsKeepEnded: TimeInterval
     public var recordsClock: @Sendable () -> Date
+    /// Set only by `TestServer` (issue 0238): what its hand-off carries besides a host's. Its key
+    /// goes into the state only when `api.keyStore` is an `InMemoryDeviceKeyStore` too.
+    var testServer: TestServerSettings?
 
     public init(variant: BelfryVariant, serverName: String, data: URL, socketPath: String? = nil, webPort: UInt16,
                 tailnetPort: UInt16? = nil, relyingParty: WebAuthnRelyingParty, owner: String?, api: API?,
@@ -513,10 +516,21 @@ public final class BelfryHost: Sendable {
                                      handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions,
                                      webSetupCode: await authenticator.exportSetupCode(), instanceID: configuration.instanceID,
                                      instance: configuration.instance, createAnswers: answers,
-                                     runStarts: RunStartsHandoff(exportedAt: Self.monotonicSeconds(), starts: await runs.exportStarts()))
+                                     runStarts: RunStartsHandoff(exportedAt: Self.monotonicSeconds(), starts: await runs.exportStarts()),
+                                     takeBacks: handoffs.takeBacks.withLock { $0 }, testServer: await testServerHandoff())
         handoff.withLock { phase in
             if case .accepted(let executable, _, let keeper) = phase { phase = .accepted(executable: executable, state: state, keeper: keeper) }
         }
+    }
+
+    /// A test server's own part of the state (issue 0238). Nil for every other host: only a test
+    /// server's configuration asks for it, and only an `InMemoryDeviceKeyStore` has a key to give.
+    func testServerHandoff() async -> TestServerHandoff? {
+        guard let settings = configuration.testServer, let store = configuration.api?.keyStore as? InMemoryDeviceKeyStore,
+              let port = reporter.listening.withLock({ $0?.apiPort }) else { return nil }
+        return TestServerHandoff(key: store.handoffKey, home: configuration.data.path, instance: configuration.instance, apiPort: port,
+                                 pairingCodes: settings.pairingCodes, pairingExpiresAt: await pairing?.windowExpiresAt,
+                                 permissions: settings.permissions.rawValue)
     }
 
     /// After `run` returned for an accepted hand-off: writes the state to an unlinked file, keeps
@@ -585,6 +599,16 @@ public final class BelfryHost: Sendable {
     /// process's children, and input it carried is dropped (the image that died may have written
     /// it already, and typing a command twice is worse than losing it).
     public func adopt(_ result: Handoff.ReadResult, recovered: HandoffKeeper.Taken? = nil) async -> ShellProvider.HandoffAdoption {
+        let adoption = await adoptTerminals(result, recovered: recovered)
+        if recovered != nil { handoffs.takeBacks.withLock { $0 += 1 } }
+        handoffs.last.withLock {
+            $0 = HandoffOutcome(outcome: recovered == nil ? HandoffOutcome.handedOff : HandoffOutcome.takenBack, at: Date(),
+                                running: adoption.running.count, ended: adoption.ended.count, failed: adoption.failed.count)
+        }
+        return adoption
+    }
+
+    private func adoptTerminals(_ result: Handoff.ReadResult, recovered: HandoffKeeper.Taken?) async -> ShellProvider.HandoffAdoption {
         let hostPID = recovered?.hostPID ?? getpid()
         let children = recovered == nil
         func mapped(_ orphans: [HandoffOrphan]) -> [HandoffOrphan] {
@@ -605,6 +629,9 @@ public final class BelfryHost: Sendable {
                 if let instance = state.instance, instance != configuration.instance {
                     throw HostHandoffError.otherInstance(instance)
                 }
+                // A test server's state holds its key; no other host ever reads one.
+                if state.testServer != nil, configuration.testServer == nil { throw HostHandoffError.testServerState }
+                handoffs.takeBacks.withLock { $0 = state.takeBacks ?? 0 }
                 await authenticator.importSessions(state.webSessions)
                 if let setup = state.webSetupCode { await authenticator.importSetupCode(setup) }
                 if let answers = state.createAnswers { await restore(answers) }
@@ -910,7 +937,7 @@ final class StatusReporter: Sendable {
                           observersPerTerminal: limits.maxObservers),
             devices: devices, pairing: pairing, account: account, handoffs: handoffs.count.withLock { $0 },
             origin: configuration.relyingParty.origin, platform: platform, instanceID: configuration.instanceID,
-            instance: configuration.instance)
+            instance: configuration.instance, takeBacks: handoffs.takeBacks.withLock { $0 }, lastHandoff: handoffs.last.withLock { $0 })
     }
 }
 
@@ -998,6 +1025,32 @@ struct HostHandoffState: Codable, Sendable {
     var createAnswers: CreateAnswersHandoff?
     /// The run starts the run store remembers (issue 0239); nil from images before it.
     var runStarts: RunStartsHandoff?
+    /// Take-backs so far in this lineage (issue 0238); nil from images before it.
+    var takeBacks: Int?
+    /// Only a test server's (issue 0238): its throwaway key and what it needs to serve on. Every
+    /// other host leaves it nil and refuses a state that has it.
+    var testServer: TestServerHandoff?
+}
+
+/// What only a test server sets on its configuration (issue 0238).
+struct TestServerSettings: Sendable {
+    var pairingCodes: [String]
+    var permissions: DevicePermissions
+}
+
+/// A test server's part of a hand-off state (issue 0238): the in-memory key (so clients' pins
+/// still accept the next image), its home, instance and port, and its pairing codes. Its
+/// pairings are in the home already.
+struct TestServerHandoff: Codable, Sendable {
+    /// `InMemoryDeviceKeyStore.handoffKey`.
+    var key: Data
+    var home: String
+    var instance: String
+    var apiPort: UInt16
+    var pairingCodes: [String]
+    var pairingExpiresAt: Date?
+    /// `DevicePermissions.rawValue`.
+    var permissions: Int
 }
 
 /// The remembered run starts a hand-off carries (issue 0239), as `CreateAnswersHandoff` does.
@@ -1019,18 +1072,22 @@ enum HostHandoffError: Error, CustomStringConvertible {
     case otherProcess(Int32)
     case otherVariant(String)
     case otherInstance(String)
+    case testServerState
 
     var description: String {
         switch self {
         case .otherProcess(let pid): "written by pid \(pid), not this process"
         case .otherVariant(let variant): "written by the \(variant) variant"
         case .otherInstance(let instance): "written by instance \(instance)"
+        case .testServerState: "written by a test server: only a test server reads one"
         }
     }
 }
 
 final class HandoffCounter: Sendable {
     let count = Mutex(0)
+    let takeBacks = Mutex(0)
+    let last = Mutex<HandoffOutcome?>(nil)
 }
 
 /// Lets the local tier's hand-off route reach the host built around it.

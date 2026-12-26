@@ -103,7 +103,8 @@ import Testing
         #expect(line.last == UInt8(ascii: "\n") && line.dropLast().allSatisfy { $0 != UInt8(ascii: "\n") })
         let object = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(Set(object.keys) == ["address", "url", "port", "pin", "socket", "pid", "instance", "home", "pairingCode",
-                                     "pairingCodes", "pairingExpiresAt", "variant", "version", "permissions"])
+                                     "pairingCodes", "pairingExpiresAt", "variant", "version", "permissions", "handoffs", "takeBacks",
+                                     "capabilities"])
         #expect(ready.permissions == ["controlOwn", "observeOthers", "logs"])
         #expect(ready.pairingCodes == [ready.pairingCode])
         #expect(object["pairingCodes"] as? [String] == [ready.pairingCode])

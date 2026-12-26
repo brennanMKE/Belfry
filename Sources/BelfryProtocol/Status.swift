@@ -199,11 +199,21 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
     public var instanceID: String?
     /// `ServerInfo.instance`: the server's `BelfryInstance` tag (issue 0096); nil from older servers.
     public var instance: String?
+    /// How many times a server of this lineage took its terminals back from a hand-off keeper after
+    /// a failed image (issue 0237), carried across hand-offs and take-backs (issue 0238); nil from
+    /// older servers.
+    public var takeBacks: Int?
+    /// What this image's start adopted: a hand-off's or a take-back's terminals; nil for a plain
+    /// start and from older servers (issue 0238).
+    public var lastHandoff: HandoffOutcome?
 
     public init(version: String = BelfryVersion.string, variant: String, name: String, pid: Int32, startedAt: Date,
                 uptimeSeconds: Int, ports: Ports, key: Key?, terminals: Terminals, limits: Limits, devices: [Device]?,
                 pairing: Pairing?, account: Account, handoffs: Int? = nil, origin: String? = nil,
-                platform: ServerPlatform? = nil, instanceID: String? = nil, instance: String? = nil) {
+                platform: ServerPlatform? = nil, instanceID: String? = nil, instance: String? = nil,
+                takeBacks: Int? = nil, lastHandoff: HandoffOutcome? = nil) {
+        self.takeBacks = takeBacks
+        self.lastHandoff = lastHandoff
         self.instanceID = instanceID
         self.instance = instance
         self.version = version
@@ -222,5 +232,32 @@ public struct BelfryStatusReport: Codable, Sendable, Equatable {
         self.handoffs = handoffs
         self.origin = origin
         self.platform = platform
+    }
+}
+
+/// How an image came to serve the terminals it adopted (issue 0238): `BelfryStatusReport.lastHandoff`
+/// and a test server's ready line.
+public struct HandoffOutcome: Codable, Sendable, Equatable {
+    /// The previous image of the same process exec'd this one.
+    public static let handedOff = "handedOff"
+    /// A new process took the terminals from the keeper of an image that died before it served.
+    public static let takenBack = "takenBack"
+
+    /// `handedOff` or `takenBack`; a newer server may send others.
+    public var outcome: String
+    public var at: Date
+    /// Running terminals now served.
+    public var running: Int
+    /// Ended terminals' records adopted.
+    public var ended: Int
+    /// Terminals that couldn't be adopted.
+    public var failed: Int
+
+    public init(outcome: String, at: Date, running: Int, ended: Int, failed: Int) {
+        self.outcome = outcome
+        self.at = at
+        self.running = running
+        self.ended = ended
+        self.failed = failed
     }
 }

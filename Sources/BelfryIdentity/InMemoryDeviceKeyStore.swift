@@ -17,6 +17,16 @@ public struct InMemoryDeviceKeyStore: DeviceKeyStore {
         x963 = P256.Signing.PrivateKey().x963Representation
     }
 
+    /// The key a test server's previous image carried across a hand-off (issue 0238).
+    package init(handoffKey: Data) throws(DeviceIdentity.Error) {
+        _ = try FileDeviceKeyStore.key(from: Data([1]) + handoffKey)
+        x963 = handoffKey
+    }
+
+    /// The key's bytes, for a test server's hand-off state only (issue 0238): only this store,
+    /// whose key never outlives the server, has them to give. No other store offers its key.
+    package var handoffKey: Data { x963 }
+
     public func loadOrCreate() throws(DeviceIdentity.Error) -> DeviceKey {
         // A software key file's bytes (kind 0x01), turned into a key without touching a file.
         try FileDeviceKeyStore.key(from: Data([1]) + x963)

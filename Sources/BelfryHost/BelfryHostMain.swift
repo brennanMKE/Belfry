@@ -431,8 +431,9 @@ public enum BelfryHostMain {
     /// `hang-before-serving` (never serves).
     public static let testFailureVariable = "BELFRY_TEST_HANDOFF_FAILURE"
 
-    static func failForTests(after step: String) {
-        guard let failure = ProcessInfo.processInfo.environment[testFailureVariable] else { return }
+    static func failForTests(after step: String,
+                             failure: String? = ProcessInfo.processInfo.environment[testFailureVariable]) {
+        guard let failure else { return }
         FileHandle.standardError.write(Data("belfry-host: \(testFailureVariable)=\(failure) after \(step)\n".utf8))
         switch failure {
         case "crash-in-adopt":

@@ -2790,13 +2790,19 @@ or hung before serving, every shell would get SIGHUP. A **hand-off keeper** hold
   not yet written at the hand-off, and `input` not typed yet, are dropped, never written twice
   (the image that died may have written them). Output the dead image read from a PTY and didn't
   hand on is gone from the replay. `handoffs` in the status starts again at 0 (new pid).
+- **Test servers** (issue 0238): a `test-server` hands off the same way and carries its in-memory
+  key; with no service manager to restart it, the caller runs `test-server --resume <home>` to take
+  the terminals back. See "Handing off a test server" in docs/agent-cli.md. The status report's
+  `takeBacks` counts take-backs (carried across hand-offs and take-backs) and `lastHandoff` says
+  what this image adopted (`handedOff` or `takenBack`, with counts), on every host.
 - **Compatibility.** 0.4.0 and older hand off to this build as before (the new image keeps
   itself); this build hands off to 0.4.0 without a keeper, unless it holds taken-back terminals
   (then 409). The flag, the feature lines and the socket are local to one machine and one user.
 
 Clients reconnect and get the replay. Terminal records stay in the data folder, the adopted
 terminals stay `running` (never `lost`) and `ServerInfo.instanceID` is carried (issue 0097). Not
-carried: rate-limit buckets (a hand-off resets them), an open pairing window, the setup code. **Batty:** treat close reason "server restarting" as
+carried: rate-limit buckets (a hand-off resets them), an open pairing window, the setup code (a
+test server keeps its window and codes, issue 0238). **Batty:** treat close reason "server restarting" as
 "reconnect", like a dropped connection; ids, secrets and labels are unchanged.
 
 ## Installing the CLI (issue 0159, Batty #0981)
@@ -3862,6 +3868,29 @@ revision of https://github.com/brennanMKE/Belfry.
   **Batty changes:** when the host lists `stream.controllerStream`, send `stream=` with each
   controller attach (and `ifUncontrolled=1`), and `replaces=` naming the app's own lost stream when
   taking it back; a 4002 then means the other app (or another key) holds control.
+
+- 2026-12-25 (#0238): **a test server can be handed off, and taken back after a failed image**:
+  `belfry-beta handoff --socket <socket>` hands a `test-server` off like any host (same pid; same
+  terminals, in-memory key, paired devices, port, home, instance and `instanceID`), and it prints
+  its ready line again. `test-server --fail-next-handoff crash|exit|hang` makes the image after the
+  next hand-off fail once (the existing `BELFRY_TEST_HANDOFF_FAILURE` failures, test servers only),
+  leaving the terminals with the hand-off keeper (#0237). Nothing restarts a test server: the
+  caller runs `test-server --json --resume <home>`, which takes them back and serves the same key,
+  port and pairings under a new pid. See "Handing off a test server" in docs/agent-cli.md. Only a
+  test server's hand-off state carries a key (`HostHandoffState.testServer`, filled only from an
+  `InMemoryDeviceKeyStore`); every other host never writes one and refuses a state that has one.
+  New ready-line fields: `handoffs`, `takeBacks`, `lastHandoff` (`HandoffOutcome`: `outcome`
+  `handedOff` or `takenBack`, `at`, `running`, `ended`, `failed`) and `capabilities`
+  (`["testServer.handoff"]`, `ServerCapability.testServerHandoff`, listed there only, not in
+  `ServerInfo`). New status fields (`diagnostics --json`, `GET /v1/local/status`, every host):
+  `takeBacks` (carried across hand-offs and take-backs) and `lastHandoff`. New API: `HandoffOutcome`,
+  `BelfryStatusReport.takeBacks`, `.lastHandoff`, `TestServerOptions.failNextHandoff`, `.resume`,
+  `TestServerReady.handoffs`, `.takeBacks`, `.lastHandoff`, `.capabilities`. Wire: additive.
+  **Batty changes:** none required. To test that remote Tabs come back after an update: pair with a
+  test server, hand it off and wait for the next ready line (`handoffs` one higher); for a failed
+  update start it with `--fail-next-handoff`, hand it off, wait for its exit (for `hang`, kill it),
+  then start `test-server --json --resume <home>` and wait for its ready line (`takeBacks` one
+  higher). The address and key pin stay the same throughout.
 
 ## Later: multiplexed connection
 

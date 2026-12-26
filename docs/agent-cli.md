@@ -458,7 +458,8 @@ test VM, CI on a shared Mac) need no person, no paired host and no shared state:
 
 ```
 belfry-beta test-server --json [--instance test-NAME] [--temp-dir DIR] [--pairing-seconds N] [--exit-with-stdin]
-                               [--permissions LIST] [--devices N]
+                               [--permissions LIST] [--devices N] [--fail-next-handoff crash|exit|hang]
+belfry-beta test-server --json --resume HOME [--exit-with-stdin] [--fail-next-handoff crash|exit|hang]
 ```
 
 `belfry test-server` and `belfry-beta test-server` become the `belfry-host` (`belfry-host-beta`)
@@ -540,6 +541,47 @@ It holds nothing of the user's, so agents may run it: it is the only server whos
 opens without a person, and its code only pairs with it. Prod and Beta pairing still need a person
 at `belfry pair` or the app. Linux: it builds there (it is part of `belfry-host`); running it there
 is untested.
+
+### Handing off a test server (issue 0238)
+
+A test server can be handed off like any host, so a client's tests can check that its terminals
+come back after a server update, good or failed. Its ready line lists
+`"capabilities":["testServer.handoff"]` (absent from older servers).
+
+```
+belfry-beta handoff --socket <socket> [--timeout N]        # the ready line's socket
+belfry-beta test-server --json --fail-next-handoff crash|exit|hang
+belfry-beta test-server --json --resume <home> [--exit-with-stdin] [--fail-next-handoff ...]
+```
+
+- **A good hand-off** (`handoff`, or `POST /v1/local/admin/handoff` as `belfry-admin`): the same
+  pid execs the binary again with its own arguments. The next image keeps the terminals (ids, pids,
+  secrets, scrollback), the in-memory key (so every client's key pin still accepts it), the paired
+  devices (they are in the home), the port, the home, the instance and `instanceID`, and the
+  pairing codes not used yet (the window opens again for the time it had left). It prints the ready
+  line again, with `handoffs` one higher and `lastHandoff` `{"outcome":"handedOff", ...}`.
+- **A failed one**: with `--fail-next-handoff`, the image after the next hand-off adopts the
+  terminals and then fails once: `crash` (killed by SIGKILL), `exit` (exit status 1) or `hang`
+  (never serves; kill it, SIGTERM is enough). The terminals stay with the hand-off keeper (issue
+  0237), and the home stays. `belfry-beta handoff` then waits out its `--timeout` and exits 4.
+- **Nothing restarts a test server** (it has no launchd or systemd job): the caller starts it again
+  with `--resume <home>` (the ready line's `home`), as launchd or systemd would restart a host.
+  `--resume` takes the terminals and the state back from the keeper in `<home>/run` and serves on
+  with the same key, port, pairings and instance (a new pid). Its ready line has `takeBacks` one
+  higher and `lastHandoff` `{"outcome":"takenBack", ...}`; the taken-back shells report code 129
+  when they end (they aren't its children). It refuses a home that isn't a test server's (named
+  `belfry-test-*`, this user's, mode 0700, outside every Belfry data folder) and a home with no
+  keeper waiting (exit 2); `--instance`, `--temp-dir`, `--devices`, `--permissions` and
+  `--pairing-seconds` don't go with it. A home nobody resumes stays in the temporary folder until
+  the keeper gives up (10 minutes; its shells then end); delete it then.
+- **Waiting without sleeping**: read the ready lines from stdout (one per image), or poll
+  `belfry-beta diagnostics --json --socket <socket>`: `handoffs` (this pid's), `takeBacks` (all
+  of the server's, carried across hand-offs and resumes) and `lastHandoff` (`outcome`, `at`,
+  `running`, `ended`, `failed`).
+- **The key**: only a test server's hand-off state holds a key, the in-memory one; the state is the
+  same unnamed 0600 file in the home as every host's, and the keeper holds it while it waits. A
+  normal host never writes its key into a state (only `InMemoryDeviceKeyStore` can give one) and
+  refuses a state that holds one, adopting only the terminals in its header.
 
 ## Instances (issue 0096)
 

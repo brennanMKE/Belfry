@@ -188,6 +188,11 @@ public enum ServerCapability {
     /// nothing, so a create whose answer was lost can be repeated. A server without it ignores the
     /// field and starts a second terminal, so a client checks for it before repeating.
     public static let terminalsCreateOnce = "terminals.createOnce"
+    /// A test server (`belfry-host test-server`) can be handed off and keeps its key, pairings and
+    /// port; `--fail-next-handoff` makes the next image fail once and `--resume` takes the
+    /// terminals back (issue 0238). Listed in the test server's ready line (`capabilities`), not
+    /// in `ServerInfo`.
+    public static let testServerHandoff = "testServer.handoff"
 }
 
 extension ServerInfo {
