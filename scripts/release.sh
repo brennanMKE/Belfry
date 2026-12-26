@@ -27,7 +27,8 @@
 # Never: a new certificate, Automatic signing, -allowProvisioningUpdates, or any change to the
 # Keychain. Gates: a clean tree, MARKETING_VERSION set only in App/Config/App.xcconfig and equal to
 # the package's BelfryVersion, a marketing version and build number greater than the appcast's
-# newest (prod), and the built bundle's versions and Sparkle keys.
+# newest (prod), the whole aarch64 Linux build (scripts/linux-compile-check.sh --require-glibc; not
+# for --dry-run), and the built bundle's versions and Sparkle keys.
 
 set -euo pipefail
 
@@ -148,6 +149,17 @@ if [[ $variant == prod ]]; then
     echo "    build $build_number > appcast's newest ${newest_build:-(none: first release)}; $version > ${newest_version:-(none)}"
 else
     echo "    build $build_number (Beta: no appcast)"
+fi
+
+if (( !dry_run )); then
+    # v0.4.3 was tagged from a tree that didn't build for Linux, while the check was skipped for
+    # want of the SDK: a release now needs the whole glibc build to pass.
+    step "Linux compile check (scripts/linux-compile-check.sh --require-glibc)"
+    mkdir -p "$dist"
+    "$REPO/scripts/linux-compile-check.sh" --require-glibc >"$dist/linux-compile-check.log" 2>&1 \
+        || { tail -20 "$dist/linux-compile-check.log" | sed 's/^/    /'; die "Belfry doesn't build for Linux, or the glibc SDK is missing (scripts/linux/build.sh makes it); log: $dist/linux-compile-check.log"; }
+    echo "    every target and the tests build for aarch64 Linux"
+    rm -f "$dist/linux-compile-check.log"
 fi
 
 # --- Archive -----------------------------------------------------------------

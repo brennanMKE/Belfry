@@ -187,7 +187,9 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
    ```
 
    Runs `preflight.sh --credentials-only` first and stops if this Mac can't release. Then the
-   gates (clean tree, versions, build number), archive, export, re-sign, signature checks, bundle
+   gates (clean tree, versions, build number, and the whole aarch64 Linux build:
+   `linux-compile-check.sh --require-glibc`, which fails when the glibc SDK is missing, so fetch it
+   first with `scripts/linux/build.sh`), archive, export, re-sign, signature checks, bundle
    checks (bundle id, versions, `SUFeedURL`, `SUPublicEDKey`), load check, dSYMs, DMG, DMG
    signature, notarization (`notarytool submit --wait`, usually 2-10 minutes), stapling and
    `verify-dmg.sh`. Output:

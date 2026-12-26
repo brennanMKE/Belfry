@@ -6,9 +6,13 @@
 #    The rest can't build for musl: PhotonHTTP's NetworkTransport needs its OpenSSL trait there
 #    (there's no libssl in the static SDK) and Belfry can't turn the trait off for one platform.
 # 2. glibc SDK (Ubuntu 24.04 + libssl, what scripts/linux/build.sh uses), when one is found: every
-#    target and the test target. Skipped, with a note, when there's none.
+#    target and the test target. Skipped, with a note, when there's none, unless --require-glibc
+#    (what release.sh passes) makes that a failure.
 # Builds in their own scratch paths, so the Xcode toolchain's .build is left alone.
 set -euo pipefail
+
+require_glibc=0
+if [[ "${1:-}" == --require-glibc ]]; then require_glibc=1; shift; fi
 
 toolchain="${BELFRY_LINUX_TOOLCHAIN:-$HOME/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain}"
 sdk="${BELFRY_LINUX_SDK:-aarch64-swift-linux-musl}"
@@ -34,6 +38,10 @@ for candidate in "${BELFRY_LINUX_SDKS:-}" "$root/.build/linux-sdk/sdks" "$root/.
                  "$main_checkout/../PhotonHTTP/.build/linux-sdk/sdks"; do
   if [[ -n "$candidate" && -d "$candidate/$glibc_sdk.artifactbundle" ]]; then sdks="${candidate:A}"; break; fi
 done
+if [[ -z "$sdks" ]] && (( require_glibc )); then
+  echo "linux-compile-check: no $glibc_sdk SDK found; the glibc build is required (scripts/linux/build.sh makes one)" >&2
+  exit 2
+fi
 if [[ -z "$sdks" ]]; then
   echo "linux-compile-check: no $glibc_sdk SDK found; skipped the glibc build (scripts/linux/build.sh makes one)"
   exit 0
