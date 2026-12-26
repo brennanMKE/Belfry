@@ -736,10 +736,14 @@ change.
 
 ### Named controller streams (issue 0243)
 
-Two apps that share one device key (Batty and Batty Beta on one Mac), or two clients with one
-local client name, have the same `controlledBy`, so neither can tell its own lost stream from the
-other's live one, and `ifUncontrolled=1` lets one take control from the other. A controller stream
-can name itself to tell them apart:
+Two apps that share one device key, or two clients with one local client name, have the same
+`controlledBy`, so neither can tell its own lost stream from the other's live one, and
+`ifUncontrolled=1` lets one take control from the other. Batty and Batty Beta have had separate
+device keys since Belfry 0.2.5; the pairs that share a key are Batty with the `belfry` CLI, and
+Batty Beta with `belfry-beta`, on the same Mac. A name also lets one app tell its own streams
+apart: a Tab that finds `controllerStream` equal to the name of the stream it lost knows at once
+that the control is its own lost stream, with no grace period to wait out. A controller stream
+can name itself:
 
 `GET /v1/stream?terminal=<id>&role=controller&ifUncontrolled=1&stream=<uuid>[&replaces=<uuid>]`
 
@@ -784,7 +788,16 @@ the `PTYProvider` default: false). A server without it ignores both items, so wi
 `ifUncontrolled=1` it still treats any stream of the caller's key as its own.
 
 Client: `BelfryClient.stream(_:role:ifUncontrolled:replay:advertisement:stream:replaces:)`, both
-`UUID?` defaulting to nil. The local tier's `/v1/stream` takes the same items.
+`UUID?` defaulting to nil. The local tier's `/v1/stream` takes the same items
+(`UnixSocketLocalTierClient.attach(...stream:)`).
+
+**The CLI names its streams.** `belfry control`, `belfry attach --new` (remote hosts) and
+`belfry send` (local socket) send a new UUID as `stream` with every controller attach, never
+`replaces`. They send it without checking the capability: both tiers have always parsed the query
+into a dictionary and ignored items they don't know, so an older server just doesn't record it.
+So while one of them holds control, Batty's `ifUncontrolled=1` attach with its own name is refused
+with 4002 instead of taking control from the CLI (and the reverse); `belfry control --take` still
+takes control.
 
 ### Reattaching without losing output (issue 0086)
 
@@ -3879,7 +3892,13 @@ revision of https://github.com/brennanMKE/Belfry.
   of `isController(of:)` and sets `controllerStream` with `controlledBy`. Wire: additive.
   **Batty changes:** when the host lists `stream.controllerStream`, send `stream=` with each
   controller attach (and `ifUncontrolled=1`), and `replaces=` naming the app's own lost stream when
-  taking it back; a 4002 then means the other app (or another key) holds control.
+  taking it back; a 4002 then means the other app (or another key) holds control. Correction
+  (same day): the reason given first was wrong. Batty and Batty Beta have had separate device keys
+  since 0.2.5; the pairs sharing a key are Batty with the `belfry` CLI and Batty Beta with
+  `belfry-beta`. Named streams also let a Tab recognise its own lost stream at once
+  (`controllerStream` equal to the name it used) instead of waiting out a grace period. The CLI
+  (`belfry control`, `belfry attach --new`, `belfry send`) now names every controller attach with
+  a new UUID; an older server ignores the item.
 
 - 2026-12-25 (#0238): **a test server can be handed off, and taken back after a failed image**:
   `belfry-beta handoff --socket <socket>` hands a `test-server` off like any host (same pid; same

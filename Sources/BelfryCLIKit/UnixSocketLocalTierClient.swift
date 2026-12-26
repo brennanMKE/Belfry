@@ -232,8 +232,11 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         _ = try await send(.delete, BelfryLocalAdmin.device(Self.escape(keyHash)))
     }
 
+    /// A controller names its stream with a new UUID (issue 0243), so another app of this user
+    /// attaching with `ifUncontrolled` can't take control while it holds it. An older server
+    /// ignores the name.
     public func attach(_ id: String, role: TerminalRole, secret: String?) async throws -> any LocalTierStream {
-        try await attach(id, role: role, replay: nil, secret: secret)
+        try await attach(id, role: role, replay: nil, secret: secret, stream: role == .controller ? UUID() : nil)
     }
 
     // MARK: - Documents
@@ -328,9 +331,10 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
     /// With an `advertisement` (a controller), the server sends this stream the client requests
     /// it lists (issue 0168) as `.clientRequest` frames; answer each with a `.clientReply`.
     public func attach(_ id: String, role: TerminalRole, replay: StreamReplayRequest?, secret: String?,
-                       advertisement: ClientAdvertisement = ClientAdvertisement()) async throws -> any LocalTierStream {
+                       advertisement: ClientAdvertisement = ClientAdvertisement(), stream name: UUID? = nil) async throws -> any LocalTierStream {
         try checkFolder()
         var path = "\(BelfryPaths.stream)?terminal=\(Self.escape(id))&role=\(role.rawValue)"
+        if let name { path += "&\(BelfryPaths.streamName)=\(ControllerStreamName.of(name))" }
         for item in replay?.queryItems ?? [] { path += "&\(item.name)=\(item.value)" }
         for item in advertisement.queryItems { path += "&\(item.name)=\(Self.escape(item.value))" }
         return try await SocketStream.open(socketPath: socketPath, path: path, headers: headers(secret: secret),

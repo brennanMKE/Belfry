@@ -3,6 +3,7 @@
 #if os(macOS)
 @testable import BelfryCLIKit
 @testable import BelfryClient
+@testable import BelfryRemoteCLI
 import BelfryIdentity
 import BelfryProtocol
 @testable import BelfryServer
@@ -214,6 +215,35 @@ struct ControllerStreamTests {
         await beta.close()
         await batty.close()
         try await server.stop()
+    }
+
+    /// The CLI's controller attaches (`belfry send` on the local socket, `belfry control` and
+    /// `attach` on a remote host) name their streams, a new UUID each time; observers don't.
+    @Test func theCLINamesEachControllerAttach() async throws {
+        let provider = EchoProvider()
+        let server = try await LocalSocketServer.start(provider: provider)
+        let created = try await provider.create(CreateTerminalRequest(), for: .local("batty"))
+        let client = UnixSocketLocalTierClient(socketPath: server.path, client: "batty")
+        var names: [String] = []
+        for _ in 0..<2 {
+            let stream = try await client.attach(created.id, role: .controller, secret: nil)
+            var frames = stream.frames.makeAsyncIterator()
+            #expect(try await frames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
+            let name = try #require(await provider.info(created.id)?.controllerStream)
+            #expect(ControllerStreamName.parse(name) == name)
+            names.append(name)
+            await stream.close()
+        }
+        #expect(names[0] != names[1])
+        let observer = try await client.attach(created.id, role: .observer, secret: nil)
+        var frames = observer.frames.makeAsyncIterator()
+        #expect(try await frames.next() == .geometry(TerminalGrid(columns: 80, rows: 24)))
+        await observer.close()
+        try await server.stop()
+
+        #expect(TerminalSession.streamName(for: .controller) != nil)
+        #expect(TerminalSession.streamName(for: .controller) != TerminalSession.streamName(for: .controller))
+        #expect(TerminalSession.streamName(for: .observer) == nil)
     }
 }
 #endif

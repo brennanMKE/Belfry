@@ -29,11 +29,17 @@ struct TerminalSession {
         case failed(String)
     }
 
+    /// A new name for every controller attach (issue 0243): with it, another app of this device
+    /// can't take control with `ifUncontrolled` while this window holds it. An older host ignores
+    /// the query item.
+    static func streamName(for role: TerminalRole) -> UUID? { role == .controller ? UUID() : nil }
+
     private var label: String { terminal.number.map { "\(host.name) #\($0)" } ?? "\(host.name) \(terminal.id)" }
     private var selector: String { terminal.number.map(String.init) ?? terminal.id }
 
     func run() async throws -> String {
-        let stream = client.stream(terminal.id, role: role, ifUncontrolled: role == .controller && ifUncontrolled)
+        let stream = client.stream(terminal.id, role: role, ifUncontrolled: role == .controller && ifUncontrolled,
+                                   stream: Self.streamName(for: role))
         let raw = try RawMode.enter()
         TerminalIO.write(Array("\u{1b}[H\u{1b}[2J".utf8))
         let outcome = await withTaskGroup(of: Outcome?.self) { group in
