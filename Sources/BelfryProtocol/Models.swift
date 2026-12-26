@@ -453,7 +453,8 @@ public struct TerminalInfo: Codable, Sendable, Equatable, Identifiable {
     /// hand-offs. Nil when the input was typed, when there was none, and from older servers.
     public var inputNotTyped: InputNotTyped?
     /// When its process ended (issue 0258), the same time as `TerminalRecord.endedAt`; kept
-    /// across hand-offs. Nil while it runs, and from servers without
+    /// across hand-offs. The time of the hand-off for one that ended under a server too old to
+    /// record it. Nil while it runs, and from servers without
     /// `ServerCapability.terminalsEndedAt`: `state` says whether it ended.
     public var endedAt: Date?
 

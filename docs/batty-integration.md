@@ -513,23 +513,38 @@ unchanged. To recognise its own control, a device compares the key hash with its
 client compares its client name (`info.isControlled(byLocalClient: "batty")`). Server side,
 `ClientIdentity.isController(of:)` applies the same rule as `isCreator(of:)`.
 
-### The list, pushed: `terminals/1` on `/v1/connect` (issue 0259)
+### The list, pushed: `terminals/1` on `/v1/connect` (issues 0259, 0261)
 
 Open `{"service": "terminals", "version": 1, "topic": "list"}` on a data connection
-(`TerminalsService`). Snapshots are `{"terminals": [TerminalInfo...]}` (`TerminalsSnapshot`): the
-whole list the device may see, as `GET /v1/terminals` answers it unfiltered.
+(`TerminalsService`). Snapshots are `{"terminals": [TerminalInfo...], "asOf": "...", "revision": n}`
+(`TerminalsSnapshot`): the whole list the device may see, as `GET /v1/terminals` answers it
+unfiltered.
 
 - One comes at once, then one after a change: a terminal started, ended, forgotten or evicted, or
   any `TerminalInfo` field changed other than `lastOutputAt` and `lastInputAt`. Those two move with
-  every byte, so they push nothing on their own and are as of the snapshot that carries them.
+  every byte, so on their own they send nothing unless `activityInterval` asks for it.
 - Each snapshot replaces the last. A terminal that isn't in it is gone, or hidden from this device.
-- Params (optional): `{"interval": s}`, at least `s` seconds between snapshots, 1 to 60 (default 1;
-  `badParams` outside it). After a quiet spell a change is sent at once. Programs that animate their
-  title (claude while it works) change the list about once a second, so ask for more when a few
-  seconds' delay is fine. Pausing the subscription stops them; resuming sends the current list.
+- Params, all optional (`badParams` when out of range):
+  - `interval`: at least this many seconds between snapshots, 1 to 60 (default 2). After a quiet
+    spell a change is sent at once. Programs that animate their title (claude while it works)
+    change the list about once a second, so ask for more when a few seconds' delay is fine.
+  - `activityInterval`: also send a snapshot when only the activity times changed, this many
+    seconds after the last one, 10 to 3600. For "last output N minutes ago", 30 to 60 is enough.
+- The list is read for each subscription when its snapshot is due, never cached: every time in it
+  is as of `asOf`. Pausing stops the reads; resuming sends a fresh snapshot, `interval` or not.
+- `asOf` is the server's time just before the read, in whole seconds, on the clock that gives
+  `createdAt`, `lastOutputAt` and `endedAt`: take ages from `asOf`, not from this device's clock.
+- `revision` orders reads within the connection's `epoch`, across subscriptions and connections: a
+  higher one was started later. It increases with gaps, and starts again with a new `epoch`.
+- A snapshot read before a create or forget can arrive after its answer. To settle it, send the
+  request `read` (no params) on the subscription once the create or forget has answered: it answers
+  a `TerminalsSnapshot`, and every snapshot with a lower `revision` can be dropped. Ids are never
+  reused, so hiding a forgotten id for good works too.
 - Offered with `controlOwn`, `observeOthers` or `observeLocal`. A permission change that alters
   which terminals the device may see closes its data connections with 4001
   (`permissionsChanged`): reconnect and open again.
+- A list over the 2 MiB message limit ends the subscription with `ended failed`, and opening it
+  again ends the same way: poll `GET /v1/terminals` then.
 - **Support check:** `terminals/1` in `ServerInfo.capabilities` or `hello`. Without it, poll
   `GET /v1/terminals`.
 
@@ -4206,3 +4221,15 @@ could carry unchanged.
   lists `terminals/1`, subscribe instead of polling the list every minute
   (`subscribe(_:as: TerminalsSnapshot.self)`; an `interval` of a few seconds is enough for a list),
   and keep polling servers without it.
+- 2026-12-26 (#0261): **`terminals/1` before its first release** (no released server has the older
+  form): `TerminalsSnapshot` gains `asOf` and `revision`; params gain `activityInterval`; request
+  `read`; the default `interval` is 2 s, not 1; the list is read for a subscription when it is due,
+  so a resume or a second subscriber never gets old times and a paused one costs nothing. New API:
+  `DataChangesPlan`, `DataReadReason`, `DataSubscriptionPlan.init(opened:interval:changes:)`,
+  `TerminalsService.read`. **Batty changes:** pass `activityInterval` for "last output N minutes
+  ago", take ages from `asOf`, and send `read` after a create or forget.
+- 2026-12-26 (#0262): `belfry send --if-uncontrolled --json` names who has control on exit 5:
+  `"controlledBy"`, a `TerminalCreator` as in `TerminalInfo`, absent when they have just left.
+  What each exit code promises is in `docs/agent-cli.md`. `TerminalInfo.endedAt` is "at the latest" for a
+  terminal that ended under a server too old to record it and was then adopted in a hand-off: the
+  time of that hand-off. Wire: unchanged.

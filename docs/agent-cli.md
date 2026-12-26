@@ -364,6 +364,7 @@ belfry data <service>[/<major>] [topic] [--host name] [--interval s] [--params j
 |---|---|---|---|
 | `host` | `metrics` (`HostSnapshot`) | `--interval` | controlOwn, observeOthers or observeLocal |
 | `processes` | `list` (`ProcessListSnapshot`); `process` (`ProcessSnapshot`) | `--interval`; `process`: one of `--pid`, `--name`, `--terminal` | controlOwn |
+| `terminals` | `list` (`TerminalsSnapshot`) | `--interval`; `--params '{"activityInterval":30}'` | controlOwn, observeOthers or observeLocal |
 | `git` | `status` (`GitStatusUpdate`) | `--path` (required) | controlOwn |
 | `logs` | `stream` (events of `LogRecord`) | the query in `--params`, e.g. `{"query":{"macos":{"predicate":"process == \"sshd\""}}}` | controlOwn and logs |
 
@@ -828,8 +829,21 @@ belfry close <id>; belfry forget <id>
 `send` takes control: a person's Tab that controls the terminal drops to observing. With
 `--if-uncontrolled` (issue 0257) it types only when no other client is in control; otherwise it
 types nothing, leaves that client in control and exits 5 (`--json`:
-`{"bytes":0,"controlled":true,"id":"t4"}`). A server too old for the condition is refused with
-exit 1 and nothing typed.
+`{"bytes":0,"controlled":true,"controlledBy":{"type":"device","deviceName":"Air","keyHash":"..."},"id":"t4"}`;
+`controlledBy` is absent when they have just left). A server too old for the condition is refused
+with exit 1 and nothing typed.
+
+- **Exit 5 means nothing was typed.** Exit 1 or 4 after the attach (`another controller took over
+  before the input was written`, a timeout) means unknown: some of the text may have been typed.
+  Look with `belfry output` before sending it again.
+- The condition is checked once, at the attach. Someone who takes control after that gets it.
+- A controller that hangs or loses its network keeps control until the server's keepalive drops
+  it, about 30 s. Until then `--if-uncontrolled` exits 5.
+- A send holds control until its text is written, so one to a program that doesn't read its input
+  holds it until `--timeout` (default 60 s).
+- A send's own control normally ends before the command returns, though the server doesn't promise
+  it. Should the next send get exit 5 for that, `controlledBy` names the earlier one's client;
+  repeating is safe.
 
 Watch every agent terminal for attention with one wait (issue 0209), then bring the person in:
 

@@ -330,8 +330,11 @@ struct Command {
                 ? try await client.attachIfUncontrolled(id, secret: controlSecret)
                 : try await client.attach(id, role: .controller, secret: controlSecret)
         } catch let refusal as LocalTierControlled {
+            var result = SendResult(id: id, bytes: 0, controlled: true)
+            // Read after the refusal, so whoever has control now, if anyone still does.
+            if json { result.controlledBy = try? await client.terminals(labels: [:]).first { $0.id == id }?.controlledBy }
             throw CLIFailure(code: .controlled, message: "\(refusal.message); nothing was typed",
-                             stdout: json ? try BelfryCLI.encode(SendResult(id: id, bytes: 0, controlled: true)) : "")
+                             stdout: json ? try BelfryCLI.encode(result) : "")
         }
         let seq: UInt64 = 1
         let outcome = try await Waiter(stream: stream, sleep: context.sleep, timeout: limit, quiet: nil).run(
@@ -1032,6 +1035,7 @@ struct SendResult: Encodable {
     var bytes: Int
     /// `--if-uncontrolled` typed nothing: another client controls the terminal.
     var controlled: Bool?
+    var controlledBy: TerminalCreator?
 }
 
 struct SignalResult: Encodable {

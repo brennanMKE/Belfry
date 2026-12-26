@@ -94,6 +94,15 @@ public struct DataSubscriptionPlan: Sendable {
         self.updates = updates
     }
 
+    /// A subscription that reads its own snapshot when something changed and it is due, so nothing
+    /// is read while it is paused. It shares its source with no other.
+    public var changes: DataChangesPlan?
+
+    public init(opened: DataOpened, interval: Duration, changes: DataChangesPlan) {
+        self.init(opened: opened, source: UUID().uuidString, interval: interval) { throw DataEnded(reason: .failed) }
+        self.changes = changes
+    }
+
     /// A subscription that sends no snapshots and only carries requests.
     public static func requestsOnly(_ opened: DataOpened) -> DataSubscriptionPlan {
         var plan = DataSubscriptionPlan(opened: opened, source: "", interval: .zero) { throw DataEnded(reason: .failed) }
@@ -107,6 +116,34 @@ public struct DataSubscriptionPlan: Sendable {
     public init(opened: DataOpened, source: String, events: DataEventsPlan) {
         self.init(opened: opened, source: source, interval: .zero) { throw DataEnded(reason: .failed) }
         self.events = events
+    }
+}
+
+/// Why a `DataChangesPlan` is read.
+public enum DataReadReason: Sendable, Equatable {
+    /// The subscription started or resumed: `read` must return a snapshot.
+    case fresh
+    /// `changes` ticked since the last read.
+    case changed
+    /// `refreshInterval` has passed since the last snapshot or refresh.
+    case refresh
+}
+
+/// What a subscription with its own reads needs (`terminals/1`).
+public struct DataChangesPlan: Sendable {
+    /// Ticks when `read` may have something new; ticks may coalesce. Ending ends the subscription.
+    public var changes: @Sendable () async -> AsyncStream<Void>
+    /// Also read this long after the last snapshot or refresh, for what `changes` leaves out.
+    public var refreshInterval: Duration?
+    /// One snapshot's JSON, or nil when there is nothing to send for that reason. Calls never
+    /// overlap. Throwing ends the subscription, as `DataSubscriptionPlan.sample` does.
+    public var read: @Sendable (DataReadReason) async throws -> Data?
+
+    public init(changes: @escaping @Sendable () async -> AsyncStream<Void>, refreshInterval: Duration? = nil,
+                read: @escaping @Sendable (DataReadReason) async throws -> Data?) {
+        self.changes = changes
+        self.refreshInterval = refreshInterval
+        self.read = read
     }
 }
 

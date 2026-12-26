@@ -10,6 +10,9 @@ import Foundation
 ///
 /// With `updates` it samples nothing: it reads that stream and sends each subscriber the newest
 /// snapshot it hasn't had, once its interval allows.
+///
+/// With `changes` it reads a snapshot for a subscriber when that one is due and something changed
+/// since its last read, or its refresh is due.
 actor SharedProducer {
     struct Subscriber {
         var interval: Duration
@@ -18,6 +21,9 @@ actor SharedProducer {
         var paused = false
         /// `updates` only: the newest version this subscriber was sent.
         var sentVersion = 0
+        /// `changes` only: the next read must send, and when the last snapshot or refresh was.
+        var fresh = true
+        var refreshed: Duration = .zero
         let deliver: @Sendable (Data) async -> Void
         let end: @Sendable (DataEnded) async -> Void
     }
@@ -26,6 +32,7 @@ actor SharedProducer {
     private let minimumInterval: Duration
     private let sample: @Sendable () async throws -> Data
     private let updates: (@Sendable () -> AsyncThrowingStream<Data, any Error>)?
+    private let changes: DataChangesPlan?
     private var feed: Task<Void, Never>?
     private var latest: Data?
     private var version = 0
@@ -36,11 +43,12 @@ actor SharedProducer {
     private(set) var stopped = false
 
     init(clock: any DataClock, minimumInterval: Duration, sample: @escaping @Sendable () async throws -> Data,
-         updates: (@Sendable () -> AsyncThrowingStream<Data, any Error>)? = nil) {
+         updates: (@Sendable () -> AsyncThrowingStream<Data, any Error>)? = nil, changes: DataChangesPlan? = nil) {
         self.clock = clock
         self.minimumInterval = minimumInterval
         self.sample = sample
         self.updates = updates
+        self.changes = changes
     }
 
     /// False once the producer has stopped (its last subscriber left, or it failed); the hub
@@ -52,6 +60,7 @@ actor SharedProducer {
         if loop == nil {
             loop = Task { await run() }
             if let updates { feed = Task { await consume(updates) } }
+            if let changes { feed = Task { await watch(changes) } }
         }
         wake()
         return true
@@ -72,6 +81,7 @@ actor SharedProducer {
         if !paused {
             subscriber.due = subscriber.lastSent.map { $0 + minimumInterval } ?? .zero
             subscriber.sentVersion = 0
+            subscriber.fresh = true
         }
         subscribers[id] = subscriber
         wake()
@@ -101,6 +111,15 @@ actor SharedProducer {
         await fail(ended)
     }
 
+    private func watch(_ plan: DataChangesPlan) async {
+        for await _ in await plan.changes() {
+            guard !stopped else { return }
+            version += 1
+            wake()
+        }
+        await fail(DataEnded(reason: .failed))
+    }
+
     private func fail(_ ended: DataEnded) async {
         guard !stopped else { return }
         let ending = Array(subscribers.values)
@@ -118,6 +137,10 @@ actor SharedProducer {
         while !stopped, !Task.isCancelled {
             if updates != nil {
                 await push()
+                continue
+            }
+            if let changes {
+                await pull(changes)
                 continue
             }
             guard let due = subscribers.values.filter({ !$0.paused }).map(\.due).min() else {
@@ -180,5 +203,52 @@ actor SharedProducer {
             subscribers[id] = sent
             await subscriber.deliver(data)
         }
+    }
+
+    /// One step of the `changes` loop: park until a subscriber has something to read for, wait
+    /// until it is due, then read for it.
+    private func pull(_ plan: DataChangesPlan) async {
+        var next: (id: UUID, at: Duration, reason: DataReadReason)?
+        for (id, subscriber) in subscribers where !subscriber.paused {
+            let at: Duration, reason: DataReadReason
+            if subscriber.fresh || subscriber.sentVersion < version {
+                (at, reason) = (subscriber.due, subscriber.fresh ? .fresh : .changed)
+            } else if let refresh = plan.refreshInterval {
+                (at, reason) = (max(subscriber.due, subscriber.refreshed + refresh), .refresh)
+            } else {
+                continue
+            }
+            if next.map({ at < $0.at }) ?? true { next = (id, at, reason) }
+        }
+        guard let next else {
+            await withCheckedContinuation { parked = $0 }
+            return
+        }
+        let now = clock.now
+        if next.at > now {
+            let clock = self.clock
+            let sleep = Task { _ = try? await clock.sleep(until: next.at) }
+            sleeper = sleep
+            await sleep.value
+            sleeper = nil
+            return
+        }
+        // Marked before the read: a change or a resume during it asks for another.
+        subscribers[next.id]?.sentVersion = version
+        subscribers[next.id]?.fresh = false
+        if next.reason != .changed { subscribers[next.id]?.refreshed = now }
+        let data: Data?
+        do {
+            data = try await plan.read(next.reason)
+        } catch {
+            await fail(error as? DataEnded ?? DataEnded(reason: .failed))
+            return
+        }
+        guard !stopped, let data, var subscriber = subscribers[next.id] else { return }
+        subscriber.lastSent = now
+        subscriber.due = now + subscriber.interval
+        subscriber.refreshed = now
+        subscribers[next.id] = subscriber
+        await subscriber.deliver(data)
     }
 }

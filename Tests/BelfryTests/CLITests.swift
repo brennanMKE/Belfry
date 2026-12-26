@@ -400,7 +400,7 @@ final class CLIFixture: Sendable {
         #expect(refused.stderr == "belfry: terminal \(id) is controlled by another client; nothing was typed\n")
         let json = await fixture.run(["send", id, "two", "--if-uncontrolled", "--json"])
         #expect(json.exitCode == .controlled)
-        #expect(json.stdout == #"{"bytes":0,"controlled":true,"id":"\#(id)"}"# + "\n")
+        #expect(json.stdout == #"{"bytes":0,"controlled":true,"controlledBy":{"deviceName":"Air","keyHash":"aa","type":"device"},"id":"\#(id)"}"# + "\n")
         #expect(await tab.role == .controller)
         #expect(await fixture.provider.info(id)?.controller == "Air")
         #expect(await fixture.run(["output", id]).stdout == "one\n")
