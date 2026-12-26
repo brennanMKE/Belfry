@@ -11,6 +11,29 @@
         No items yet: Belfry 0.1.0 is unreleased.
     -->
     <item>
+      <title>0.4.4</title>
+      <pubDate>Sat, 26 Dec 2026 06:49:14 +0000</pubDate>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://belfry.sstools.co/changelog.html#v0-4-4</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <p>Safer ending and restarting of Projects, and test servers that can restart.</p>
+        <ul>
+          <li>Ending a Project names the run it means, so an End can never stop a run that was started again in the meantime.</li>
+          <li>Restarting a Tab's command is safe to repeat and names the terminal it replaces, so it can't run twice.</li>
+          <li>Starting a Project again right after ending it never picks up the terminals that are still closing.</li>
+          <li>A restarted Tab opens at the size of the window that shows it.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://belfry.sstools.co/downloads/Belfry-0.4.4.dmg"
+        sparkle:version="202612260641"
+        sparkle:shortVersionString="0.4.4"
+        sparkle:edSignature="mzhkb6TDe2EynFHumNiiEfjU+3zPsoOrjP+iZCo20Fusybx2uFAj1INVdfg1TMWPT88K7jtcmFbxliHiQWs5Cw=="
+        length="40189665"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>0.4.2</title>
       <pubDate>Sat, 26 Dec 2026 03:26:50 +0000</pubDate>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>

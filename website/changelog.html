@@ -29,6 +29,25 @@
         <h1>Changelog</h1>
         <p class="lede">What changed in each release. Numbers in parentheses are entries in the project's issue tracker.</p>
 
+        <article class="release" id="v0-4-4">
+            <h2>0.4.4 <span class="badge">2026-12-25</span></h2>
+            <p>Safer ending and restarting of Projects, and test servers that can restart. 0.4.3 was tagged but not released: it didn't build for Linux. 0.4.4 is 0.4.3 with that fixed.</p>
+
+            <h3>New</h3>
+            <ul>
+                <li><strong>Ending a Project names its run.</strong> An app can say which run it means to end. If the Project was started again in the meantime, the End is refused and the new run keeps running. <code>belfry project end</code> names the run it showed. (0252)</li>
+                <li><strong>Restarting a Tab is safe to repeat.</strong> An app can give a Tab's restart a request id, and name the terminal it replaces (or say it saw the Tab empty). A lost answer can be repeated without starting the command twice, also after an in-place update or a restart. (0251)</li>
+                <li><strong>Restarts open at the right size.</strong> A restarted Tab can be given its client, columns and rows, and each Tab of a run reports its folder. (0254)</li>
+                <li><strong>Test servers can restart.</strong> <code>belfry test-server --keep-home</code> keeps its home when stopped, and <code>--restart &lt;home&gt;</code> brings it back with the same key, pairings and data but none of its terminals, as after a real restart. (0255)</li>
+            </ul>
+
+            <h3>Fixed</h3>
+            <ul>
+                <li>Starting or joining a Project run right after ending it no longer takes in terminals that are still closing. (0253)</li>
+                <li>The record of recent Project starts kept on disk no longer holds the Tabs' commands or the window arrangement. (0251)</li>
+            </ul>
+        </article>
+
         <article class="release" id="v0-4-2">
             <h2>0.4.2 <span class="badge">2026-12-25</span></h2>
             <p>Startup commands typed safely, repeat-safe Project starts, and test servers that can be updated in place.</p>
