@@ -132,6 +132,8 @@ public actor RunStore {
     private var seen: Set<String> = []
     /// Projects whose end is under way in this store; a stored `ending` outside it is a leftover.
     private var ending: Set<String> = []
+    /// Terminals an end has asked to end that were still running when last listed (issue 0253).
+    private var endedByRuns: Set<String> = []
     private var settling: Task<Void, Never>?
     /// Starts remembered by caller and `requestID` (issue 0239), in `startsURL`.
     var starts: [StartKey: StartEntry] = [:]
@@ -258,8 +260,9 @@ public actor RunStore {
         } else if fromArrangement {
             throw RunStoreError.conflict("there is no lost run to rebuild", reason: RunRefusal.Reason.notLost)
         }
+        let dying = endedByRuns.union(await provider.endingTerminals())
         let labelled = live.values.filter { terminal in
-            terminal.state == .running
+            terminal.state == .running && !dying.contains(terminal.id)
                 && (ProjectRuns.isLabelled(terminal.labels, for: projectId)
                     || (existing.map { terminal.labels[ProjectRuns.runLabel] == $0.id } ?? false))
         }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
@@ -642,6 +645,7 @@ public actor RunStore {
             }
             do {
                 try await provider.terminate(info.id, by: caller.identity)
+                endedByRuns.insert(info.id)
                 results.append(RunEndResult(slot: slot.stored.slot, terminal: info.id, outcome: RunEndResult.ended))
             } catch PTYProviderError.notFound {
                 results.append(RunEndResult(slot: slot.stored.slot, terminal: info.id, outcome: RunEndResult.notRunning))
@@ -654,7 +658,7 @@ public actor RunStore {
         let members = Set(run.slots.compactMap(\.terminal))
         for stray in await provider.terminals() where stray.state == .running && stray.labels[ProjectRuns.runLabel] == run.id
             && !members.contains(stray.id) && caller.endProblem(stray) == nil {
-            try? await provider.terminate(stray.id, by: caller.identity)
+            if (try? await provider.terminate(stray.id, by: caller.identity)) != nil { endedByRuns.insert(stray.id) }
         }
         guard var latest = runs[projectId], latest.id == run.id else {
             return RunEndResponse(state: remaining.isEmpty ? .ended : .running, membersRevision: run.membersRevision,
@@ -727,6 +731,7 @@ public actor RunStore {
     func liveTerminals() async -> [String: TerminalInfo] {
         let listed = await provider.terminals()
         seen.formUnion(listed.map(\.id))
+        endedByRuns.formIntersection(listed.filter { $0.state == .running }.map(\.id))
         return Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 

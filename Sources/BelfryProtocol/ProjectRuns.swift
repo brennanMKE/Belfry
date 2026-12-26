@@ -125,6 +125,11 @@ extension ServerCapability {
     /// restart is `409 conflict` with reason `slotMoved` and starts nothing. A server without it
     /// ignores the field.
     public static let projectsRunsRestartReplaces = "projects.runs.restartReplaces"
+    /// A run start (and `adopt`, `adoptOnly`) leaves out the terminals an end has begun ending
+    /// (issue 0253): it never adopts one, `adoptOnly` with only those is `nothingToAdopt`, and a
+    /// plain start starts the Project as if they had exited. A server without it counts them as
+    /// running until they exit (a few seconds after an end).
+    public static let projectsRunsStartSkipsEnding = "projects.runs.startSkipsEnding"
 }
 
 /// Where a start's definition comes from: exactly one of `revision` (the `belfry.projects`

@@ -237,6 +237,9 @@ public protocol PTYProvider: Sendable {
     /// How much of each terminal's newest output is kept for replay (`ServerInfo.outputKeptBytes`).
     /// The default is nil.
     var outputKeptBytes: Int? { get }
+    /// The running terminals `terminate` has begun ending and that haven't exited yet (issue
+    /// 0253), across a hand-off. A run start doesn't adopt them. The default is none.
+    func endingTerminals() async -> Set<String>
 }
 
 extension PTYProvider {
@@ -289,6 +292,8 @@ extension PTYProvider {
     public var namesControllerStreams: Bool { false }
 
     public var outputKeptBytes: Int? { nil }
+
+    public func endingTerminals() async -> Set<String> { [] }
 }
 
 /// Answers `GET /v1/terminals/{id}` and `POST /v1/terminals/status` from a provider's list and

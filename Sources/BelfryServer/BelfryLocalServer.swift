@@ -177,7 +177,8 @@ public struct BelfryLocalServer: Sendable {
             if tier.runs != nil {
                 info.capabilities = (info.capabilities ?? []) + [ServerCapability.projectsRuns, ServerCapability.projectsRunsAdoptOnly,
                                                                  ServerCapability.projectsRunsStartOnce, ServerCapability.projectsRunsEndNamesRun,
-                                                                 ServerCapability.projectsRunsRestartOnce, ServerCapability.projectsRunsRestartReplaces]
+                                                                 ServerCapability.projectsRunsRestartOnce, ServerCapability.projectsRunsRestartReplaces,
+                                                                 ServerCapability.projectsRunsStartSkipsEnding]
             }
             if tier.provider is any LocalPTYProvider {
                 info.capabilities = (info.capabilities ?? []) + [ServerCapability.localCreateAsParent]

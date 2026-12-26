@@ -177,7 +177,35 @@ actor EchoProvider: LocalPTYProvider {
 
     nonisolated var typesInput: Bool { true }
 
+    /// When set, `terminate` only marks a terminal ending, as a shell's SIGHUP does; `finishEnding` ends it.
+    /// `reportsEnding` false: `endingTerminals` stays empty, as a provider that can't tell.
+    var slowExits = false
+    private var reportsEnding = true
+    private var ending: Set<String> = []
+
+    func setSlowExits(_ slow: Bool, reported: Bool = true) {
+        slowExits = slow
+        reportsEnding = reported
+    }
+
+    func endingTerminals() async -> Set<String> { reportsEnding ? ending : [] }
+
+    func finishEnding() async {
+        let ids = ending
+        ending = []
+        for id in ids { try? await endNow(id) }
+    }
+
     func terminate(_ id: String, by client: ClientIdentity) async throws {
+        guard terminals[id] != nil else { throw PTYProviderError.notFound(id) }
+        if slowExits {
+            if terminals[id]?.info.state == .running { ending.insert(id) }
+            return
+        }
+        try await endNow(id)
+    }
+
+    private func endNow(_ id: String) async throws {
         guard var terminal = terminals[id] else { throw PTYProviderError.notFound(id) }
         terminal.info.state = .exited(code: 0)
         let runtime = UInt64(max(0, Date().timeIntervalSince(terminal.info.createdAt)) * 1000)

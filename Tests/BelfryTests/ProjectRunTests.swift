@@ -252,6 +252,48 @@ import Testing
         #expect(await refusal { try await runs.start(projectID, fromArrangement, for: local) }?.code == BelfryErrorCode.invalidRequest)
     }
 
+    /// Issue 0253: an end's terminals take a while to exit; a start meanwhile doesn't adopt them.
+    @Test func aStartAfterAnEndLeavesOutTheTerminalsBeingEnded() async throws {
+        let provider = EchoProvider()
+        await provider.setSlowExits(true)
+        let runs = try store(provider)
+        let first = try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local).run
+        let old = Set(first.slots.compactMap(\.terminal))
+        let end = try await runs.end(projectID, membersRevision: first.membersRevision, for: local)
+        #expect(end.state == .ended)
+        #expect(await provider.terminals().filter { $0.state == .running }.count == 3)
+        #expect(await provider.endingTerminals() == old)
+
+        let adoptOnly = RunStartRequest(definition: inline, commandsHash: hash, adoptOnly: true)
+        #expect(await refusal { try await runs.start(projectID, adoptOnly, for: local) }?.reason == RunRefusal.Reason.nothingToAdopt)
+        let handedOff = try store(provider)
+        #expect(await refusal { try await handedOff.start(projectID, adoptOnly, for: local) }?.reason == RunRefusal.Reason.nothingToAdopt)
+
+        let again = try await runs.start(projectID, RunStartRequest(definition: inline, commandsHash: hash, adopt: true), for: local)
+        #expect(again.started && !again.adopted && again.run.id != first.id)
+        let fresh = Set(again.run.slots.compactMap(\.terminal))
+        #expect(fresh.count == 3 && fresh.isDisjoint(with: old))
+        #expect(again.run.slots.allSatisfy { $0.state == .running })
+
+        await provider.finishEnding()
+        let status = try await runs.status(projectID, for: local)
+        #expect(status.id == again.run.id && status.state == .running && Set(status.slots.compactMap(\.terminal)) == fresh)
+        #expect(try await runs.start(projectID, adoptOnly, for: local).started == false)
+    }
+
+    /// Issue 0253: terminals an end asked to end are left out even when the provider doesn't say so.
+    @Test func aStartLeavesOutTerminalsItsStoreEndedWithoutTheProvidersWord() async throws {
+        let provider = EchoProvider()
+        await provider.setSlowExits(true, reported: false)
+        let runs = try store(provider)
+        let first = try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local).run
+        _ = try await runs.end(projectID, membersRevision: first.membersRevision, for: local)
+        let adoptOnly = RunStartRequest(definition: inline, commandsHash: hash, adoptOnly: true)
+        #expect(await refusal { try await runs.start(projectID, adoptOnly, for: local) }?.reason == RunRefusal.Reason.nothingToAdopt)
+        let plain = try await runs.start(projectID, RunStartRequest(definition: inline, commands: false), for: local)
+        #expect(plain.started && !plain.adopted)
+    }
+
     @Test func terminalsJoinByTheirRunLabelOrTheMembersRoute() async throws {
         let provider = EchoProvider()
         let runs = try store(provider)

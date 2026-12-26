@@ -95,6 +95,19 @@ struct ShellProviderTests {
         #expect(await provider.terminals().isEmpty)
     }
 
+    /// Issue 0253.
+    @Test func aTerminalBeingEndedIsListedAsEndingUntilItExits() async throws {
+        let provider = makeProvider()
+        let info = try await provider.create(CreateTerminalRequest(command: "trap '' HUP TERM; echo trapped; read line"), for: client)
+        let attachment = try await provider.attach(info.id, role: .controller, for: client)
+        _ = try await read(attachment) { _, text in text.contains("trapped") }
+        #expect(await provider.endingTerminals().isEmpty)
+        try await provider.terminate(info.id, by: client)
+        #expect(await provider.endingTerminals() == [info.id])
+        _ = try await read(attachment) { frame, _ in if case .exited = frame { true } else { false } }
+        #expect(await provider.endingTerminals().isEmpty)
+    }
+
     @Test func backspaceErasesAWholeUTF8Character() async throws {
         let provider = makeProvider()
         let info = try await provider.create(CreateTerminalRequest(command: "stty -a; echo stty-done"), for: client)

@@ -1814,6 +1814,15 @@ false` and runs nothing.
    the previous run's `belfry.run`) with no live run: `conflict`, reason `running`, with their ids
    in `terminals`, unless the start says `adopt: true`.
 
+   **Terminals being ended don't count** (issue 0253, `ServerCapability.projectsRunsStartSkipsEnding`,
+   `projects.runs.startSkipsEnding`, both tiers). An end sends SIGHUP and its terminals can take a
+   few seconds (SIGTERM, then SIGKILL) to exit. Steps 4 and 5 and `adoptOnly` leave out every
+   terminal that an end (or `DELETE /v1/terminals/{id}`) has begun ending: a start never adopts
+   one, `adoptOnly` with only those is `nothingToAdopt`, and a plain start starts the Project as
+   if they had exited, while they finish exiting beside the new run (they keep the old run's
+   labels, so nothing joins them to it). The provider keeps the mark across an exec hand-off. An
+   older server counts them as running until they exit.
+
    **`adoptOnly: true`** (issue 0244, `ServerCapability.projectsRunsAdoptOnly`,
    `projects.runs.adoptOnly`, both tiers) is checked after step 2 and before step 3: when none of
    the Project's terminals runs, the start is `409 conflict` with reason `nothingToAdopt` and
@@ -2116,7 +2125,9 @@ On `commands` or `changed`, read the Project again and ask. Poll `runs()` for th
 Write the arrangement with `ifRevision` and a fresh `writeId` per change; on `arrangement`, read
 the run, apply your change to its arrangement and write again. End with the `membersRevision`
 the confirmation showed and, with `projects.runs.endNamesRun`, that run's id as `run`; on
-`otherRun` the Project was started again meanwhile: nothing ended, show the new run and ask again. Add Tabs by creating them with the `belfry.run` and `belfry.slot` labels.
+`otherRun` the Project was started again meanwhile: nothing ended, show the new run and ask again.
+With `projects.runs.startSkipsEnding`, a start right after an end leaves out the terminals still
+exiting, so Start Project Again needs no wait. Add Tabs by creating them with the `belfry.run` and `belfry.slot` labels.
 After a host restart (`lost`), Start Again is `from: "arrangement"`.
 
 ## Agent processes
@@ -4041,6 +4052,18 @@ revision of https://github.com/brennanMKE/Belfry.
   lists them, send the slot's terminal id as `replaces` and a new UUID `requestID` per Restart
   (the same one on a retry after a lost answer); on `slotMoved` read the run and attach to the
   slot's terminal; on `interrupted` read the run before offering Restart again.
+
+- 2026-12-25 (#0253): **a start leaves out terminals being ended**: after an end (Batty's "Start
+  Project Again"), the Project's terminals take up to about 4 s to exit. A start, `adopt: true`
+  or `adoptOnly` in that window now leaves them out instead of counting them as running: it
+  never adopts one, `adoptOnly` with only those answers `nothingToAdopt`, and a plain start
+  starts the Project while they finish exiting. The mark survives an exec hand-off (the shell
+  provider already carried `terminating`). New capability `projects.runs.startSkipsEnding`
+  (`ServerCapability.projectsRunsStartSkipsEnding`), on both tiers wherever `projects.runs` is
+  listed. New API: `PTYProvider.endingTerminals()` (defaulted to none). Wire: unchanged. **Batty
+  changes:** for Start Project Again, when the host lists `projects.runs.startSkipsEnding`, start
+  right after the end answers; without it, wait for the ended run's terminals to exit (or retry
+  on `running`) before starting.
 
 ## Later: multiplexed connection
 

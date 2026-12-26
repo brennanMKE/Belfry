@@ -213,6 +213,10 @@ public actor ShellProvider: LocalPTYProvider {
         sessions.values.map(\.info).sorted { $0.createdAt < $1.createdAt }
     }
 
+    public func endingTerminals() async -> Set<String> {
+        Set(sessions.values.filter { $0.ending != nil && $0.info.state == .running }.map(\.info.id))
+    }
+
     public func create(_ request: CreateTerminalRequest, for client: ClientIdentity) async throws -> CreatedTerminal {
         guard request.kind == .terminal else {
             throw PTYProviderError.conflict("this server can't host \(request.kind.rawValue) processes")
