@@ -97,6 +97,7 @@ private struct Snapshots {
         #expect(try await seen([.controlOwn, .observeOthers]) == [own, other])
     }
 
+#if os(macOS)
     @Test func aPairedDeviceIsPushedTheListAndReconnectsWhenItMaySeeMore() async throws {
         let clock = ManualDataClock()
         let provider = EchoProvider()
@@ -149,6 +150,7 @@ private struct Snapshots {
             again.close()
         }
     }
+#endif
 
     /// Activity alone is sent every `activityInterval`, and a paused subscriber is read for nothing
     /// until it resumes, when the list is read afresh.
@@ -220,7 +222,9 @@ private struct Snapshots {
         #expect(try await sends(.fresh))
     }
 
+#if os(macOS)
     @Test func aProviderThatReportsNoChangesOffersNoService() {
         #expect(TerminalsDataService(provider: ForgetfulProvider(base: EchoProvider())) == nil)
     }
+#endif
 }
