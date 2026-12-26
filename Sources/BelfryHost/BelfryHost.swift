@@ -516,7 +516,8 @@ public final class BelfryHost: Sendable {
                                      handoffs: handoffs.count.withLock { $0 } + 1, shell: shell, webSessions: sessions,
                                      webSetupCode: await authenticator.exportSetupCode(), instanceID: configuration.instanceID,
                                      instance: configuration.instance, createAnswers: answers,
-                                     runStarts: RunStartsHandoff(exportedAt: Self.monotonicSeconds(), starts: await runs.exportStarts()),
+                                     runStarts: RunStartsHandoff(exportedAt: Self.monotonicSeconds(), starts: await runs.exportStarts(),
+                                                                 restarts: await runs.exportRestarts()),
                                      takeBacks: handoffs.takeBacks.withLock { $0 }, testServer: await testServerHandoff())
         handoff.withLock { phase in
             if case .accepted(let executable, _, let keeper) = phase { phase = .accepted(executable: executable, state: state, keeper: keeper) }
@@ -684,7 +685,8 @@ public final class BelfryHost: Sendable {
     /// Remembers the run starts the previous image answered (issue 0239). The new image already
     /// read them from the starts file; these are measured by the monotonic clock instead.
     private func restore(_ starts: RunStartsHandoff) async {
-        let restored = await runs.restoreStarts(starts.starts, elapsed: Self.monotonicSeconds() - starts.exportedAt)
+        let restored = await runs.restoreStarts(starts.starts + (starts.restarts ?? []),
+                                                elapsed: Self.monotonicSeconds() - starts.exportedAt)
         if restored > 0 {
             logger.notice("hand-off kept \(restored, privacy: .public) remembered run starts")
         }
@@ -1057,6 +1059,8 @@ struct TestServerHandoff: Codable, Sendable {
 struct RunStartsHandoff: Codable, Sendable {
     var exportedAt: TimeInterval
     var starts: [RememberedRunStart]
+    /// Slot restarts (issue 0251); nil from images before them, and ignored by them.
+    var restarts: [RememberedRunStart]?
 }
 
 /// The remembered create answers a hand-off carries (issue 0229). `exportedAt` is

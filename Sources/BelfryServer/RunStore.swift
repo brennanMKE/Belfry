@@ -472,9 +472,12 @@ public actor RunStore {
     // MARK: - Slots
 
     /// Starts an exited, lost or empty slot again, under the approval rule for its command alone.
-    public func restart(_ projectId: String, slot: String, _ request: RunRestartRequest, for caller: RunCaller) async throws -> RunStatus {
+    /// `once` names the remembered restart it answers (issue 0251, see `restart`).
+    func restartSlot(_ projectId: String, slot: String, _ request: RunRestartRequest, for caller: RunCaller, once: StartKey?) async throws
+        -> RunStatus {
         let projectId = try Self.projectKey(projectId)
         guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not start terminals") }
+        if let replaces = request.replaces, replaces.isEmpty { throw RunStoreError.invalid("replaces names a terminal id") }
         await settle()
         await acquire(projectId)
         defer { release(projectId) }
@@ -482,6 +485,9 @@ public actor RunStore {
         let live = await liveTerminals()
         try requireRunning(run, live: live)
         guard let index = run.slots.firstIndex(where: { $0.slot == slot }) else { throw RunStoreError.notFound("no slot \(slot)") }
+        if let replaces = request.replaces, run.slots[index].terminal?.lowercased() != replaces.lowercased() {
+            throw RunStoreError.conflict("the slot's terminal isn't the one named; nothing was started", reason: RunRefusal.Reason.slotMoved)
+        }
         let view = await view(run, live: live)
         guard view.slots[index].live.state != .running else {
             throw RunStoreError.conflict("the slot's terminal is running", reason: RunRefusal.Reason.slotRunning)
@@ -494,6 +500,7 @@ public actor RunStore {
                                title: title, command: tab?.command)
         let typing = request.commands != false
         try Self.approve(item.command.map { [(slot, $0)] } ?? [], typing: typing, hash: request.commandsHash)
+        if let once { try markPending(once, projectId: projectId, runID: run.id, slot: slot) }
         let (slots, results) = try await create([item], runID: run.id, projectId: projectId, typing: typing,
                                                 extras: run.extras ?? RunExtras(), request: RunStartRequest(), for: caller)
         guard let made = slots.first, made.terminal != nil else {
@@ -504,7 +511,12 @@ public actor RunStore {
         guard var current = runs[projectId], current.id == run.id else { throw RunStoreError.notFound("no run of Project \(projectId)") }
         if let at = current.slots.firstIndex(where: { $0.slot == slot }) { current.slots[at] = made } else { current.slots.append(made) }
         current.membersRevision += 1
-        try commit(current)
+        do {
+            try commit(current)
+        } catch {
+            if let once { rememberFailure(once, error) }
+            throw error
+        }
         Self.logger.notice("runs: restarted a slot of \(projectId, privacy: .public)\(typing ? "" : ", no command", privacy: .public)")
         return Self.status(current, await self.view(current, live: await liveTerminals()), caller)
     }

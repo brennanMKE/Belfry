@@ -467,6 +467,8 @@ import Testing
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsAdoptOnly))
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsStartOnce))
             #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsEndNamesRun))
+            #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsRestartOnce))
+            #expect(try await server.client(book).info().offers(ServerCapability.projectsRunsRestartReplaces))
             let bookClient = server.client(book), airClient = server.client(air)
             let request = RunStartRequest(definition: RunDefinition(inline: project.json), commandsHash: ProjectRuns.commandsHash(for: project))
             let started = try await bookClient.startRun(projectID, request)
@@ -517,6 +519,8 @@ import Testing
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsAdoptOnly))
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsStartOnce))
         #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsEndNamesRun))
+        #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsRestartOnce))
+        #expect(try await client.serverInfo().offers(ServerCapability.projectsRunsRestartReplaces))
         let missing = await #expect(throws: RunRefusal.self) { try await client.run(projectID) }
         #expect(missing?.code == BelfryErrorCode.notFound)
         let nothing = await #expect(throws: RunRefusal.self) {
@@ -540,9 +544,16 @@ import Testing
         #expect(status.slots.count == 2 && status.membersRevision == 2)
         let arranged = try await client.putRunArrangement(projectID, RunArrangementPut(arrangement: "{}", ifRevision: 0, writeId: "w"))
         #expect(arranged.arrangementRevision == 1)
-        try await client.terminate(try #require(started.run.slots[0].terminal))
-        status = try await client.restartRunSlot(projectID, slot: tab.id, RunRestartRequest(commands: false))
+        let ended0 = try #require(started.run.slots[0].terminal)
+        try await client.terminate(ended0)
+        let restart = RunRestartRequest(commands: false, requestID: UUID().uuidString, replaces: ended0)
+        status = try await client.restartRunSlot(projectID, slot: tab.id, restart)
         #expect(status.slots[0].state == .running && status.membersRevision == 3)
+        #expect(try await client.restartRunSlot(projectID, slot: tab.id, restart) == status)
+        let moved = await #expect(throws: RunRefusal.self) {
+            try await client.restartRunSlot(projectID, slot: tab.id, RunRestartRequest(commands: false, replaces: ended0))
+        }
+        #expect(moved?.code == BelfryErrorCode.conflict && moved?.reason == RunRefusal.Reason.slotMoved)
         let other = try await provider.create(CreateTerminalRequest(labels: [ProjectRuns.legacyProjectLabel: projectID]), for: .local("batty"))
         status = try await client.addRunMembers(projectID, terminals: [other.terminal.id])
         #expect(status.slots.count == 3)

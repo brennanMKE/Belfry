@@ -298,6 +298,9 @@ annotate.
     showed; a stale one, or a run started again meanwhile (`otherRun`, issue 0252), reads the run
     again and asks again (with `--yes` it fails and ends nothing). A run that isn't live exits 1; members this
     client may not end leave it running, exit 1.
+  - No verb restarts a slot. A client that does, over the local tier, sends a new `requestID`
+    per restart and the slot's terminal as `replaces` (issue 0251, docs/batty-integration.md,
+    "Repeating a slot restart").
   - Asking needs stdin and stdout to be a terminal; otherwise, and always with `--json`, `--yes`
     (and `--adopt` for adopting) says yes, and `open --yes` then fails rather than asks again when
     the Project changed meanwhile. `--json` prints the `DocumentList`-based list

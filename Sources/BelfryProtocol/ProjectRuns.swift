@@ -117,6 +117,14 @@ extension ServerCapability {
     /// isn't the Project's run, the end is `409 conflict` with reason `otherRun` and ends nothing.
     /// A server without it ignores the item, so a client checks for it first.
     public static let projectsRunsEndNamesRun = "projects.runs.endNamesRun"
+    /// `RunRestartRequest.requestID` (issue 0251): a repeated slot restart answers the first one's
+    /// answer and starts nothing, across a hand-off and a restart. A server without it ignores the
+    /// field and restarts the slot again.
+    public static let projectsRunsRestartOnce = "projects.runs.restartOnce"
+    /// `RunRestartRequest.replaces` (issue 0251): when the slot's terminal is another one, the
+    /// restart is `409 conflict` with reason `slotMoved` and starts nothing. A server without it
+    /// ignores the field.
+    public static let projectsRunsRestartReplaces = "projects.runs.restartReplaces"
 }
 
 /// Where a start's definition comes from: exactly one of `revision` (the `belfry.projects`
@@ -483,10 +491,21 @@ public struct RunRestartRequest: Codable, Sendable, Equatable {
     public var commandsHash: String?
     /// False opens the shell without typing the command.
     public var commands: Bool?
+    /// Makes the restart safe to repeat (issue 0251, `ServerCapability.projectsRunsRestartOnce`),
+    /// with `CreateRequestID`'s rules: a restart that repeats an id the same caller used within
+    /// `CreateRequestID.window` gets the first restart's answer and starts nothing. Kept apart from
+    /// start ids, so the same id on a start and a restart names two requests.
+    public var requestID: String?
+    /// The terminal id the client means to replace, the slot's terminal it last read (issue 0251,
+    /// `ServerCapability.projectsRunsRestartReplaces`). When the slot's terminal is another one
+    /// (or none), the restart is `409 conflict` with reason `slotMoved` and starts nothing.
+    public var replaces: String?
 
-    public init(commandsHash: String? = nil, commands: Bool? = nil) {
+    public init(commandsHash: String? = nil, commands: Bool? = nil, requestID: String? = nil, replaces: String? = nil) {
         self.commandsHash = commandsHash
         self.commands = commands
+        self.requestID = requestID
+        self.replaces = replaces
     }
 }
 
@@ -592,10 +611,14 @@ public struct RunRefusal: Codable, Sendable, Equatable, Error, CustomStringConve
         public static let slotRunning = "slotRunning"
         /// An `adoptOnly` start found none of the Project's terminals running; nothing started.
         public static let nothingToAdopt = "nothingToAdopt"
-        /// A repeated `requestID` whose first start was cut off by a restart after it may have
-        /// created terminals and typed their commands; nothing was started now (issue 0239).
+        /// A repeated `requestID` whose first start (or slot restart, issue 0251) was cut off by a
+        /// server restart after it may have created terminals and typed their commands; nothing
+        /// was started now (issue 0239).
         public static let interrupted = "interrupted"
         /// An end named a run (`run`) that isn't the Project's run; nothing ended (issue 0252).
         public static let otherRun = "otherRun"
+        /// A restart named the terminal it replaces (`replaces`) and the slot's terminal is
+        /// another one, or none; nothing was started (issue 0251).
+        public static let slotMoved = "slotMoved"
     }
 }

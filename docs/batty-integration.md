@@ -1729,7 +1729,7 @@ writer named by `Belfry-Client`.
 | `DELETE /v1/projects/{projectId}/run?membersRevision=N[&run=ID]` | → `RunEndResponse` |
 | `POST /v1/projects/{projectId}/run/members` | `RunMembersRequest {terminals: [id]}` → `RunStatus` |
 | `PUT /v1/projects/{projectId}/run/arrangement` | `RunArrangementPut {arrangement, ifRevision, writeId}` → `RunArrangementResult {run, arrangementRevision}` |
-| `POST /v1/projects/{projectId}/run/slots/{slot}/restart` | `RunRestartRequest {commandsHash?, commands?}` → `RunStatus` |
+| `POST /v1/projects/{projectId}/run/slots/{slot}/restart` | `RunRestartRequest {commandsHash?, commands?, requestID?, replaces?}` → `RunStatus` |
 | `DELETE /v1/projects/{projectId}/run/slots/{slot}` | → `RunStatus` (drops a slot that isn't running) |
 
 Bodies are at most 6 × 64 KiB + 4 KiB and may nest at most 3 levels (the Project and the
@@ -1909,6 +1909,39 @@ false`, an ended one is started again), so check the capability before relying o
   process: `RunStore` keeps them (`exportStarts()`, `restoreStarts(_:elapsed:)`,
   `RememberedRunStart`).
 
+### Repeating a slot restart (issue 0251)
+
+A slot restart whose answer was lost can be retried without restarting the slot twice (which would
+end nothing, but start a second terminal in the slot's place and type its command again). Two
+fields on `RunRestartRequest`, each with its own capability, listed on both tiers wherever
+`projects.runs` is; an older server ignores both and restarts the slot again, so check first.
+
+- **`requestID`** (`projects.runs.restartOnce`, `ServerCapability.projectsRunsRestartOnce`): as a
+  start's `requestID` above, with the same rules, caller, window (10 minutes), bound (1024, shared
+  with starts) and failures: a repeat by the same caller gets the first restart's answer (the
+  same `RunStatus`, as it was then) and starts and types nothing; a repeat while the first is under
+  way waits for it; a restart refused before it created its terminal (`commands`, `slotRunning`,
+  `notRunning`, `404`, a failed create) is forgotten; one that created its terminal and couldn't
+  store the run keeps its `500`. Restart ids are kept apart from start ids: the same id on a start
+  and on a restart names two requests. They are written to the same file,
+  `<data>/project-run-starts.json`, under `restarts` (an older server ignores that key), with a
+  `pending` entry (naming the slot) written before the terminal is created, and an exec hand-off
+  carries them (`HostHandoffState.runStarts.restarts`, additive). A `RunStatus` holds no terminal
+  secret, so an answer read back from disk is the whole answer. A repeat of a restart that was
+  `pending` when the server stopped is `409 conflict` with reason `interrupted` and starts nothing:
+  read the run (`GET .../run`) to see whether the slot holds a new terminal before asking again.
+- **`replaces`** (`projects.runs.restartReplaces`, `ServerCapability.projectsRunsRestartReplaces`):
+  the terminal id the client read in the slot and means to replace (either case). When the slot's
+  terminal is another one, or the slot has none, the restart is `409 conflict` with reason
+  `slotMoved` (`RunRefusal.Reason.slotMoved`) and starts nothing; it is checked after the run's
+  state and before the slot's. An empty `replaces` is `400`. Leave it out for an `empty` slot.
+  Without a lost answer to worry about it also stops a restart the client confirmed against an
+  older slot.
+- **Clients:** `BelfryClient.restartRunSlot` and `LocalTierClient.restartRunSlot` send the request
+  as given; `RunRestartRequest(commandsHash:commands:requestID:replaces:)` defaults the new
+  fields to nil. In process: `RunStore.restart(_:slot:_:for:)`, `exportRestarts()` (a hand-off),
+  `restoreStarts(_:elapsed:)` (takes both), `RememberedRunStart.slot` and `.restarted`.
+
 ### Membership, slots and states
 
 - **Joining.** A Tab added later joins by being created with the `belfry.run=<run id>` label
@@ -1930,7 +1963,9 @@ false`, an ended one is started again), so check the capability before relying o
 - **Restart** (`POST .../slots/{slot}/restart`, `controlOwn`) starts an `exited`, `lost` or
   `empty` slot of a running run again, under the approval rule for that slot's command (from the
   snapshot), in its Tab's folder (or where its terminal started), named as before. `conflict`
-  `slotRunning` for a running slot, `notRunning` when the run isn't running.
+  `slotRunning` for a running slot, `notRunning` when the run isn't running, `slotMoved` when
+  `replaces` isn't the slot's terminal; `requestID` makes it safe to repeat (see "Repeating a slot
+  restart").
 - **Remove** (`DELETE .../slots/{slot}`) drops a slot that isn't running (`slotRunning` otherwise).
 
 ### States
@@ -2009,7 +2044,7 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 | 409 `not_permitted` | | no `controlOwn`; adopting or adding terminals the caller may not control (`terminals`) |
 | 409 `conflict` | `running` | the Project's terminals run without a run (`terminals`) |
 | 409 `conflict` | `nothingToAdopt` | an `adoptOnly` start found none of the Project's terminals running; nothing started |
-| 409 `conflict` | `interrupted` | a repeated `requestID` whose first start was cut off by a restart after it may have made terminals; nothing started |
+| 409 `conflict` | `interrupted` | a repeated `requestID` whose first start (or slot restart) was cut off by a server restart after it may have made terminals; nothing started |
 | 409 `conflict` | `changed` | the stored definition's revision isn't the one named (`revision`) |
 | 409 `conflict` | `commands` | `commandsHash` is missing or doesn't match |
 | 409 `conflict` | `members` | a stale `membersRevision` (`revision`) |
@@ -2018,6 +2053,7 @@ Refusals are `RunRefusal`, an `ErrorBody` with `reason`, `revision` and `termina
 | 409 `conflict` | `notRunning` | the run isn't running (members, restart, a labelled create), or has ended (arrangement) |
 | 409 `conflict` | `notLost` | `from: "arrangement"` without a lost run |
 | 409 `conflict` | `slotRunning` | restarting or removing a running slot |
+| 409 `conflict` | `slotMoved` | a restart's `replaces` isn't the slot's terminal (or the slot has none); nothing started |
 | 429 `limit_reached` | | an arrangement over 64 KiB; 256 runs kept, all live |
 | 429 / 503 | | the create rate or a terminal limit refused the start's first batch (`BelfryLimitRefusal`) |
 
@@ -2031,9 +2067,9 @@ revision and last `writeId`, the start's own labels and tags, and the exits it h
 256 runs (`ProjectRuns.maxRuns`); a new one drops the oldest that has ended (by an end or because
 every member exited), else the oldest `lost` one; with all 256 live it is `429`. A file that can't be read is moved aside (`project-runs.unreadable-<time>.json`)
 and logged, and the store starts empty. Logs name Project and run ids, counts and outcomes; never
-commands, names, folders or arrangements. Remembered starts (issue 0239) are in
-`<data>/project-run-starts.json` beside it (see "Repeating a start"); one that can't be read is
-logged and ignored.
+commands, names, folders or arrangements. Remembered starts (issue 0239) and slot restarts
+(issue 0251) are in `<data>/project-run-starts.json` beside it (see "Repeating a start"); one that
+can't be read is logged and ignored.
 
 ### Events
 
@@ -2073,6 +2109,9 @@ with `projects.runs.adoptOnly`, send `adoptOnly: true` too, and on `nothingToAdo
 terminals ended meanwhile: start again as a plain open). With `projects.runs.startOnce`, send a new
 `requestID` with each start the user asks for and the same one when you repeat it after a lost
 answer; on `interrupted`, read the run and the Project's terminals before asking again.
+Restart a Tab with the slot's terminal id as `replaces` (`projects.runs.restartReplaces`) and a
+new `requestID` per Restart the user asks for, the same one on a retry (`projects.runs.restartOnce`);
+`slotMoved` means the slot already holds another terminal: read the run and attach to it.
 On `commands` or `changed`, read the Project again and ask. Poll `runs()` for the Running list.
 Write the arrangement with `ifRevision` and a fresh `writeId` per change; on `arrangement`, read
 the run, apply your change to its arrangement and write again. End with the `membersRevision`
@@ -3984,6 +4023,24 @@ revision of https://github.com/brennanMKE/Belfry.
   `run` with `endRun(_:membersRevision:run:)`; treat `otherRun` as "the Project was started again,
   nothing ended" and confirm again against the new run. Keep comparing the run id before sending
   for hosts without it.
+- 2026-12-25 (#0251): **a slot restart can be repeated safely**: `RunRestartRequest` gains two
+  optional fields, each with its own capability on both tiers wherever `projects.runs` is listed.
+  `requestID` (`projects.runs.restartOnce`, `ServerCapability.projectsRunsRestartOnce`) works as a
+  start's (#0239): same rules and window, keyed apart from start ids, a repeat gets the first
+  restart's `RunStatus` and starts nothing, kept across a restart in
+  `<data>/project-run-starts.json` (new key `restarts`; a `pending` entry is written before the
+  terminal is made, and a repeat of one cut off by a server restart is `409 conflict`
+  `interrupted`) and across a hand-off (`RunStartsHandoff.restarts`, additive). `replaces`
+  (`projects.runs.restartReplaces`, `ServerCapability.projectsRunsRestartReplaces`) names the
+  terminal the restart replaces: when the slot's terminal is another one (or none) the restart is
+  `409 conflict` with the new reason `slotMoved` (`RunRefusal.Reason.slotMoved`) and starts
+  nothing; an empty one is `400`. New API: `RunRestartRequest(commandsHash:commands:requestID:replaces:)`
+  (new parameters defaulted), `RunStore.exportRestarts()`, `RememberedRunStart.slot` and
+  `.restarted`. No CLI change: `belfry` doesn't restart slots. Wire: additive; an older host
+  ignores both fields and restarts the slot again. **Batty changes:** for Restart, when the host
+  lists them, send the slot's terminal id as `replaces` and a new UUID `requestID` per Restart
+  (the same one on a retry after a lost answer); on `slotMoved` read the run and attach to the
+  slot's terminal; on `interrupted` read the run before offering Restart again.
 
 ## Later: multiplexed connection
 

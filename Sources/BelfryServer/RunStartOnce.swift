@@ -7,11 +7,11 @@ import Foundation
 import os
 #endif
 
-/// A run start remembered by caller and `requestID` (issue 0239), as the starts file and a
-/// hand-off keep it. Exactly one of `response` and `failure` is set once the start answered;
-/// neither while it is `pending`: its terminals may have been created and typed into, and no answer
-/// was recorded. In memory and in a hand-off it holds terminal secrets (never logged); the file
-/// never does.
+/// A run start (issue 0239) or slot restart (issue 0251, `slot` set) remembered by caller and
+/// `requestID`, as the starts file and a hand-off keep it. Exactly one of `response` (a start's),
+/// `restarted` (a restart's) and `failure` is set once it answered; none while it is `pending`: its
+/// terminals may have been created and typed into, and no answer was recorded. In memory and in a
+/// hand-off a start's answer holds terminal secrets (never logged); the file never does.
 public struct RememberedRunStart: Codable, Sendable, Equatable {
     /// `CreateOnce.callerKey`: a device by its key hash, a local client by its name.
     public var caller: String
@@ -24,9 +24,13 @@ public struct RememberedRunStart: Codable, Sendable, Equatable {
     public var response: RunStartResponse?
     /// A start that created terminals but couldn't store its run: its `500 internal` message.
     public var failure: String?
+    /// The slot a restart restarted; nil for a start. Restarts and starts never share a key.
+    public var slot: String?
+    /// A restart's answer.
+    public var restarted: RunStatus?
 
     public init(caller: String, requestID: String, age: TimeInterval, projectId: String, runID: String? = nil,
-                response: RunStartResponse? = nil, failure: String? = nil) {
+                response: RunStartResponse? = nil, failure: String? = nil, slot: String? = nil, restarted: RunStatus? = nil) {
         self.caller = caller
         self.requestID = requestID
         self.age = age
@@ -34,27 +38,47 @@ public struct RememberedRunStart: Codable, Sendable, Equatable {
         self.runID = runID
         self.response = response
         self.failure = failure
+        self.slot = slot
+        self.restarted = restarted
     }
 
-    public var isPending: Bool { response == nil && failure == nil }
+    public var isPending: Bool { response == nil && restarted == nil && failure == nil }
+
+    /// At most one answer, and of its own kind.
+    var isWellFormed: Bool {
+        [response != nil, restarted != nil, failure != nil].count(where: { $0 }) <= 1
+            && (slot == nil ? restarted == nil : response == nil)
+    }
+
+    var key: StartKey { StartKey(caller: caller, requestID: requestID, restart: slot != nil) }
 }
 
-/// `project-run-starts.json`: the remembered starts, each `age` as of `savedAt` (wall clock).
+/// `project-run-starts.json`: the remembered starts and restarts, each `age` as of `savedAt` (wall
+/// clock). Restarts have their own key, so an image before them ignores them.
 struct StoredRunStarts: Codable {
     var version: Int
     var savedAt: Date
     var starts: [RememberedRunStart]
+    var restarts: [RememberedRunStart]?
 }
 
 struct StartKey: Hashable, Sendable {
     var caller: String
     var requestID: String
+    /// A slot restart's id (issue 0251): never the same request as a start with that id.
+    var restart = false
+}
+
+/// What a remembered request answered.
+enum RunOnceAnswer: Sendable {
+    case started(RunStartResponse)
+    case restarted(RunStatus)
 }
 
 struct StartEntry {
     let serial: UInt64
-    /// The start under way in this process; nil once it answered, and for one restored.
-    var task: Task<RunStartResponse, any Error>?
+    /// The request under way in this process; nil once it answered, and for one restored.
+    var task: Task<RunOnceAnswer, any Error>?
     /// When `remembered` was set, by the store's clock.
     var madeAt: Date?
     var remembered: RememberedRunStart?
@@ -77,6 +101,11 @@ struct StartEntry {
 /// repeat of a `pending` start whose run was stored answers that run (`started`, no `results`), one
 /// whose run wasn't is refused `409 interrupted`. Neither starts or types anything.
 ///
+/// Slot restarts with a `requestID` (issue 0251) are remembered the same way, under their own keys
+/// and in the file's `restarts`: the pending entry is written before the restart creates its
+/// terminal, the answer is its `RunStatus` (no secrets), and a repeat of a `pending` restart after a
+/// server restart is refused `409 interrupted`. Starts and restarts share the limit.
+///
 /// Times are the store's wall clock (`now`); a restart measures its gap by the wall clock too,
 /// from the file's `savedAt` (never negative), and a hand-off by the monotonic clock.
 extension RunStore {
@@ -85,32 +114,65 @@ extension RunStore {
 
     public func start(_ projectId: String, _ request: RunStartRequest, for caller: RunCaller) async throws -> RunStartResponse {
         guard let requestID = request.requestID else { return try await startRun(projectId, request, for: caller, once: nil) }
+        let key = try onceKey(requestID, restart: false, for: caller)
+        let answer = try await once(key, projectId: projectId, slot: nil, for: caller) {
+            .started(try await self.startRun(projectId, request, for: caller, once: key))
+        }
+        guard case .started(let response) = answer else { throw RunStoreError.failed("the remembered start has no answer") }
+        return response
+    }
+
+    /// Restarts a slot (issue 0251): with a `requestID`, once per caller and id, as `start`.
+    public func restart(_ projectId: String, slot: String, _ request: RunRestartRequest, for caller: RunCaller) async throws -> RunStatus {
+        guard let requestID = request.requestID else { return try await restartSlot(projectId, slot: slot, request, for: caller, once: nil) }
+        let key = try onceKey(requestID, restart: true, for: caller)
+        let answer = try await once(key, projectId: projectId, slot: slot, for: caller) {
+            .restarted(try await self.restartSlot(projectId, slot: slot, request, for: caller, once: key))
+        }
+        guard case .restarted(let status) = answer else { throw RunStoreError.failed("the remembered restart has no answer") }
+        return status
+    }
+
+    private func onceKey(_ requestID: String, restart: Bool, for caller: RunCaller) throws -> StartKey {
         if let problem = CreateRequestID.problem(with: requestID) { throw RunStoreError.invalid(problem) }
         guard caller.controlsOwn else { throw RunStoreError.notPermitted("this device may not start terminals") }
         forgetExpiredStarts()
-        let key = StartKey(caller: CreateOnce.callerKey(caller.identity), requestID: requestID)
+        return StartKey(caller: CreateOnce.callerKey(caller.identity), requestID: requestID, restart: restart)
+    }
+
+    private func once(_ key: StartKey, projectId: String, slot: String?, for caller: RunCaller,
+                      _ work: @escaping @Sendable () async throws -> RunOnceAnswer) async throws -> RunOnceAnswer {
+        let what = key.restart ? "restart" : "start"
         if let entry = starts[key] {
             onStartRepeat?()
-            Self.logger.notice("runs: a start was repeated; answering the first")
+            Self.logger.notice("runs: a \(what, privacy: .public) was repeated; answering the first")
             if let task = entry.task { return try await task.value }
             return try await answer(entry.remembered, for: caller)
         }
         makeRoomForStart()
         startSerial += 1
         let mine = startSerial
-        let task = Task { try await self.startRun(projectId, request, for: caller, once: key) }
+        let task = Task { try await work() }
         starts[key] = StartEntry(serial: mine, task: task)
         do {
-            let response = try await task.value
+            let answer = try await task.value
             if starts[key]?.serial == mine {
                 let projectKey = (try? Self.projectKey(projectId)) ?? projectId
+                var remembered = RememberedRunStart(caller: key.caller, requestID: key.requestID, age: 0, projectId: projectKey, slot: slot)
+                switch answer {
+                case .started(let response):
+                    remembered.runID = response.run.id
+                    remembered.response = response
+                case .restarted(let status):
+                    remembered.runID = status.id
+                    remembered.restarted = status
+                }
                 starts[key]?.task = nil
                 starts[key]?.madeAt = now()
-                starts[key]?.remembered = RememberedRunStart(caller: key.caller, requestID: key.requestID, age: 0,
-                                                             projectId: projectKey, runID: response.run.id, response: response)
+                starts[key]?.remembered = remembered
                 saveStartsLogging()
             }
-            return response
+            return answer
         } catch {
             if starts[key]?.serial == mine {
                 if starts[key]?.remembered?.failure != nil {
@@ -125,19 +187,20 @@ extension RunStore {
         }
     }
 
-    /// Before the start creates a terminal: writes that it may have, or throws and creates nothing.
-    func markPending(_ key: StartKey, projectId: String, runID: String) throws {
+    /// Before the start (or restart) creates a terminal: writes that it may have, or throws and
+    /// creates nothing.
+    func markPending(_ key: StartKey, projectId: String, runID: String, slot: String? = nil) throws {
         guard let entry = starts[key], entry.task != nil else { return }
         starts[key]?.madeAt = now()
         starts[key]?.remembered = RememberedRunStart(caller: key.caller, requestID: key.requestID, age: 0, projectId: projectId,
-                                                     runID: runID)
+                                                     runID: runID, slot: slot)
         do {
             try saveStarts()
         } catch {
             starts[key]?.remembered = nil
             starts[key]?.madeAt = nil
             Self.logger.error("runs: can't save the remembered starts: \(String(describing: error), privacy: .public)")
-            throw RunStoreError.failed("the start couldn't be remembered; nothing was started")
+            throw RunStoreError.failed("the \(key.restart ? "restart" : "start") couldn't be remembered; nothing was started")
         }
     }
 
@@ -150,13 +213,18 @@ extension RunStore {
         saveStartsLogging()
     }
 
-    private func answer(_ remembered: RememberedRunStart?, for caller: RunCaller) async throws -> RunStartResponse {
+    private func answer(_ remembered: RememberedRunStart?, for caller: RunCaller) async throws -> RunOnceAnswer {
         guard let remembered else { throw RunStoreError.failed("the remembered start has no answer") }
-        if let response = remembered.response { return response }
+        if let response = remembered.response { return .started(response) }
+        if let restarted = remembered.restarted { return .restarted(restarted) }
         if let failure = remembered.failure { throw RunStoreError.failed(failure) }
+        if remembered.slot != nil {
+            throw RunStoreError.conflict("the first restart with this requestID was cut off by a server restart after it may have started a terminal; nothing was started now",
+                                         reason: RunRefusal.Reason.interrupted)
+        }
         if let runID = remembered.runID, let run = runs.values.first(where: { $0.id == runID }) {
             let view = await view(run, live: await liveTerminals())
-            return RunStartResponse(started: true, run: Self.status(runs[run.projectId] ?? run, view, caller))
+            return .started(RunStartResponse(started: true, run: Self.status(runs[run.projectId] ?? run, view, caller)))
         }
         throw RunStoreError.conflict("the first start with this requestID was cut off by a restart after it may have started terminals; nothing was started now",
                                      reason: RunRefusal.Reason.interrupted)
@@ -167,13 +235,19 @@ extension RunStore {
     /// The remembered starts, oldest first, for a hand-off: answered ones and `pending` ones.
     public func exportStarts() -> [RememberedRunStart] {
         forgetExpiredStarts()
-        return Self.exported(starts, now: now())
+        return Self.exported(starts, now: now()).filter { $0.slot == nil }
+    }
+
+    /// The remembered slot restarts (issue 0251), as `exportStarts`; `restoreStarts` takes both.
+    public func exportRestarts() -> [RememberedRunStart] {
+        forgetExpiredStarts()
+        return Self.exported(starts, now: now()).filter { $0.slot != nil }
     }
 
     /// Remembers starts a previous image exported, each for what is left of its window (`age +
     /// elapsed`, negative `elapsed` counting as 0), over one read from the file unless that one
-    /// answered and this one didn't. A start under way here, an expired one and one with both a
-    /// response and a failure are skipped; past the limit the oldest go first. Returns how many it
+    /// answered and this one didn't. Restarts (`slot` set) are keyed apart from starts. A start under
+    /// way here, an expired one and one with more than one answer are skipped; past the limit the oldest go first. Returns how many it
     /// remembered.
     @discardableResult
     public func restoreStarts(_ remembered: [RememberedRunStart], elapsed: TimeInterval = 0) -> Int {
@@ -182,8 +256,8 @@ extension RunStore {
         var restored = 0
         for item in remembered.sorted(by: { $0.age > $1.age }) {
             let age = max(0, item.age) + max(0, elapsed)
-            guard age < CreateRequestID.window, item.response == nil || item.failure == nil else { continue }
-            let key = StartKey(caller: item.caller, requestID: item.requestID)
+            guard age < CreateRequestID.window, item.isWellFormed else { continue }
+            let key = item.key
             if let known = starts[key], known.task != nil || (item.isPending && known.remembered?.isPending == false) { continue }
             if starts[key] == nil { makeRoomForStart() }
             startSerial += 1
@@ -216,17 +290,18 @@ extension RunStore {
         let elapsed = max(0, now.timeIntervalSince(file.savedAt))
         var loaded: [StartKey: StartEntry] = [:]
         var serial: UInt64 = 0
-        for item in file.starts.sorted(by: { $0.age > $1.age }).suffix(CreateRequestID.maxRemembered) {
+        let restarts = (file.restarts ?? []).filter { $0.slot != nil }
+        let all = file.starts.filter { $0.slot == nil } + restarts
+        for item in all.sorted(by: { $0.age > $1.age }).suffix(CreateRequestID.maxRemembered) {
             let age = max(0, item.age) + elapsed
-            guard age < CreateRequestID.window, item.response == nil || item.failure == nil else { continue }
+            guard age < CreateRequestID.window, item.isWellFormed else { continue }
             serial += 1
             var kept = item
             kept.age = 0
-            loaded[StartKey(caller: item.caller, requestID: item.requestID)] = StartEntry(serial: serial, madeAt: now.addingTimeInterval(-age),
-                                                                                       remembered: kept)
+            loaded[item.key] = StartEntry(serial: serial, madeAt: now.addingTimeInterval(-age), remembered: kept)
         }
         if !loaded.isEmpty { logger.notice("runs: remembered starts loaded \(loaded.count, privacy: .public)") }
-        if loaded.count != file.starts.count || file.starts.contains(where: { $0.response?.results.contains { $0.terminal != nil } == true }) {
+        if loaded.count != file.starts.count + (file.restarts?.count ?? 0) || file.starts.contains(where: { $0.response?.results.contains { $0.terminal != nil } == true }) {
             do {
                 try writeStarts(loaded, now: now, to: url)
             } catch {
@@ -247,7 +322,9 @@ extension RunStore {
             }
             return item
         }
-        let file = StoredRunStarts(version: startsFormatVersion, savedAt: now, starts: kept)
+        let restarts = kept.filter { $0.slot != nil }
+        let file = StoredRunStarts(version: startsFormatVersion, savedAt: now, starts: kept.filter { $0.slot == nil },
+                                   restarts: restarts.isEmpty ? nil : restarts)
         try PrivateFile.write(try BelfryJSON.encoder().encode(file), to: url)
     }
 
