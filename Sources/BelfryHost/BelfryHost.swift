@@ -241,10 +241,13 @@ public final class BelfryHost: Sendable {
         var services: [any DataService] = [
             HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader(), terminals: terminals),
             FilesDataService(reader: LocalFileReader(home: home)), GitDataService(runner: commandRunner, home: home),
+            VolumesDataService(reader: DarwinVolumeReader()),
         ]
         if readsSystemLog { services.append(LogsDataService(runner: commandRunner)) }
         #else
-        var services: [any DataService] = [FilesDataService(reader: LocalFileReader(home: home))]
+        var services: [any DataService] = [
+            FilesDataService(reader: LocalFileReader(home: home)), VolumesDataService(reader: LinuxVolumeReader()),
+        ]
         #endif
         if let documents { services.append(DocumentsDataService(store: documents)) }
         if let terminals, let service = TerminalsDataService(provider: terminals) { services.append(service) }

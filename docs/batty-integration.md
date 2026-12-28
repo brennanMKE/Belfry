@@ -2625,6 +2625,56 @@ _ = try await subscription.request(DataRequest(name: GitService.Request.rescan))
   `processes.workingDirectory`, from each snapshot; show it as unavailable when the field is
   absent. Without the capability, hide the row.
 
+## Volumes: storage (issue 0172)
+
+`volumes/1`, topic `volumes` (`VolumesService`), sends the server's mounted volumes and their space.
+`VolumesParams {interval?}` is 5 to 60 seconds, 10 by default. Every snapshot is a whole
+`VolumesSnapshot`:
+
+```json
+{"sampledAt": "2026-12-27T18:00:00Z", "volumes": [
+  {"id": "6DE2948A-...", "name": "Macintosh HD", "mountPath": "/", "fileSystem": "apfs",
+   "kind": "internal", "bus": "appleFabric", "isRoot": true, "isEjectable": false,
+   "isRemovable": false, "isReadOnly": false, "totalBytes": 994662584320,
+   "availableBytes": 109028868096, "importantAvailableBytes": 114011683792,
+   "purgeableBytes": 4982815696, "containerID": "AC03C60A-...", "state": "ok"},
+  {"id": "09d2564e...", "name": "Media", "mountPath": "/Volumes/Media", "fileSystem": "smbfs",
+   "kind": "network", "isRoot": false, "isEjectable": false, "isRemovable": false,
+   "isReadOnly": false, "totalBytes": 10000796725248, "availableBytes": 5365760000000,
+   "server": "nas", "state": "notResponding"}]}
+```
+
+- **Order and ids.** The root is first, then by mount path. `id` and `containerID` are opaque; `id`
+  is unique in a snapshot and stays the same between snapshots. Volumes with the same `containerID`
+  share their space, so count it once.
+- **When.** At each subscription's own interval, and about a second after a mount or unmount to
+  every subscription that isn't paused.
+- **Sizes.** `availableBytes` is what a user other than root can write. On APFS both sizes are the
+  container's. There is no used size: it is total less available. `totalBytes` 0 means never
+  measured.
+- **`importantAvailableBytes`, `purgeableBytes`:** macOS, `internal` volumes only, and left out when
+  the system gives no value, or 0 beside free space. `purgeableBytes` is the first less
+  `availableBytes`, never below 0.
+- **`kind`** is `internal`, `external`, `diskImage` or `network`; treat an unknown one as
+  `external`. **`bus`** is `usb`, `thunderbolt`, `pci`, `appleFabric`, `sata`, `sdCard` or `virtual`
+  (`VolumeBus`), and absent when unknown.
+- **`state`** is `ok` or `notResponding`; treat an unknown one as `notResponding`. A volume that
+  hasn't answered in 2 s, or can't be read, is `notResponding` with the last sizes known. It holds
+  up that snapshot for at most those 2 s and later ones not at all, since it isn't asked again until
+  the first call returns.
+- **`server`** (network volumes) is the host name or address alone, never a user, port or share;
+  absent when it can't be told.
+- **Left out:** on macOS what Finder hides (`MNT_DONTBROWSE`), `devfs` and `autofs`; on Linux kernel
+  file systems, snaps and further mounts of a device already listed.
+- **Groups** in `opened.groups`: `volumes.important`, `volumes.purgeable`, `volumes.container` (macOS
+  servers; a Linux server lists none).
+- **Permissions:** the same as `host/1`. Observers see volume names and mount paths. Neither is ever
+  logged.
+- **Privacy prompts:** the server never opens, lists or reads anything on a volume: it uses the mount
+  table, DiskArbitration and `statfs`, and the important-use capacity on internal volumes only.
+- **Support check:** `volumes/1` in `ServerInfo.capabilities` or `hello`.
+- Nothing says "nearly full": the thresholds are the client's.
+
 ## Limits
 
 Built and tested (issue 0020; agreed with Batty, its `docs/design/belfry-terminals-ux.md` Revision 3).
@@ -4233,3 +4283,9 @@ could carry unchanged.
   What each exit code promises is in `docs/agent-cli.md`. `TerminalInfo.endedAt` is "at the latest" for a
   terminal that ended under a server too old to record it and was then adopted in a hand-off: the
   time of that hand-off. Wire: unchanged.
+- 2026-12-27 (#0172): **`volumes/1`**: the server's volumes and their space, see "Volumes: storage".
+  New API: `VolumesService`, `VolumesParams`, `VolumesSnapshot`, `Volume`, `VolumeKind`,
+  `VolumeState`, `VolumeBus`, `VolumeReader` (`DarwinVolumeReader`, `LinuxVolumeReader`),
+  `VolumesDataService`, `DataSubscriptionPlan.nudges`. `belfry data volumes` prints it. The
+  capability list gains `volumes/1`. Wire: additive. **Batty changes:** the Storage view's remote
+  source (Batty #1009).

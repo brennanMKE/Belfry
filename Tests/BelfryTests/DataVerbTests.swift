@@ -55,7 +55,7 @@ import Testing
     }
 
     @Test func badArgumentsAreUsageErrors() {
-        #expect(usage([]) == "which service? host, processes, git, logs or terminals (`belfry help data`)")
+        #expect(usage([]) == "which service? host, volumes, processes, git, logs or terminals (`belfry help data`)")
         #expect(usage(["files"]) == "files/1 answers requests and sends no updates, so there is nothing to stream")
         #expect(usage(["weather"]) == "weather has no default topic; name one: `belfry data weather <topic>`")
         #expect(usage(["Host"]) == "not a service: Host")

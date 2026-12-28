@@ -365,6 +365,7 @@ belfry data <service>[/<major>] [topic] [--host name] [--interval s] [--params j
 | `host` | `metrics` (`HostSnapshot`) | `--interval` | controlOwn, observeOthers or observeLocal |
 | `processes` | `list` (`ProcessListSnapshot`); `process` (`ProcessSnapshot`) | `--interval`; `process`: one of `--pid`, `--name`, `--terminal` | controlOwn |
 | `terminals` | `list` (`TerminalsSnapshot`) | `--interval`; `--params '{"activityInterval":30}'` | controlOwn, observeOthers or observeLocal |
+| `volumes` | `volumes` (`VolumesSnapshot`) | `--interval` (5 to 60) | controlOwn, observeOthers or observeLocal |
 | `git` | `status` (`GitStatusUpdate`) | `--path` (required) | controlOwn |
 | `logs` | `stream` (events of `LogRecord`) | the query in `--params`, e.g. `{"query":{"macos":{"predicate":"process == \"sshd\""}}}` | controlOwn and logs |
 

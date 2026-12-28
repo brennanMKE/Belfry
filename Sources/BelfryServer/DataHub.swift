@@ -272,7 +272,8 @@ public actor DataHub {
         let id = UUID()
         while true {
             let producer = producers[key] ?? SharedProducer(clock: clock, minimumInterval: .seconds(limits.minimumSnapshotIntervalSeconds),
-                                                            sample: plan.sample, updates: plan.updates, changes: plan.changes)
+                                                            sample: plan.sample, updates: plan.updates, changes: plan.changes,
+                                                            nudges: plan.nudges)
             producers[key] = producer
             if await producer.add(id, interval: plan.interval, deliver: deliver, end: end) { break }
             if producers[key] === producer { producers[key] = nil }

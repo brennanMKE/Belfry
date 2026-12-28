@@ -13,6 +13,9 @@ import Foundation
 ///
 /// With `changes` it reads a snapshot for a subscriber when that one is due and something changed
 /// since its last read, or its refresh is due.
+///
+/// With `nudges` it still samples at each interval, and a nudge also makes every live subscriber
+/// due once `nudgeDelay` has passed, so a burst of them costs one sample.
 actor SharedProducer {
     struct Subscriber {
         var interval: Duration
@@ -33,6 +36,8 @@ actor SharedProducer {
     private let sample: @Sendable () async throws -> Data
     private let updates: (@Sendable () -> AsyncThrowingStream<Data, any Error>)?
     private let changes: DataChangesPlan?
+    private let nudges: (@Sendable () -> AsyncStream<Void>)?
+    static let nudgeDelay = Duration.seconds(1)
     private var feed: Task<Void, Never>?
     private var latest: Data?
     private var version = 0
@@ -43,12 +48,14 @@ actor SharedProducer {
     private(set) var stopped = false
 
     init(clock: any DataClock, minimumInterval: Duration, sample: @escaping @Sendable () async throws -> Data,
-         updates: (@Sendable () -> AsyncThrowingStream<Data, any Error>)? = nil, changes: DataChangesPlan? = nil) {
+         updates: (@Sendable () -> AsyncThrowingStream<Data, any Error>)? = nil, changes: DataChangesPlan? = nil,
+         nudges: (@Sendable () -> AsyncStream<Void>)? = nil) {
         self.clock = clock
         self.minimumInterval = minimumInterval
         self.sample = sample
         self.updates = updates
         self.changes = changes
+        self.nudges = nudges
     }
 
     /// False once the producer has stopped (its last subscriber left, or it failed); the hub
@@ -61,6 +68,7 @@ actor SharedProducer {
             loop = Task { await run() }
             if let updates { feed = Task { await consume(updates) } }
             if let changes { feed = Task { await watch(changes) } }
+            if let nudges { feed = Task { await follow(nudges()) } }
         }
         wake()
         return true
@@ -118,6 +126,19 @@ actor SharedProducer {
             wake()
         }
         await fail(DataEnded(reason: .failed))
+    }
+
+    /// The stream ending leaves the subscribers on their intervals. A nudge during the delay is
+    /// covered by the sample that follows it or, when buffered, by one more.
+    private func follow(_ nudges: AsyncStream<Void>) async {
+        for await _ in nudges {
+            guard (try? await clock.sleep(until: clock.now + Self.nudgeDelay)) != nil, !stopped else { return }
+            let now = clock.now
+            for (id, subscriber) in subscribers {
+                subscribers[id]?.due = min(subscriber.due, max(now, subscriber.lastSent.map { $0 + minimumInterval } ?? now))
+            }
+            wake()
+        }
     }
 
     private func fail(_ ended: DataEnded) async {

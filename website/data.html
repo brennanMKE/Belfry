@@ -50,6 +50,10 @@
         <p>Topic <code>metrics</code>: a snapshot every second by default (<code>interval</code>, 1 to 60 seconds). Logical core count, total CPU and each core in percent, memory total and used (on macOS, used is active + wired + compressed; free, active, wired and compressed too), swap, memory pressure, load averages over 1, 5 and 15 minutes, thermal state, the CPU temperature and fans where the Mac has sensors, and uptime. CPU percentages need two samples, so the first snapshot after the server starts has none.</p>
         <p><strong>Who:</strong> any device that may control its own terminals or observe others&#8217; or local ones. Nothing in it names a process. <strong>Where:</strong> macOS.</p>
 
+        <h3 id="volumes">volumes/1: disks and their space</h3>
+        <p>Topic <code>volumes</code>: the mounted volumes a person would recognize, internal, external, disk images and network shares, every 10 seconds by default (<code>interval</code>, 5 to 60 seconds) and about a second after one is mounted or unmounted. Each has its name, mount path, file system, total and available space, and on a Mac&#8217;s internal disks what macOS could free by purging. A network share that stops answering is marked <code>notResponding</code> with its last known sizes and doesn&#8217;t hold up the rest. Nothing on a volume is ever opened or listed.</p>
+        <p><strong>Who:</strong> the same devices as <code>host/1</code>. <strong>Where:</strong> macOS and Linux.</p>
+
         <h3 id="processes">processes/1: the process table</h3>
         <p>Topic <code>list</code>: every process of the server&#8217;s user, by pid, up to 4,000, each with its name, executable, CPU, memory (the macOS footprint) and start time, every second by default. Clients sort. Topic <code>process</code> follows one process: a pid (optionally pinned to its start time, so a reused pid reads as exited), the oldest process with a name, or a terminal&#8217;s foreground process. Its snapshots add the command line, resident memory, threads, open files and working folder, and it answers requests for open files and children.</p>
         <p><strong>Who:</strong> devices that may control their own terminals; observers get only the host totals. Another user&#8217;s processes are never read. <strong>Where:</strong> macOS.</p>
@@ -89,6 +93,7 @@
 <pre><code>belfry data host --once                         # this machine's server, one snapshot
 belfry data processes --host yoyo --interval 2  # a paired host's process table
 belfry data processes process --pid 4242        # one process, followed
+belfry data volumes --once                      # disks and their space
 belfry data git --path ~/src/app --host yoyo    # a repository's status
 belfry data host | jq -c &#39;.data.cpu.aggregatePercent&#39;</code></pre>
         <p>Each line wraps the service&#8217;s payload, exactly as the server sent it, in <code>data</code>, beside what was opened and from where:</p>

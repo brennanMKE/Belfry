@@ -94,6 +94,10 @@ public struct DataSubscriptionPlan: Sendable {
         self.updates = updates
     }
 
+    /// For a sampled plan (`volumes/1`): each element makes every live subscriber due within about
+    /// a second, whatever its interval. Made once per producer and cancelled when it stops.
+    public var nudges: (@Sendable () -> AsyncStream<Void>)?
+
     /// A subscription that reads its own snapshot when something changed and it is due, so nothing
     /// is read while it is paused. It shares its source with no other.
     public var changes: DataChangesPlan?
