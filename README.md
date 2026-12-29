@@ -29,7 +29,7 @@ trusted.
 Early prototype. Server and client run end to end over mutual TLS with self-signed, key-pinned
 identities. `belfry-host` serves real shells to a browser on the tailnet (milestone M0) and its local tier
 to the `belfry` CLI over a Unix socket (M3), and the paired-device API Batty connects to, with
-Bonjour discovery and `belfry pair`. Work is tracked in [`issues/`](issues/Issues.md). The contract Batty relies on is in [`docs/batty-integration.md`](docs/batty-integration.md). See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
+Bonjour discovery and `belfry pair`. Work is tracked in [`issues/`](issues/Issues.md). The contract Batty relies on is in [`docs/batty-integration.md`](docs/batty-integration.md). How pairing works, compared with SSH keys, is in [`docs/pairing.md`](docs/pairing.md). See [`docs/plan.md`](docs/plan.md) for the plan, decisions and phases.
 
 ## Requirements
 
