@@ -152,7 +152,7 @@ public struct LinuxVolumeReader: VolumeReader {
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let table = open(Self.mountinfo, O_RDONLY | O_CLOEXEC)
         var ends: [Int32] = [-1, -1]
-        guard table >= 0, pipe2(&ends, O_CLOEXEC) == 0 else {
+        guard table >= 0, socketpair(AF_UNIX, Self.stopSocketType, 0, &ends) == 0 else {
             if table >= 0 { close(table) }
             continuation.finish()
             return stream
@@ -176,6 +176,15 @@ public struct LinuxVolumeReader: VolumeReader {
             continuation.finish()
         }
         return stream
+    }
+
+    /// Closed on exec from the start. Glibc's module has no `pipe2`.
+    private static var stopSocketType: Int32 {
+        #if canImport(Glibc)
+        Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue)
+        #else
+        SOCK_STREAM | SOCK_CLOEXEC
+        #endif
     }
 
     private static func uuids() -> [String: String] {
