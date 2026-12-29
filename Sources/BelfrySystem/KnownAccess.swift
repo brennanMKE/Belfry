@@ -119,10 +119,10 @@ public final class KnownAccess: Sendable {
 
     /// Whether this process has Full Disk Access, which covers every place: the user's own privacy
     /// database opens for reading only then. macOS refuses it without a prompt, checked on macOS 26
-    /// alone, so a later one is never asked and answers false.
+    /// alone, so any other version is never asked and answers false.
     public static func hasFullDiskAccess(home: String, major: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> Bool {
         #if os(macOS)
-        guard major <= newestCheckedSystem else { return false }
+        guard major == checkedSystem else { return false }
         let descriptor = open(home + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return false }
         close(descriptor)
@@ -132,5 +132,5 @@ public final class KnownAccess: Sendable {
         #endif
     }
 
-    static let newestCheckedSystem = 26
+    static let checkedSystem = 26
 }

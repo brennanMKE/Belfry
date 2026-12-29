@@ -100,7 +100,7 @@ import Testing
         #expect(!KnownAccess.hasFullDiskAccess(home: home.root, major: 26))
         try Data("x".utf8).write(to: URL(fileURLWithPath: home.root + "/Library/Application Support/com.apple.TCC/TCC.db"))
         #expect(KnownAccess.hasFullDiskAccess(home: home.root, major: 26))
-        #expect(!KnownAccess.hasFullDiskAccess(home: home.root, major: 27))
+        #expect(!KnownAccess.hasFullDiskAccess(home: home.root, major: 27) && !KnownAccess.hasFullDiskAccess(home: home.root, major: 15))
         #expect(KnownAccess.systemMounts().contains { $0.path == "/" && $0.isSystem })
     }
 

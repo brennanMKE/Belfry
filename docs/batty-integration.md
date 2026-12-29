@@ -705,7 +705,8 @@ refuses them from observers with an `error` frame even if a provider forgets to.
 
 Liveness is WebSocket ping/pong, not a frame: the server pings a stream that has been silent for
 20 s and drops it if nothing arrives within 10 s (`Configuration.streamKeepalive`,
-`BelfryServer.defaultStreamKeepalive`), so a dead controller is detached within about 30 s.
+`BelfryServer.defaultStreamKeepalive`), so a dead controller is detached within about 30 s,
+or up to about 5 minutes when it vanished while taking a large replay (issue 0274).
 URLSession and browsers answer pings themselves; `BelfryStream.ping()` checks the server, and
 `BelfryDataConnection.ping()` does the same on a `/v1/connect` data connection (issues 0227, 0228).
 Either returns when the pong arrives and never waits past the caller: it throws `CancellationError`
@@ -2571,8 +2572,8 @@ once per place, not once per project.
 - **It is forgotten** when the volume is unmounted or replaced by another, when macOS refuses a
   read there, and when the server stops. A hand-off between released builds keeps it.
 - **Full Disk Access** covers every place but the cloud folders, with no `touch` at all. The
-  server only tests for it on macOS 15 and 26; on macOS 27 the test isn't confirmed to be silent,
-  so there each place needs one `touch` per server start.
+  server only tests for it on macOS 26; on 15 and 27 the test isn't confirmed to be silent, so
+  there each place needs one `touch` per server start.
 - **Known gap:** if someone resets the permission (`tccutil reset`) while the server runs, one
   request in a remembered place can prompt.
 - **Batty changes:** when `info.offers(ServerCapability.pathsJudgesAccess)`, skip
