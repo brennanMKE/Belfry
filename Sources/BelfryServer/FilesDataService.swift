@@ -16,12 +16,14 @@ import Synchronization
 /// request sets `touch`: `stat` answers `accessUnknown` and `list` fails `needsPermissionOnServer`.
 /// A path whose text is protected is answered at once (`ProtectedLocations.mayPromptBeforeLookup`);
 /// any other is first walked with symlinks followed (`mayPromptOnLookup`) inside its read, since
-/// that walk touches the disk. Offered only to controlOwn. Paths are never logged.
+/// that walk touches the disk. A place in `known`, where a list or git already read, needs no
+/// `touch`. Offered only to controlOwn. Paths are never logged.
 public final class FilesDataService: DataService {
     public let name = DataServiceName.files
     public let version = FilesService.version
     private let reader: any FileReader
     private let lookup: LookupFileSystem
+    private let known: KnownAccess?
     private let clock: any DataClock
     private let deadline: Duration
     private let maxConcurrentReads: Int
@@ -29,22 +31,25 @@ public final class FilesDataService: DataService {
     /// Called after a read returns and gives back its slot, even one abandoned at its deadline.
     private let readFinished: (@Sendable () -> Void)?
 
-    public convenience init(reader: any FileReader, clock: any DataClock = ContinuousDataClock(),
+    public convenience init(reader: any FileReader, known: KnownAccess? = nil, clock: any DataClock = ContinuousDataClock(),
                             deadline: Duration = .seconds(FilesService.deadlineSeconds),
                             maxConcurrentReads: Int = FilesService.maxConcurrentReads) {
-        self.init(reader: reader, clock: clock, deadline: deadline, maxConcurrentReads: maxConcurrentReads, readFinished: nil)
+        self.init(reader: reader, known: known, clock: clock, deadline: deadline, maxConcurrentReads: maxConcurrentReads, readFinished: nil)
     }
 
-    init(reader: any FileReader, lookup: LookupFileSystem = .system, clock: any DataClock,
+    init(reader: any FileReader, lookup: LookupFileSystem = .system, known: KnownAccess? = nil, clock: any DataClock,
          deadline: Duration = .seconds(FilesService.deadlineSeconds), maxConcurrentReads: Int = FilesService.maxConcurrentReads,
          readFinished: (@Sendable () -> Void)?) {
         self.reader = reader
         self.lookup = lookup
+        self.known = known
         self.clock = clock
         self.deadline = deadline
         self.maxConcurrentReads = maxConcurrentReads
         self.readFinished = readFinished
     }
+
+    public var features: [String] { known == nil ? [] : [ServerCapability.pathsJudgesAccess] }
 
     /// Reads in flight, including abandoned ones.
     public var readsInFlight: Int { inFlight.withLock { $0 } }
@@ -62,6 +67,7 @@ public final class FilesDataService: DataService {
     public func request(_ request: DataRequest, on open: DataOpen, for caller: Caller) async throws(DataError) -> JSONValue {
         let reader = self.reader
         let lookup = self.lookup
+        let known = self.known
         let value: any Encodable & Sendable
         switch request.name {
         case FilesService.Request.stat:
@@ -70,30 +76,33 @@ public final class FilesDataService: DataService {
             let untouched = untouched(path)
             if params.touch == true {
                 value = try await read { .success(reader.stat(path)) }
-            } else if ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes) {
+            } else if ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes, known: known) {
                 value = untouched
             } else {
                 value = try await read {
-                    .success(ProtectedLocations.mayPromptOnLookup(path, homes: reader.homes, fileSystem: lookup) ? untouched : reader.stat(path))
+                    .success(ProtectedLocations.mayPromptOnLookup(path, homes: reader.homes, fileSystem: lookup, known: known) ? untouched : reader.stat(path))
                 }
             }
         case FilesService.Request.list:
             let params: FileListParams = try Self.decode(request.params, "params are {path, directoriesOnly?, includeHidden?}")
             let path = try expanded(params.path)
-            if params.touch != true, ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes) {
+            if params.touch != true, ProtectedLocations.mayPromptBeforeLookup(path, homes: reader.homes, known: known) {
                 throw DataError(code: .needsPermissionOnServer, message: Self.protectedMessage)
             }
             let walk = params.touch != true
             let directoriesOnly = params.directoriesOnly ?? false
             let includeHidden = params.includeHidden ?? false
             value = try await read { () -> Result<FileListing, DataError> in
-                if walk, ProtectedLocations.mayPromptOnLookup(path, homes: reader.homes, fileSystem: lookup) {
+                if walk, ProtectedLocations.mayPromptOnLookup(path, homes: reader.homes, fileSystem: lookup, known: known) {
                     return .failure(DataError(code: .needsPermissionOnServer, message: Self.protectedMessage))
                 }
                 do throws(FileReadError) {
-                    return .success(try reader.list(path, directoriesOnly: directoriesOnly, includeHidden: includeHidden,
-                                                    limit: FilesService.maxListEntries))
+                    let listing = try reader.list(path, directoriesOnly: directoriesOnly, includeHidden: includeHidden,
+                                                  limit: FilesService.maxListEntries)
+                    known?.didRead(listing.resolved, homes: reader.homes)
+                    return .success(listing)
                 } catch {
+                    if error == .notPermitted { known?.wasRefused(LocalFileReader.resolve(path).resolved, homes: reader.homes) }
                     return .failure(Self.dataError(error))
                 }
             }
@@ -189,7 +198,7 @@ public final class FilesDataService: DataService {
         switch error {
         case .notFound: DataError(code: .notFound, message: "no such folder")
         case .notADirectory: DataError(code: .notFound, message: "not a folder")
-        case .permissionDenied: DataError(code: .notPermitted, message: "the server's user may not read this folder")
+        case .permissionDenied, .notPermitted: DataError(code: .notPermitted, message: "the server's user may not read this folder")
         case .failed(let code):
             failed(code)
         }

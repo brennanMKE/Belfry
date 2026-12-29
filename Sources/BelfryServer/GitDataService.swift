@@ -27,25 +27,28 @@ public final class GitDataService: DataService {
     private let runner: any CommandRunner
     private let repositories: GitRepositories
     let scanner: GitScanner
+    private let known: KnownAccess?
     private let watchers: FolderWatcherFactory
     private let schedule: ScanSchedule
     private let rescans = GitRescans()
 
-    public convenience init(runner: any CommandRunner, home: String, clock: any DataClock = ContinuousDataClock(),
+    public convenience init(runner: any CommandRunner, home: String, known: KnownAccess? = nil, clock: any DataClock = ContinuousDataClock(),
                             watchers: @escaping FolderWatcherFactory = FolderWatchers.system) {
         self.init(runner: runner, home: home, clock: clock, watchers: watchers, git: { GitExecutable.locate() },
-                  now: { Date() })
+                  now: { Date() }, known: known)
     }
 
     init(runner: any CommandRunner, home: String, clock: any DataClock, watchers: @escaping FolderWatcherFactory,
          git: @escaping @Sendable () -> String?, now: @escaping @Sendable () -> Date,
-         timeout: Duration = .seconds(GitService.scanTimeoutSeconds), lookup: LookupFileSystem = .system) {
+         timeout: Duration = .seconds(GitService.scanTimeoutSeconds), lookup: LookupFileSystem = .system,
+         known: KnownAccess? = nil) {
         self.home = home
+        self.known = known
         homes = ProtectedLocations.homeSpellings(home)
         self.lookup = lookup
         self.runner = runner
         self.watchers = watchers
-        scanner = GitScanner(runner: runner, home: home, git: git, now: now, timeout: timeout)
+        scanner = GitScanner(runner: runner, home: home, git: git, now: now, timeout: timeout, known: known)
         schedule = ScanSchedule(clock: clock, gate: ScanGate(limit: GitService.maxConcurrentScans),
                                 debounce: .milliseconds(GitService.debounceMilliseconds),
                                 minimumSpacing: .seconds(GitService.minimumScanSpacingSeconds),
@@ -109,15 +112,15 @@ public final class GitDataService: DataService {
     /// Whether `path` is in a protected location the subscription didn't ask to touch.
     func leftUntouched(_ path: String, _ params: GitStatusParams) async -> Bool {
         guard params.touch != true else { return false }
-        if ProtectedLocations.mayPromptBeforeLookup(path, homes: homes) { return true }
-        return await Self.walk(path, homes: homes, fileSystem: lookup)
+        if ProtectedLocations.mayPromptBeforeLookup(path, homes: homes, known: known) { return true }
+        return await Self.walk(path, homes: homes, fileSystem: lookup, known: known)
     }
 
     static let walkLimit = Duration.seconds(FilesService.deadlineSeconds)
 
     /// `ProtectedLocations.mayPromptOnLookup` on a GCD thread, since an `lstat` on a hung mount
     /// can block; a walk still running at `walkLimit` counts as one that may prompt.
-    static func walk(_ path: String, homes: [String], fileSystem: LookupFileSystem) async -> Bool {
+    static func walk(_ path: String, homes: [String], fileSystem: LookupFileSystem, known: KnownAccess? = nil) async -> Bool {
         let race = LockedValue<CheckedContinuation<Bool, Never>?>(nil)
         @Sendable func finish(_ verdict: Bool) {
             race.withLock { continuation in
@@ -129,7 +132,7 @@ public final class GitDataService: DataService {
         let verdict = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             race.withLock { $0 = continuation }
             DispatchQueue.global(qos: .userInitiated).async {
-                finish(ProtectedLocations.mayPromptOnLookup(path, homes: homes, fileSystem: fileSystem))
+                finish(ProtectedLocations.mayPromptOnLookup(path, homes: homes, fileSystem: fileSystem, known: known))
             }
             timer.withLock {
                 $0 = Task {
@@ -195,6 +198,7 @@ struct GitScanner: Sendable {
     let git: @Sendable () -> String?
     let now: @Sendable () -> Date
     let timeout: Duration
+    var known: KnownAccess?
 
     static let globalArguments = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 
@@ -249,7 +253,9 @@ struct GitScanner: Sendable {
         switch await run(["status", "--porcelain=v2", "--branch", "--show-stash", "-z"], limit: GitService.maxPorcelainBytes) {
         case .interrupted: return nil
         case .failed(let update): return GitScan(update: update, filter: filter)
-        case .output(let output): porcelain = output
+        case .output(let output):
+            porcelain = output
+            known?.didRead(toplevel, homes: ProtectedLocations.homeSpellings(home))
         }
         var worktreeList = Data()
         switch await run(["worktree", "list", "--porcelain", "-z"]) {
@@ -330,6 +336,7 @@ struct GitScanner: Sendable {
             case .interrupted: return .interrupted
             case .spawnFailed(let code) where code == ENOENT || code == ENOTDIR: return .failed(.notARepository)
             case .spawnFailed(let code) where code == EPERM || code == EACCES:
+                refused(protectedPath)
                 return .failed(mayPrompt ? .scanFailed(.needsPermissionOnServer, Self.permissionMessage)
                                          : .scanFailed(.failed, "the server's user may not open this folder"))
             case .spawnFailed(let code):
@@ -357,11 +364,16 @@ struct GitScanner: Sendable {
         if message.contains("not a git repository") || message.contains("must be run in a work tree") {
             return .notARepository
         }
+        if message.contains("Operation not permitted") { refused(protectedPath) }
         if message.contains("Operation not permitted"), ProtectedLocations.mayPromptBeforeLookup(protectedPath, homes: [home]) {
             return .scanFailed(.needsPermissionOnServer, Self.permissionMessage)
         }
         GitDataService.logger.notice("git/1: git failed: \(String(describing: result.outcome), privacy: .public)")
         return .scanFailed(.failed, message.isEmpty ? "git failed" : message)
+    }
+
+    private func refused(_ path: String) {
+        known?.wasRefused(LocalFileReader.resolve(path).resolved, homes: ProtectedLocations.homeSpellings(home))
     }
 
     private func timedOut(_ mayPrompt: Bool) -> GitStatusUpdate {

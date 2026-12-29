@@ -178,6 +178,8 @@ public final class BelfryHost: Sendable {
     public let devices: (any PairedDeviceStore)?
     public let statusFile: TerminalStatusFile
     public let records: TerminalRecordStore
+    /// Nil off macOS, which guards nothing.
+    let known: KnownAccess?
     /// The document store (issue 0182) in `<data>/documents`, served on both tiers.
     public let documents: DocumentStore
     /// Running Projects (issue 0186) in `<data>/project-runs.json`, served on both tiers.
@@ -239,11 +241,12 @@ public final class BelfryHost: Sendable {
     public static func dataServices(terminals: (any PTYProvider)? = nil, home: String = NSHomeDirectory(),
                                     commandRunner: any CommandRunner = ProcessCommandRunner(),
                                     readsSystemLog: Bool = userReadsSystemLog(), documents: DocumentStore? = nil,
-                                    promptWatch: PromptWatch? = nil) -> [any DataService] {
+                                    promptWatch: PromptWatch? = nil, known: KnownAccess? = nil) -> [any DataService] {
         #if canImport(Darwin)
         var services: [any DataService] = [
             HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader(), terminals: terminals),
-            FilesDataService(reader: LocalFileReader(home: home)), GitDataService(runner: commandRunner, home: home),
+            FilesDataService(reader: LocalFileReader(home: home), known: known),
+            GitDataService(runner: commandRunner, home: home, known: known),
             VolumesDataService(reader: DarwinVolumeReader()),
         ]
         if let promptWatch, let terminals { services.append(PromptsDataService(watch: promptWatch, terminals: terminals)) }
@@ -333,13 +336,17 @@ public final class BelfryHost: Sendable {
         shell.onChange?([])
 
         #if canImport(Darwin)
+        let accessHome = shell.homeDirectory
+        let known: KnownAccess? = KnownAccess(fullDiskAccess: { KnownAccess.hasFullDiskAccess(home: accessHome) })
         let promptWatch: PromptWatch? = PromptWatch(
             source: configuration.promptEvents.map { PromptEventFile(path: $0) } ?? PromptwatchCommand(runner: commandRunner),
             terminals: provider,
             enabled: configuration.promptEvents != nil || PromptAlertSettings.isEnabled(in: data, logger: logger))
         #else
         let promptWatch: PromptWatch? = nil
+        let known: KnownAccess? = nil
         #endif
+        self.known = known
 
         let limits = settings.applied(to: configuration.limits, logger: logger)
         let limitsURL = HostLimitSettings.url(in: data)
@@ -379,7 +386,7 @@ public final class BelfryHost: Sendable {
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
                                dataHub: DataHub(services: Self.dataServices(terminals: provider, home: shell.homeDirectory,
                                                                             commandRunner: commandRunner, documents: documents,
-                                                                            promptWatch: promptWatch)),
+                                                                            promptWatch: promptWatch, known: known)),
                                clientRequests: clientRequests, runs: runs)
             self.identity = identity
             self.keyProtection = key.protection
@@ -537,7 +544,8 @@ public final class BelfryHost: Sendable {
                                      instance: configuration.instance, createAnswers: answers,
                                      runStarts: RunStartsHandoff(exportedAt: Self.monotonicSeconds(), starts: await runs.exportStarts(),
                                                                  restarts: await runs.exportRestarts()),
-                                     takeBacks: handoffs.takeBacks.withLock { $0 }, testServer: await testServerHandoff())
+                                     takeBacks: handoffs.takeBacks.withLock { $0 },
+                                     knownAccess: ProgramSigner.of(getpid()) == .belfry ? known?.export() : nil, testServer: await testServerHandoff())
         handoff.withLock { phase in
             if case .accepted(let executable, _, let keeper) = phase { phase = .accepted(executable: executable, state: state, keeper: keeper) }
         }
@@ -653,6 +661,7 @@ public final class BelfryHost: Sendable {
                 // A test server's state holds its key; no other host ever reads one.
                 if state.testServer != nil, configuration.testServer == nil { throw HostHandoffError.testServerState }
                 handoffs.takeBacks.withLock { $0 = state.takeBacks ?? 0 }
+                if let places = state.knownAccess, ProgramSigner.of(getpid()) == .belfry { known?.restore(places) }
                 await authenticator.importSessions(state.webSessions)
                 if let setup = state.webSetupCode { await authenticator.importSetupCode(setup) }
                 if let answers = state.createAnswers { await restore(answers) }
@@ -1049,6 +1058,9 @@ struct HostHandoffState: Codable, Sendable {
     var runStarts: RunStartsHandoff?
     /// Take-backs so far in this lineage (issue 0238); nil from images before it.
     var takeBacks: Int?
+    /// Where the server already has access (issue 0273); nil from images before it, and unless both
+    /// images are released builds, whose access is the same.
+    var knownAccess: [KnownAccess.Place]?
     /// Only a test server's (issue 0238): its throwaway key and what it needs to serve on. Every
     /// other host leaves it nil and refuses a state that has it.
     var testServer: TestServerHandoff?

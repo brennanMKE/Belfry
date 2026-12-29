@@ -30,8 +30,10 @@ extension FileReader {
 public enum FileReadError: Error, Equatable, Sendable {
     case notFound
     case notADirectory
-    /// The server's user may not read it, or macOS refused.
+    /// The server's user may not read it.
     case permissionDenied
+    /// macOS refused it (`EPERM`).
+    case notPermitted
     case failed(errno: Int32)
 }
 
@@ -132,7 +134,7 @@ public struct LocalFileReader: FileReader {
 
     /// The physical path, and `realpath`'s errno when the whole path didn't resolve. A missing
     /// tail is appended, `.` and `..` applied, under the deepest prefix that does resolve.
-    static func resolve(_ path: String) -> (resolved: String, errno: Int32?) {
+    public static func resolve(_ path: String) -> (resolved: String, errno: Int32?) {
         if let real = realpath(path) { return (real, nil) }
         let failure = errno
         let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
@@ -199,7 +201,8 @@ public struct LocalFileReader: FileReader {
         switch code {
         case ENOENT, ELOOP, ENAMETOOLONG: .notFound
         case ENOTDIR: .notADirectory
-        case EACCES, EPERM: .permissionDenied
+        case EACCES: .permissionDenied
+        case EPERM: .notPermitted
         default: .failed(errno: code)
         }
     }
@@ -235,9 +238,10 @@ public enum ProtectedLocations {
     /// passes through counts, with `.` and `..` applied on the way, so `~/Documents/../x` (which
     /// searches ~/Documents) is guarded as much as `~/Documents/x`. Symlinks can't be seen without
     /// touching the disk (`mayPromptOnLookup` follows them), so false never means a path is safe,
-    /// and true never grants anything.
-    public static func mayPromptBeforeLookup(_ path: String, homes: [String]) -> Bool {
+    /// and true never grants anything. A place in `known` doesn't count.
+    public static func mayPromptBeforeLookup(_ path: String, homes: [String], known: KnownAccess? = nil) -> Bool {
         #if os(macOS)
+        let isKnown = known?.check(homes: homes) ?? { _ in false }
         var parts: [Substring] = []
         for part in path.split(separator: "/", omittingEmptySubsequences: true) {
             switch part {
@@ -245,7 +249,8 @@ public enum ProtectedLocations {
             case "..": _ = parts.popLast()
             default: parts.append(part)
             }
-            if mayPrompt("/" + parts.joined(separator: "/"), homes: homes) { return true }
+            let current = "/" + parts.joined(separator: "/")
+            if mayPrompt(current, homes: homes), !isKnown(current) { return true }
         }
         return false
         #else
@@ -265,10 +270,13 @@ public enum ProtectedLocations {
     /// anything inside a guarded folder. A walk that can't go on (a missing component, a loop past
     /// `maxSymlinkHops`, a path past `FilesService.maxPathBytes`) is false, leaving the real lookup
     /// to fail the same way, having followed only components the walk already judged. True never
-    /// grants anything, and false never means a path is safe. Always false off macOS.
-    public static func mayPromptOnLookup(_ path: String, homes: [String], fileSystem: LookupFileSystem = .system) -> Bool {
+    /// grants anything, and false never means a path is safe. A place in `known` is walked through
+    /// like any other folder; one it leads to is judged for itself. Always false off macOS.
+    public static func mayPromptOnLookup(_ path: String, homes: [String], fileSystem: LookupFileSystem = .system,
+                                         known: KnownAccess? = nil) -> Bool {
         #if os(macOS)
-        if mayPromptBeforeLookup(path, homes: homes) { return true }
+        if mayPromptBeforeLookup(path, homes: homes, known: known) { return true }
+        let isKnown = known?.check(homes: homes) ?? { _ in false }
         var resolved: [String] = []
         var pending = path.split(separator: "/").reversed().map(String.init)
         var hops = 0
@@ -281,12 +289,14 @@ public enum ProtectedLocations {
             default: resolved.append(part)
             }
             let current = "/" + resolved.joined(separator: "/")
-            if mayPrompt(current, homes: homes) { return true }
+            if mayPrompt(current, homes: homes), !isKnown(current) { return true }
             guard current.utf8.count <= FilesService.maxPathBytes else { return false }
             switch fileSystem.step(current) {
             case .present: continue
             case .stops: return false
-            case .otherVolume, .unfollowable: return true
+            case .otherVolume:
+                if !isKnown(current) { return true }
+            case .unfollowable: return true
             case .symlink(let target):
                 hops += 1
                 guard hops <= maxSymlinkHops else { return false }

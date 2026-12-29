@@ -2555,6 +2555,33 @@ _ = try await subscription.request(DataRequest(name: GitService.Request.rescan))
   `rescan` on the open subscription; keep showing the current state until the next update. Without
   the capability, keep hiding them (or close and reopen the subscription).
 
+## Files and Git: where the server already has access (issue 0273)
+
+A macOS server that lists `ServerCapability.pathsJudgesAccess` (`"paths.judgesAccess"`, right after
+`files/1`) remembers the guarded places it has read in, so macOS's permission question is needed
+once per place, not once per project.
+
+- **The promise:** without `touch`, `files/1` `stat` and `list` and `git/1` `status` on any path
+  (`/Volumes` and the home folders included, also through symlinks and `..`) don't raise a privacy
+  prompt. When the server can't tell, `list` and `diff` fail `needsPermissionOnServer`, `stat`
+  answers `accessUnknown: true`, and `status` answers `scanFailed` with both.
+- **A place** is one mounted volume, or Desktop, Documents or Downloads. It is remembered after a
+  successful `list` or Git scan there, and works for `files/1` and `git/1` alike. A `stat` alone
+  doesn't count. iCloud Drive and `Library/CloudStorage` always need `touch`.
+- **It is forgotten** when the volume is unmounted or replaced by another, when macOS refuses a
+  read there, and when the server stops. A hand-off between released builds keeps it.
+- **Full Disk Access** covers every place but the cloud folders, with no `touch` at all. The
+  server only tests for it on macOS 15 and 26; on macOS 27 the test isn't confirmed to be silent,
+  so there each place needs one `touch` per server start.
+- **Known gap:** if someone resets the permission (`tccutil reset`) while the server runs, one
+  request in a remembered place can prompt.
+- **Batty changes:** when `info.offers(ServerCapability.pathsJudgesAccess)`, skip
+  `ProtectedServerPath.mayPrompt` (`RemoteGitStatusSource.begin()`, `ServerFolderSuggestions`),
+  send the request without `touch`, and show "Folder Needs Permission" only for the answers above.
+  Its button still sends `touch: true`. After that succeeds, retry the other projects showing the
+  screen for this server, without `touch`. Without the capability, or while the list isn't known,
+  keep the check.
+
 ## Host: CPU temperature and fans (issue 0091)
 
 `host/1` snapshots (`HostSnapshot`) carry the CPU temperature and fans in `thermal`, beside

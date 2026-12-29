@@ -106,6 +106,12 @@ public enum ServerCapability {
     public static let streamControllerStream = "stream.controllerStream"
     /// `logs/1` `show` honours `LogShowParams.until`. Listed only alongside a `logs/1` entry.
     public static let logsShowUntil = "logs.showUntil"
+    /// The server remembers where it already has access (issue 0273): without `touch`, `files/1`
+    /// `stat` and `list` and `git/1` `status` on any path, `/Volumes` and the home folders
+    /// included, never raise a privacy prompt, also through symlinks and `..`. When it can't tell,
+    /// they answer `needsPermissionOnServer` or `accessUnknown`. So a client needs no check of its
+    /// own. macOS servers only.
+    public static let pathsJudgesAccess = "paths.judgesAccess"
     /// A `git/1` `status` subscription takes `GitService.Request.rescan`. Listed only alongside a
     /// `git/1` entry.
     public static let gitRescan = "git.rescan"
