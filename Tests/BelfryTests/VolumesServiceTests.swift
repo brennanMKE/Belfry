@@ -90,7 +90,7 @@ final class FakeVolumeReader: VolumeReader {
                 "/d": VolumeSpace(totalBytes: 200, availableBytes: 0, importantAvailableBytes: 0),
             ]
         }
-        let volumes = try await VolumeMeter(reader: reader).sample(at: Self.now).volumes
+        let volumes = try await VolumeMeter(reader: reader) { await Self.untilCancelled() }.sample(at: Self.now).volumes
         #expect(volumes.allSatisfy { $0.state == .ok && $0.totalBytes == 200 })
         #expect(volumes.map(\.importantAvailableBytes) == [80, 30, nil, 0])
         #expect(volumes.map(\.purgeableBytes) == [30, 0, nil, 0])

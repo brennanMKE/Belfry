@@ -24,6 +24,8 @@ public enum DataServiceName {
     public static let terminals = "terminals"
     /// The mounted volumes and their space (issue 0172, `VolumesService`).
     public static let volumes = "volumes"
+    /// The permission prompts open on a Mac's screen (issue 0278, `PromptsService`).
+    public static let prompts = "prompts"
     /// The document store (issue 0182, `DocumentsService`).
     public static let documents = "documents"
     /// Designed, not served yet.

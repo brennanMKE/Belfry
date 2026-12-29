@@ -70,6 +70,8 @@ public protocol LocalTierClient: Sendable {
     func terminalLimits() async throws -> LocalTerminalLimits
     /// `PUT BelfryLocalAdmin.limits`, as the admin client.
     func setTerminalLimits(_ request: LocalTerminalLimitsRequest) async throws -> LocalTerminalLimits
+    func promptAlerts() async throws -> LocalPromptAlerts
+    func setPromptAlerts(_ request: LocalPromptAlertsRequest) async throws -> LocalPromptAlerts
     /// `POST /v1/local/admin/handoff` (issue 0025): the host execs `request`'s binary in place.
     func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse
     /// `BelfryLocalAdmin.webSetupCode`, or with `renew` `webSetupCodeNew` (issue 0035).
@@ -117,6 +119,8 @@ extension LocalTierClient {
     public func handoff(_ request: LocalHandoffRequest) async throws -> LocalHandoffResponse { throw Self.unsupported }
     public func terminalLimits() async throws -> LocalTerminalLimits { throw Self.unsupported }
     public func setTerminalLimits(_ request: LocalTerminalLimitsRequest) async throws -> LocalTerminalLimits { throw Self.unsupported }
+    public func promptAlerts() async throws -> LocalPromptAlerts { throw Self.unsupported }
+    public func setPromptAlerts(_ request: LocalPromptAlertsRequest) async throws -> LocalPromptAlerts { throw Self.unsupported }
     public func webSetupCode(renew: Bool) async throws -> LocalWebSetupCode { throw Self.unsupported }
     public func terminalStatuses(_ ids: [String]) async throws -> [TerminalRecordStatus] { throw Self.unsupported }
     public func releaseControl(_ id: String, secret: String?) async throws { throw Self.unsupported }

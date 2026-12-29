@@ -2,6 +2,7 @@
 
 import AppKit
 import BelfryAppKit
+import BelfryCLIKit
 import BelfryProtocol
 import SwiftUI
 
@@ -60,6 +61,19 @@ struct SettingsView: View {
                     }
                 } else {
                     Text("Shown while belfry-host runs.").foregroundStyle(.secondary)
+                }
+            }
+            if let alerts = model.promptAlerts {
+                Section("Permission Prompts") {
+                    Toggle("Tell clients when macOS asks for a permission", isOn: Binding(
+                        get: { alerts.enabled }, set: { value in Task { await model.setPromptAlerts(value) } }))
+                        .disabled(model.readOnly)
+                    Text("Paired devices that may control terminals see what is asked for and by which program. "
+                         + "They can't answer it. Now: \(PromptAlertText.state(alerts)).")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if let error = model.promptAlertsError {
+                        Text(error).font(.callout).foregroundStyle(.red)
+                    }
                 }
             }
             Section("Updates") {

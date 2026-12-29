@@ -219,6 +219,18 @@ public struct UnixSocketLocalTierClient: LocalTierClient {
         return try Self.decode(try await exchangeResponse(request, id: nil, missingRoute: .unsupported(BelfryLocalAdmin.limits)).0)
     }
 
+    public func promptAlerts() async throws -> LocalPromptAlerts {
+        let request = HTTPClientRequest(method: .get, path: BelfryLocalAdmin.prompts, headers: headers(secret: nil))
+        return try Self.decode(try await exchangeResponse(request, id: nil, missingRoute: .unsupported(BelfryLocalAdmin.prompts)).0)
+    }
+
+    public func setPromptAlerts(_ request: LocalPromptAlertsRequest) async throws -> LocalPromptAlerts {
+        let data = try BelfryJSON.encoder().encode(request)
+        let request = HTTPClientRequest(method: .put, path: BelfryLocalAdmin.prompts, headers: headers(secret: nil, json: true),
+                                        body: .bytes(ByteBuffer(bytes: data)))
+        return try Self.decode(try await exchangeResponse(request, id: nil, missingRoute: .unsupported(BelfryLocalAdmin.prompts)).0)
+    }
+
     public func devices() async throws -> [LocalDevice] {
         try Self.decode(try await send(.get, BelfryLocalAdmin.devices))
     }

@@ -44,13 +44,19 @@ public struct BelfryLocalServer: Sendable {
         /// Keeps limits changed through `BelfryLocalAdmin.limits` (issue 0171) before they apply;
         /// nil changes them for this run only.
         public var saveLimits: (@Sendable (TerminalLimits) throws -> Void)?
+        /// Nil where permission prompts can't be reported (Linux).
+        public var promptWatch: PromptWatch?
+        public var savePromptAlerts: (@Sendable (Bool) throws -> Void)?
 
         public init(socketPath: String, info: ServerInfo,
                     streamKeepalive: WebSocketConfiguration.Keepalive? = BelfryServer.defaultStreamKeepalive,
                     limits: TerminalLimits = TerminalLimits(), status: (@Sendable () async -> BelfryStatusReport)? = nil,
                     handoff: (@Sendable (LocalHandoffRequest) async throws -> LocalHandoffResponse)? = nil,
                     webSetupCode: (@Sendable (_ renew: Bool) async -> LocalWebSetupCode)? = nil,
-                    saveLimits: (@Sendable (TerminalLimits) throws -> Void)? = nil) {
+                    saveLimits: (@Sendable (TerminalLimits) throws -> Void)? = nil,
+                    promptWatch: PromptWatch? = nil, savePromptAlerts: (@Sendable (Bool) throws -> Void)? = nil) {
+            self.promptWatch = promptWatch
+            self.savePromptAlerts = savePromptAlerts
             self.webSetupCode = webSetupCode
             self.saveLimits = saveLimits
             self.socketPath = socketPath
@@ -190,6 +196,8 @@ public struct BelfryLocalServer: Sendable {
         let handoff = configuration.handoff
         let webSetupCode = configuration.webSetupCode
         let saveLimits = configuration.saveLimits
+        let promptWatch = configuration.promptWatch
+        let savePromptAlerts = configuration.savePromptAlerts
         let limiter = tier.limiter
         let api = self.api
         let provider = tier.provider
@@ -273,6 +281,23 @@ public struct BelfryLocalServer: Sendable {
                         Self.logger.notice("running terminals per creator \(before, privacy: .public) -> \(value, privacy: .public)")
                     }
                     return try BelfryServer.json(LocalAdmin.limits(limits))
+                }
+            }
+            GET(BelfryLocalAdmin.prompts) { _, _ in
+                try await Self.respond {
+                    guard let promptWatch else { throw PTYProviderError.conflict("this server can't report permission prompts") }
+                    return try BelfryServer.json(await promptWatch.setting)
+                }
+            }
+            PUT(BelfryLocalAdmin.prompts) { request, context in
+                try await Self.respond {
+                    try await checkAdmin(request, context)
+                    guard let promptWatch else { throw PTYProviderError.conflict("this server can't report permission prompts") }
+                    let body: LocalPromptAlertsRequest = try await Self.body(request)
+                    try savePromptAlerts?(body.enabled)
+                    await promptWatch.setEnabled(body.enabled)
+                    Self.logger.notice("permission prompt alerts \(body.enabled ? "on" : "off", privacy: .public)")
+                    return try BelfryServer.json(await promptWatch.setting)
                 }
             }
             GET(BelfryLocalAdmin.devices) { _, _ in

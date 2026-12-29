@@ -52,6 +52,7 @@ public struct DataVerbRequest: Sendable, Equatable {
         DataServiceName.logs: LogsService.Topic.stream,
         DataServiceName.terminals: TerminalsService.topic,
         DataServiceName.volumes: VolumesService.topic,
+        DataServiceName.prompts: PromptsService.topic,
     ]
 
     /// What each service needs of the device, for refusal messages.
@@ -60,6 +61,7 @@ public struct DataVerbRequest: Sendable, Equatable {
         DataServiceName.terminals: "controlOwn, observeOthers or observeLocal",
         DataServiceName.volumes: "controlOwn, observeOthers or observeLocal",
         DataServiceName.processes: "controlOwn",
+        DataServiceName.prompts: "controlOwn",
         DataServiceName.git: "controlOwn",
         DataServiceName.files: "controlOwn",
         DataServiceName.logs: "controlOwn and logs",
@@ -76,7 +78,7 @@ public struct DataVerbRequest: Sendable, Equatable {
     public init(_ parsed: ParsedArguments, cli: String) throws {
         if parsed.sawSeparator { throw UsageError("unexpected --") }
         guard let token = parsed.positionals.first else {
-            throw UsageError("which service? host, volumes, processes, git, logs or terminals (`\(cli) help data`)")
+            throw UsageError("which service? host, volumes, prompts, processes, git, logs or terminals (`\(cli) help data`)")
         }
         guard parsed.positionals.count <= 2 else { throw UsageError("unexpected \(parsed.positionals[2])") }
         let service: String

@@ -9,7 +9,7 @@ import Foundation
 /// its socket, and `list` lists the default paired host's terminals.
 enum ClientOnly {
     /// The verbs that manage this machine's server.
-    static let serverVerbs: Set<String> = ["diagnostics", "pair", "devices", "limits", "handoff", "server", "web",
+    static let serverVerbs: Set<String> = ["diagnostics", "pair", "devices", "limits", "prompts", "handoff", "server", "web",
                                            "documents", "project"]
     /// The verbs that act on this machine's server's processes.
     static let processVerbs: Set<String> = ["info", "create", "output", "send", "wait", "attention", "open", "request", "status",

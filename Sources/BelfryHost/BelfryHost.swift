@@ -96,6 +96,8 @@ public struct HostConfiguration: Sendable {
     /// Set only by `TestServer` (issue 0238): what its hand-off carries besides a host's. Its key
     /// goes into the state only when `api.keyStore` is an `InMemoryDeviceKeyStore` too.
     var testServer: TestServerSettings?
+    /// Set only by `TestServer`: where `prompts/1` reads the detector's events instead of running it.
+    var promptEvents: String?
 
     public init(variant: BelfryVariant, serverName: String, data: URL, socketPath: String? = nil, webPort: UInt16,
                 tailnetPort: UInt16? = nil, relyingParty: WebAuthnRelyingParty, owner: String?, api: API?,
@@ -233,16 +235,18 @@ public final class BelfryHost: Sendable {
     /// and `hello` advertise. `terminals` lets `processes/1` follow a terminal's foreground process, and is what `terminals/1` lists;
     /// `home` is what `files/1` expands `~` to. `logs/1` is served only when `readsSystemLog`
     /// (the user is an admin, so `log stream` works). `documents/1` is served when `documents` is
-    /// given.
+    /// given, `prompts/1` when `promptWatch` is.
     public static func dataServices(terminals: (any PTYProvider)? = nil, home: String = NSHomeDirectory(),
                                     commandRunner: any CommandRunner = ProcessCommandRunner(),
-                                    readsSystemLog: Bool = userReadsSystemLog(), documents: DocumentStore? = nil) -> [any DataService] {
+                                    readsSystemLog: Bool = userReadsSystemLog(), documents: DocumentStore? = nil,
+                                    promptWatch: PromptWatch? = nil) -> [any DataService] {
         #if canImport(Darwin)
         var services: [any DataService] = [
             HostDataService(reader: DarwinHostReader()), ProcessesDataService(reader: DarwinProcessReader(), terminals: terminals),
             FilesDataService(reader: LocalFileReader(home: home)), GitDataService(runner: commandRunner, home: home),
             VolumesDataService(reader: DarwinVolumeReader()),
         ]
+        if let promptWatch, let terminals { services.append(PromptsDataService(watch: promptWatch, terminals: terminals)) }
         if readsSystemLog { services.append(LogsDataService(runner: commandRunner)) }
         #else
         var services: [any DataService] = [
@@ -328,6 +332,15 @@ public final class BelfryHost: Sendable {
         provider = ShellProvider(configuration: shell)
         shell.onChange?([])
 
+        #if canImport(Darwin)
+        let promptWatch: PromptWatch? = PromptWatch(
+            source: configuration.promptEvents.map { PromptEventFile(path: $0) } ?? PromptwatchCommand(runner: commandRunner),
+            terminals: provider,
+            enabled: configuration.promptEvents != nil || PromptAlertSettings.isEnabled(in: data, logger: logger))
+        #else
+        let promptWatch: PromptWatch? = nil
+        #endif
+
         let limits = settings.applied(to: configuration.limits, logger: logger)
         let limitsURL = HostLimitSettings.url(in: data)
         let limiter = TerminalLimiter(limits: limits)
@@ -365,7 +378,8 @@ public final class BelfryHost: Sendable {
                                                         limits: limits),
                                provider: provider, devices: devices, pairing: pairing, account: account, limiter: limiter,
                                dataHub: DataHub(services: Self.dataServices(terminals: provider, home: shell.homeDirectory,
-                                                                            commandRunner: commandRunner, documents: documents)),
+                                                                            commandRunner: commandRunner, documents: documents,
+                                                                            promptWatch: promptWatch)),
                                clientRequests: clientRequests, runs: runs)
             self.identity = identity
             self.keyProtection = key.protection
@@ -391,7 +405,8 @@ public final class BelfryHost: Sendable {
                                  webSetupCode: { renew in
                                      renew ? await authenticator.renewSetupCode() : await authenticator.setupCodeStatus()
                                  },
-                                 saveLimits: { try HostLimitSettings.save($0, to: limitsURL) }),
+                                 saveLimits: { try HostLimitSettings.save($0, to: limitsURL) },
+                                 promptWatch: promptWatch, savePromptAlerts: { try PromptAlertSettings.save($0, in: data) }),
             provider: provider, limiter: limiter, api: api, clientRequests: clientRequests, documents: documents, runs: runs)
         executablePath = configuration.executablePath ?? Self.ownExecutablePath()
         relay.host.withLock { $0.host = self }

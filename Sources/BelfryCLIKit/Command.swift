@@ -47,6 +47,7 @@ struct Command {
         case "pair": try await pair()
         case "devices": try await devices()
         case "limits": try await limits()
+        case "prompts": try await prompts()
         case "handoff": try await handoff()
         case "web": try await web()
         case "documents": try await documents()
@@ -730,6 +731,7 @@ extension Command {
             default: false
             }
         case "limits": parsed.positionals.first == "per-device"
+        case "prompts": ["on", "off"].contains(parsed.positionals.first)
         default: false
         }
     }
@@ -992,6 +994,19 @@ extension Command {
             throw UsageError("limits takes show or per-device, not \(other)")
         }
         return json ? try BelfryCLI.encode(limits) : Format.limits(limits)
+    }
+
+    /// `prompts` (issue 0278): show whether clients are told about permission prompts, or change it.
+    func prompts() async throws -> String {
+        try noExtraPositionals(1)
+        let alerts: LocalPromptAlerts
+        switch parsed.positionals.first {
+        case nil, "show": alerts = try await client.promptAlerts()
+        case "on": alerts = try await client.setPromptAlerts(LocalPromptAlertsRequest(enabled: true))
+        case "off": alerts = try await client.setPromptAlerts(LocalPromptAlertsRequest(enabled: false))
+        case let other?: throw UsageError("prompts takes show, on or off, not \(other)")
+        }
+        return json ? try BelfryCLI.encode(alerts) : "permission prompt alerts: \(PromptAlertText.state(alerts))\n"
     }
 
     /// The one paired device whose key pin starts with `prefix` (4 or more hex digits).

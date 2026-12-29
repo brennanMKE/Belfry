@@ -185,7 +185,7 @@ public enum Verbs {
                  flags: [Verbs.host],
                  examples: ["belfry observe 3", "belfry observe 3 --host yoyo"],
                  changes: false, needsServer: false),
-        VerbSpec(name: "data", summary: "stream a data service (host, volumes, processes, git, logs, terminals) as one JSON object per line",
+        VerbSpec(name: "data", summary: "stream a data service (host, volumes, prompts, processes, git, logs, terminals) as one JSON object per line",
                  usage: "belfry data <service>[/<major>] [topic] [--host name] [--interval s] [--params json] [--once | --count N]",
                  flags: [FlagSpec("host", value: "name", "a paired host (default: this machine's server, else the default host)"),
                          FlagSpec("interval", value: "seconds", "seconds between snapshots, 1 to 60 (host, processes, terminals) or 5 to 60 (volumes)"),
@@ -219,6 +219,11 @@ public enum Verbs {
                  usage: "belfry limits [show] | belfry limits per-device <N|default>",
                  flags: [],
                  examples: ["belfry limits", "belfry limits per-device 96", "belfry limits per-device default", "belfry limits --json"],
+                 changes: true, needsServer: true),
+        VerbSpec(name: "prompts", summary: "tell clients when macOS asks for a permission on this Mac's screen: show it, or turn it on or off (a person, in a terminal)",
+                 usage: "belfry prompts [show|on|off]",
+                 flags: [],
+                 examples: ["belfry prompts", "belfry prompts on", "belfry prompts --json"],
                  changes: true, needsServer: true),
         VerbSpec(name: "documents", summary: "the server's document store: list a collection, or get, put (stdin) or delete a document",
                  usage: "belfry documents list <collection> | belfry documents get <collection> <id> | belfry documents put <collection> <id> (--if-absent | --if-revision N) [--summary json] < doc.json | belfry documents delete <collection> <id> --if-revision N",
@@ -347,7 +352,7 @@ public enum Verbs {
             lines.append("  " + flag.usage.padding(toLength: width, withPad: " ", startingAt: 0) + "  " + flag.help
                 + (flag.repeats ? " (repeatable)" : ""))
         }
-        if verb.needsServer, !["list", "create", "request", "diagnostics", "pair", "devices", "limits", "handoff", "server", "web",
+        if verb.needsServer, !["list", "create", "request", "diagnostics", "pair", "devices", "limits", "prompts", "handoff", "server", "web",
                                   "documents", "project"].contains(verb.name) {
             lines.append("id defaults to $BELFRY_TERMINAL_ID.")
         }
@@ -360,6 +365,11 @@ public enum Verbs {
             lines.append("server-wide limit; it applies at once and is kept across restarts. Lowering it never ends running")
             lines.append("terminals; creates over it are refused. Changing it needs stdin and stdout to be a terminal; the")
             lines.append("server refuses it from agent processes.")
+        }
+        if verb.name == "prompts" {
+            lines.append("Off by default. It needs the promptwatch tool. Paired devices that may control terminals see what is")
+            lines.append("asked for and by which program; they can't answer it. Changing it needs stdin and stdout to be a")
+            lines.append("terminal; the server refuses it from agent processes.")
         }
         if verb.name == "web" {
             lines.append("The browser asks for this code to add a passkey without one. It works once; five wrong tries lock it.")

@@ -145,6 +145,8 @@ annotate.
   kickstarts the login item Belfry.app registered (it fails if there is none; on Linux it runs
   `systemctl --user start belfry-host@<tag>` for an enabled unit); `server restart` is `handoff`
   (on Linux too, issue 0167; `systemctl --user reload belfry-host@<tag>` does the same). `app open` opens Belfry.app through its URL scheme; `--pairing` needs a terminal.
+- `prompts [show]` and `prompts on|off` (issue 0278) show or change whether clients are told about
+  macOS permission prompts on this Mac's screen. Changing it needs a person in a terminal.
 - `limits [show]` and `limits per-device <N|default>` (issue 0171) show the terminal limits and
   change running terminals per device (a paired device, a local client or the browser; default
   64, 1 to the server-wide 128). The change applies to the running server at once and is kept in
@@ -533,6 +535,11 @@ By default the paired device gets the default permissions (`controlOwn`, `observ
 `--permissions observeOthers` is an observe-only device (it lists and reads other devices'
 terminals and is refused create), `--permissions controlOwn,observeLocal` also sees terminals made
 on the local socket, and `--permissions none` is a paired device that may do nothing.
+
+To test permission prompts (`prompts/1`, macOS), pass `--prompt-events FILE`: the server reads
+`promptwatch`'s event lines (JSON lines, format version 1) from FILE, then each line appended to it,
+and never runs `promptwatch`. Truncating or replacing FILE acts as `promptwatch` restarting. A
+hand-off keeps the flag; pass it again with `--restart` or `--resume`.
 
 To test two Macs against one server, pass `--devices 2` and pair each with its own client store
 (so its own key), in order:

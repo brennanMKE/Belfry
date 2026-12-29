@@ -4,7 +4,7 @@ import Foundation
 
 /// The local tier's pairing and device routes (issue 0024), for `belfry pair` and `belfry
 /// devices`. The server's user opens pairing and sees the PIN here, so every route but
-/// `GET devices` and `GET limits` is an admin route: refused (409) unless the request names
+/// `GET devices`, `GET limits` and `GET prompts` is an admin route: refused (409) unless the request names
 /// `BelfryLocalAdmin.client` in `Belfry-Client`, carries no `Belfry-Secret`, and comes from a
 /// process that doesn't descend from a running `agent` terminal of this server (checked by the
 /// socket peer's pid).
@@ -44,6 +44,8 @@ public enum BelfryLocalAdmin {
     /// on the running host and keeps it across restarts; 400 `invalid_request` outside
     /// `activePerCreatorMin...activePerCreatorMax`. A lower value never ends running terminals.
     public static let limits = "/v1/local/limits"
+    /// `LocalPromptAlerts` (issue 0278); `PUT` takes a `LocalPromptAlertsRequest`.
+    public static let prompts = "/v1/local/prompts"
 
     /// PUT `LocalDevicePermissionsRequest` → `LocalDevice`; DELETE on `device(_:)` unpairs (204).
     public static func permissions(_ keyHash: String) -> String { "\(device(keyHash))/permissions" }
@@ -194,6 +196,23 @@ public struct LocalWebSetupCode: Codable, Sendable, Equatable {
         self.code = code
         self.passkeys = passkeys
     }
+}
+
+/// Whether the server reports permission prompts to clients (`prompts/1`, issue 0278).
+public struct LocalPromptAlerts: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var watcher: PromptWatcherState
+
+    public init(enabled: Bool, watcher: PromptWatcherState) {
+        self.enabled = enabled
+        self.watcher = watcher
+    }
+}
+
+public struct LocalPromptAlertsRequest: Codable, Sendable, Equatable {
+    public var enabled: Bool
+
+    public init(enabled: Bool) { self.enabled = enabled }
 }
 
 /// The terminal limits the server's user can change (issue 0171), and their bounds.

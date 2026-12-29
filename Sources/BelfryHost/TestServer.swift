@@ -41,6 +41,9 @@ public struct TestServerOptions: Sendable, Equatable {
     /// `--restart HOME`: serves the test server whose home is `HOME` again after it stopped, with its
     /// key, pairings, port and data and none of its terminals, as after a real restart (issue 0255).
     public var restart: URL?
+    /// `--prompt-events FILE`: `prompts/1` reads `promptwatch`'s event lines from this file, and
+    /// follows what is appended, instead of running the tool (issue 0278).
+    public var promptEvents: String?
     /// `--keep-home`: stopping keeps the home, for `--restart`, and leaves the terminals to end as a
     /// real host's do when it exits (hung up).
     public var keepsHome = false
@@ -82,6 +85,8 @@ public struct TestServerOptions: Sendable, Equatable {
             case "--restart":
                 options.restart = URL(fileURLWithPath: (try value(argument) as NSString).expandingTildeInPath, isDirectory: true)
             case "--keep-home": options.keepsHome = true
+            case "--prompt-events":
+                options.promptEvents = URL(fileURLWithPath: (try value(argument) as NSString).expandingTildeInPath).path
             case Handoff.adoptFlag:
                 let text = try value(argument)
                 guard let fd = Int32(text), fd > 2 else { throw .badValue(argument, text) }
@@ -137,7 +142,7 @@ public struct TestServerOptions: Sendable, Equatable {
         let cli = variant.cliExecutableName
         return """
             usage: \(host) test-server [--json] [--instance test-NAME] [--temp-dir DIR] [--pairing-seconds N] [--exit-with-stdin]
-                   [--permissions LIST] [--devices N] [--fail-next-handoff crash|exit|hang]
+                   [--permissions LIST] [--devices N] [--prompt-events FILE] [--fail-next-handoff crash|exit|hang]
                    \(host) test-server --resume HOME [--json] [--exit-with-stdin] [--fail-next-handoff crash|exit|hang]
                    \(host) test-server --restart HOME [--json] [--exit-with-stdin] [--keep-home] [--fail-next-handoff ...]
                    (also `\(cli) test-server ...`)
@@ -186,6 +191,9 @@ public struct TestServerOptions: Sendable, Equatable {
                                    (pairingCodes[0], which is pairingCode, first); all get --permissions
               --fail-next-handoff crash|exit|hang
                                    the image after the next hand-off fails once that way, after adopting
+              --prompt-events FILE turn prompts/1 on and read promptwatch's event lines from FILE, then each
+                                   line appended, instead of running promptwatch; truncating or
+                                   replacing FILE acts as the tool restarting (macOS)
               --resume HOME        take back the terminals of the test server whose home is HOME after a
                                    failed image, and serve on as it; only with --json, --exit-with-stdin
                                    and --fail-next-handoff
@@ -379,7 +387,8 @@ public final class TestServer: Sendable {
             try self.init(home: home, instance: instance, keyStore: InMemoryDeviceKeyStore(), port: 0,
                           codes: codes, openCodes: codes, window: options.pairingWindow,
                           permissions: options.permissions ?? .standard, instanceID: ServerInfo.makeInstanceID(),
-                          variant: variant, shell: shell, restarts: 0, keepsHome: options.keepsHome, lastStart: TestServerStart.start)
+                          variant: variant, shell: shell, restarts: 0, keepsHome: options.keepsHome, lastStart: TestServerStart.start,
+                          promptEvents: options.promptEvents)
         } catch {
             try? FileManager.default.removeItem(at: home)
             throw error
@@ -391,7 +400,7 @@ public final class TestServer: Sendable {
     /// `hostPID` its pid; `resuming` the home given). Same key, home, instance, port and pairing
     /// codes; the window opens again for the codes not used yet while it has time left.
     convenience init(continuing result: Handoff.ReadResult, hostPID: Int32, resuming: URL?, variant: BelfryVariant,
-         registry: BelfryInstanceRegistry, shell: ShellProvider.Configuration = .currentUser()) throws {
+         registry: BelfryInstanceRegistry, shell: ShellProvider.Configuration = .currentUser(), promptEvents: String? = nil) throws {
         guard case .state(let payload, _) = result else { throw TestServerError.resume("the hand-off state can't be read") }
         let state = try PropertyListDecoder().decode(HostHandoffState.self, from: payload)
         guard let carried = state.testServer else { throw TestServerError.resume("the hand-off state isn't a test server's") }
@@ -414,7 +423,8 @@ public final class TestServer: Sendable {
                       permissions: DevicePermissions(rawValue: carried.permissions),
                       instanceID: state.instanceID ?? ServerInfo.makeInstanceID(), variant: variant, shell: shell,
                       restarts: carried.restarts ?? 0, keepsHome: carried.keepsHome ?? false,
-                      lastStart: resuming == nil ? TestServerStart.handoff : TestServerStart.resume)
+                      lastStart: resuming == nil ? TestServerStart.handoff : TestServerStart.resume,
+                      promptEvents: promptEvents)
     }
 
     /// The test server whose home is `home`, stopped (issue 0255), served again as after a real
@@ -422,7 +432,7 @@ public final class TestServer: Sendable {
     /// data in its home; a new `instanceID` and no terminals. Refused while it still serves (its
     /// socket answers) and while a hand-off keeper holds its terminals (`--resume` them).
     convenience init(restarting home: URL, keepsHome: Bool, variant: BelfryVariant, registry: BelfryInstanceRegistry,
-                     shell: ShellProvider.Configuration = .currentUser()) throws {
+                     shell: ShellProvider.Configuration = .currentUser(), promptEvents: String? = nil) throws {
         try Self.checkResumable(home, registry: registry)
         let home = URL(fileURLWithPath: Self.canonical(home.path), isDirectory: true)
         let record = try TestServerRecord.read(in: home)
@@ -449,7 +459,7 @@ public final class TestServer: Sendable {
                       openCodes: left >= 1 ? open : [], window: .milliseconds(Int(max(left, 1) * 1000)),
                       permissions: DevicePermissions(rawValue: record.permissions), instanceID: ServerInfo.makeInstanceID(),
                       variant: variant, shell: shell, restarts: record.restarts + 1, keepsHome: keepsHome || record.keepsHome,
-                      lastStart: TestServerStart.restart)
+                      lastStart: TestServerStart.restart, promptEvents: promptEvents)
         host.handoffs.takeBacks.withLock { $0 = record.takeBacks }
     }
 
@@ -476,7 +486,8 @@ public final class TestServer: Sendable {
 
     private init(home: URL, instance: String, keyStore: InMemoryDeviceKeyStore, port: UInt16, codes: [String], openCodes: [String],
                  window: Duration, permissions: DevicePermissions, instanceID: String, variant: BelfryVariant,
-                 shell: ShellProvider.Configuration, restarts: Int, keepsHome: Bool, lastStart: String) throws {
+                 shell: ShellProvider.Configuration, restarts: Int, keepsHome: Bool, lastStart: String,
+                 promptEvents: String?) throws {
         let socket = BelfryVariant.socketPath(in: home)
         guard socket.utf8.count < 104 else {
             throw TestServerError.home("its socket path \(socket) is too long for a Unix socket; pass a shorter --temp-dir")
@@ -491,6 +502,7 @@ public final class TestServer: Sendable {
             shell: shell, instanceID: instanceID, instance: instance, registry: nil, servesWeb: false)
         configuration.testServer = TestServerSettings(pairingCodes: codes, permissions: permissions, restarts: restarts,
                                                       keepsHome: keepsHome)
+        configuration.promptEvents = promptEvents
         host = try BelfryHost(configuration: configuration)
         self.home = home
         self.instance = instance
@@ -701,7 +713,7 @@ public enum TestServerMain {
             let registry = BelfryInstanceRegistry.current()
             if let handedOff {
                 server = try TestServer(continuing: handedOff, hostPID: getpid(), resuming: nil, variant: variant,
-                                        registry: registry, shell: shell)
+                                        registry: registry, shell: shell, promptEvents: options.promptEvents)
             } else if let resume = options.resume {
                 // Checked before anything in it is touched; the state must name it again.
                 try TestServer.checkResumable(resume, registry: registry)
@@ -715,10 +727,10 @@ public enum TestServerMain {
                 let state = Handoff.readState(fd: taken.stateFD)
                 handedOff = state
                 server = try TestServer(continuing: state, hostPID: taken.hostPID, resuming: resume, variant: variant,
-                                        registry: registry, shell: shell)
+                                        registry: registry, shell: shell, promptEvents: options.promptEvents)
             } else if let restart = options.restart {
                 server = try TestServer(restarting: restart, keepsHome: options.keepsHome, variant: variant, registry: registry,
-                                        shell: shell)
+                                        shell: shell, promptEvents: options.promptEvents)
                 FileHandle.standardError.write(Data("\(name): restarted on \(server.home.path) (restart \(server.restarts)); its terminals are gone\n".utf8))
             } else {
                 server = try TestServer(options: options, variant: variant, registry: registry, shell: shell)

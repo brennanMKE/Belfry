@@ -2675,6 +2675,44 @@ _ = try await subscription.request(DataRequest(name: GitService.Request.rescan))
 - **Support check:** `volumes/1` in `ServerInfo.capabilities` or `hello`.
 - Nothing says "nearly full": the thresholds are the client's.
 
+## Permission prompts on the server's screen (issue 0278)
+
+`prompts/1`, topic `prompts` (`PromptsService`), no params, sends the permission prompts macOS shows on
+the server's screen now. It only reports: nothing answers a prompt. A `PromptsSnapshot` is sent at the
+start and whenever it changes, at most once a second:
+
+```json
+{"asOf": "2026-12-28T20:15:05Z", "watcher": "running", "prompts": [
+  {"id": "p-3f9c2a7be41d", "kind": "folder", "permission": "kTCCServiceSystemPolicyDesktopFolder",
+   "firstSeenAt": "2026-12-28T20:15:04Z", "origin": "thisServer", "source": "terminal",
+   "terminalID": "e97d0d60cdda", "programName": "ls"}]}
+```
+
+- **`prompts`:** the oldest first, at most 32; `omitted` counts the rest. `id` is the same for as long
+  as the prompt is open, also when the detector or the server restarts, and is never used again.
+- **Cleared:** a prompt missing from a snapshot is gone only when `PromptsSnapshot.missingMeansCleared`:
+  `watcher` is `running`, `complete` isn't false and nothing is omitted. Otherwise keep it. New prompts
+  count in every snapshot. `complete` is false when the detector can't check everything, for example
+  behind a locked screen.
+- **`watcher`:** `running`, `off` (the server's switch), `notInstalled` or `failed`. The first snapshot
+  waits up to 5 s for the detector's first list.
+- **`origin`:** `thisServer`, `otherBelfry`, `batty`, `otherApp` or `unknown` (`PromptOrigin.notKnown`).
+  The server decides it, from process ids with their start times and from who signed the program, never
+  from a name.
+- **`source`,** only with `thisServer`: `terminal`, `server` (its own work, such as `git`), or absent when
+  it can't tell. **`terminalID`** only when proven and when this device may see the terminal.
+- **`programName`, `appName`** (the latter only with `otherApp`) are other programs' text: one line, at
+  most 128 bytes. Show them as plain text. `appNameVerified` isn't sent yet; absent means not verified.
+- **`kind`** is a `PromptKind`; **`permission`** is macOS's own name for it, when known. Accept new values.
+- **Not sent, and never logged:** paths, arguments, window titles, keychain item names.
+- **Permissions:** `controlOwn`. macOS servers only. **Support check:** `prompts/1` in
+  `ServerInfo.capabilities` or `hello`; it is listed while switched off too.
+- **On the server:** off by default. Belfry.app's Settings or `belfry prompts on` turns it on, by a
+  person only. It needs `promptwatch` in `/opt/homebrew/bin` or `/usr/local/bin`, which runs while a
+  device is subscribed and for 5 minutes after.
+- **Tests:** `belfry test-server --prompt-events FILE` (docs/agent-cli.md) needs no prompt and no
+  `promptwatch`.
+
 ## Limits
 
 Built and tested (issue 0020; agreed with Batty, its `docs/design/belfry-terminals-ux.md` Revision 3).
@@ -4289,3 +4327,9 @@ could carry unchanged.
   `VolumesDataService`, `DataSubscriptionPlan.nudges`. `belfry data volumes` prints it. The
   capability list gains `volumes/1`. Wire: additive. **Batty changes:** the Storage view's remote
   source (Batty #1009).
+- 2026-12-28 (#0278): **`prompts/1`**: the permission prompts on a Mac server's screen, see "Permission
+  prompts on the server's screen". New API: `PromptsService`, `PromptsSnapshot`, `PermissionPrompt`,
+  `PromptWatcherState`, `PromptOrigin`, `PromptSource`, `PromptKind`, `PromptPermission`,
+  `LocalPromptAlerts`; `belfry data prompts`, `belfry prompts [show|on|off]`, `test-server
+  --prompt-events`. The capability list of a macOS server gains `prompts/1`. Wire: additive. **Batty
+  changes:** the alert (Batty #1354).

@@ -35,6 +35,8 @@ final class AppModel {
     /// The limits Settings can change, read while it shows; nil from a host without the route.
     private(set) var terminalLimits: LocalTerminalLimits?
     var limitsError: String?
+    private(set) var promptAlerts: LocalPromptAlerts?
+    var promptAlertsError: String?
     var lastError: String?
     /// The last Start, Stop or Restart Server's outcome, for the Status window.
     var serverMessage: String?
@@ -152,9 +154,13 @@ final class AppModel {
 
     private func refreshTerminalLimits() async {
         guard status.report != nil, visibleWindows.contains(.settings) else {
-            if status.report == nil { terminalLimits = nil }
+            if status.report == nil {
+                terminalLimits = nil
+                promptAlerts = nil
+            }
             return
         }
+        promptAlerts = try? await client.promptAlerts()
         terminalLimits = try? await client.terminalLimits()
     }
 
@@ -168,6 +174,18 @@ final class AppModel {
             limitsError = "Couldn't change it: \(error.message)"
         } catch {
             limitsError = "Couldn't change it: \(error)"
+        }
+    }
+
+    func setPromptAlerts(_ enabled: Bool) async {
+        guard !readOnly else { return }
+        do {
+            promptAlerts = try await client.setPromptAlerts(LocalPromptAlertsRequest(enabled: enabled))
+            promptAlertsError = nil
+        } catch let error as LocalTierError {
+            promptAlertsError = "Couldn't change it: \(error.message)"
+        } catch {
+            promptAlertsError = "Couldn't change it: \(error)"
         }
     }
 
