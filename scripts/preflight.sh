@@ -291,6 +291,11 @@ if [[ $variant == prod ]]; then
     fi
 fi
 
+if [[ -f "$APPCAST" ]]; then
+    if says=$("$REPO/scripts/check-website-version.sh" 2>&1); then pass "${says#OK: }"
+    else warn "website pages: $(echo "$says" | tr '\n' ' ') (deploy-website.sh refuses this)"; fi
+fi
+
 # --- Working tree -------------------------------------------------------------
 
 section "Working tree"

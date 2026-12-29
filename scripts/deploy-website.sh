@@ -216,6 +216,11 @@ then
     exit 1
 fi
 
+if ! "$SCRIPT_DIR/check-website-version.sh" "$SITE_DIR"; then
+    print -u2 "error: the pages offer another version than appcast.xml; nothing deployed"
+    exit 1
+fi
+
 # The CLI manifests Batty's Settings reads (docs/batty-integration.md, "Installing the CLI").
 manifest_failed=0
 for manifest in "$SITE_DIR"/downloads/belfry*-cli.json(N); do

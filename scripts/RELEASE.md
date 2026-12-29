@@ -18,6 +18,7 @@ generates the gitignored `App/Belfry.xcodeproj`, and every script regenerates it
 | `scripts/check-signatures.sh` | Checks every piece of code in an app one by one (used by `release.sh` and `verify-dmg.sh`). | anyone |
 | `scripts/verify-dmg.sh` | Gatekeeper, notarization, stapling, the quarantined-download case, and every signature in the app. Reads only. | anyone |
 | `scripts/check-cli-zip.sh` | The standalone CLI zip: one file, universal, signed (Developer ID, hardened runtime, timestamp), runs outside the app, and Gatekeeper sees its notarization (online). `--signed-only`, `--adhoc`. Reads only. | anyone |
+| `scripts/check-website-version.sh` | The version and DMG link in `index.html`, `download.html` and `llms.txt` against the appcast's newest. Used by `deploy-website.sh` (refuses) and `preflight.sh` (warns). Reads only. | anyone |
 | `scripts/check-cli-manifest.sh` | The CLI manifest (`belfry-cli.json`, `belfry-beta-cli.json`): keys, url on the website, team, the binary matching the variant, the zip's hash and contents. Used by `release.sh` and `deploy-website.sh --check`. Reads only. | anyone |
 | `scripts/appcast-item.sh` | The Sparkle `<item>`, made from the DMG. Signing reads the Sparkle key. | the owner; `--dry-run` anyone |
 | `scripts/build-number.sh` | The build number a release would get now, against the appcast's newest. | anyone |
@@ -218,7 +219,8 @@ its public half with `BELFRY_SU_PUBLIC_ED_KEY`.
 
    Signs the DMG with the Sparkle key, puts the item first in `website/appcast.xml`, and copies
    the DMG to `website/downloads/Belfry-X.Y.Z.dmg`. Fill in the item's `<description>` and the
-   changelog entry (`website/changelog.html#vX-Y-Z`), run `scripts/preflight.sh` again (it checks
+   changelog entry (`website/changelog.html#vX-Y-Z`), put X.Y.Z in `website/index.html`,
+   `website/download.html` (the DMG link too) and `website/llms.txt`, run `scripts/preflight.sh` again (it checks
    the newest item against its DMG).
 
    Then the standalone CLI, beside the DMG:
