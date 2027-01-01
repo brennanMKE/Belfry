@@ -22,7 +22,8 @@ struct PromptEvent: Decodable, Sendable, Equatable {
     }
 
     struct Process: Decodable, Sendable, Equatable {
-        var pid: Int32
+        /// Nil when only the name is known, as for local network.
+        var pid: Int32?
         var start: UInt64?
         var name: String?
         /// From the nearest parent up.
@@ -36,7 +37,9 @@ struct PromptEvent: Decodable, Sendable, Equatable {
     var time: String?
     var kind: String?
     var permission: String?
+    var confidence: String?
     var state: String?
+    var reason: String?
     var accessing: Process?
     var responsible: Process?
     var complete: Bool?
@@ -64,6 +67,7 @@ struct PromptTable: Sendable {
         var id: String
         var kind: PromptKind
         var permission: PromptPermission?
+        var confidence: PromptConfidence?
         var firstSeenAt: Date
         var accessing: PromptEvent.Process?
         var responsible: PromptEvent.Process?
@@ -79,14 +83,17 @@ struct PromptTable: Sendable {
     }
 
     private(set) var prompts: [String: Prompt] = [:]
-    var watcher = Watcher.starting
-    /// Listed since the last `ready`, and not marked as uncheckable since: what the next complete
-    /// `ready` leaves. The detector lists every open prompt again before each one.
+    private(set) var watcher = Watcher.starting
+    /// Why the detector can't see everything, until its next full list.
+    private(set) var reason: PromptWatchReason?
+    /// The unbroken run of `appeared` lines so far: what a complete `ready` right after it leaves.
+    /// The detector lists every open prompt again before each one.
     private var listed: Set<String> = []
 
     mutating func begin() {
         watcher = .starting
         listed = []
+        reason = nil
     }
 
     mutating func setFacts(_ facts: PromptFacts, of id: String) { prompts[id]?.facts = facts }
@@ -103,32 +110,45 @@ struct PromptTable: Sendable {
             prompt.firstSeenAt = min(prompt.firstSeenAt, seen)
             return merge(event, into: &prompt) || isNew ? prompt : nil
         case .updated:
+            listed = []
+            if event.state == "unknown", let reason = Self.reason(event) { self.reason = reason }
             guard let id = event.id, var prompt = prompts[id] else { return nil }
-            if event.state == "unknown" { listed.remove(id) }
             return merge(event, into: &prompt) ? prompt : nil
         case .cleared:
-            if let id = event.id {
-                prompts[id] = nil
-                listed.remove(id)
-            }
+            listed = []
+            if let id = event.id { prompts[id] = nil }
         case .ready:
             let complete = event.complete ?? true
             if complete { prompts = prompts.filter { listed.contains($0.key) } }
             listed = []
             watcher = .ready(complete: complete)
+            reason = complete ? nil : Self.reason(event)
         case .blind:
             listed = []
             watcher = .blind
+            reason = Self.reason(event)
         case nil:
             break
         }
         return nil
     }
 
+    /// The detector ended: nothing it said about the screen counts any more.
+    mutating func end() {
+        watcher = .blind
+        listed = []
+        reason = nil
+    }
+
+    private static func reason(_ event: PromptEvent) -> PromptWatchReason? {
+        event.reason.flatMap { PromptsService.isValidID($0) ? PromptWatchReason(rawOrUnknown: $0) : nil }
+    }
+
     /// Takes what `event` knows and keeps the rest; true when a program changed.
     private mutating func merge(_ event: PromptEvent, into prompt: inout Prompt) -> Bool {
         if let kind = event.kind, PromptsService.isValidID(kind) { prompt.kind = PromptKind(rawOrUnknown: kind) }
-        if let permission = event.permission, PromptsService.isValidID(permission) { prompt.permission = PromptPermission(rawValue: permission) }
+        if let permission = event.permission, PromptsService.isValidPermission(permission) { prompt.permission = PromptPermission(rawValue: permission) }
+        if let confidence = event.confidence, PromptsService.isValidID(confidence) { prompt.confidence = PromptConfidence(rawOrUnknown: confidence) }
         let before = (prompt.accessing, prompt.responsible)
         prompt.accessing = event.accessing ?? prompt.accessing
         prompt.responsible = event.responsible ?? prompt.responsible

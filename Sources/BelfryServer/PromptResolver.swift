@@ -44,11 +44,15 @@ struct PromptResolver: Sendable {
         if let own, let index = chain.firstIndex(of: own) {
             return PromptFacts(origin: .thisServer, source: source(chain, own: index), programName: program)
         }
-        guard let responsible, let start = responsible.start else { return PromptFacts(origin: .notKnown, programName: program) }
-        if let own, own.pid == responsible.pid, own.start == start { return PromptFacts(origin: .thisServer, programName: program) }
+        guard let responsible, let pid = responsible.pid, let start = responsible.start else {
+            // Without even a PID the name is all there will be. It stays a claim.
+            let app = responsible.flatMap { $0.pid == nil ? Self.name($0.name) : nil }
+            return PromptFacts(origin: .notKnown, programName: program, appName: app)
+        }
+        if let own, own.pid == pid, own.start == start { return PromptFacts(origin: .thisServer, programName: program) }
         // Read before and after, so that a reused PID can't lend its signature.
-        guard facts(responsible.pid)?.startTime == start, let signer = signer(responsible.pid),
-              facts(responsible.pid)?.startTime == start else { return PromptFacts(origin: .notKnown, programName: program) }
+        guard facts(pid)?.startTime == start, let signer = signer(pid),
+              facts(pid)?.startTime == start else { return PromptFacts(origin: .notKnown, programName: program) }
         switch signer {
         case .belfry: return PromptFacts(origin: .otherBelfry, programName: program)
         case .batty: return PromptFacts(origin: .batty, programName: program)
@@ -59,8 +63,8 @@ struct PromptResolver: Sendable {
     /// The asking program and its parents up to launchd: from the event, and from the kernel above
     /// the first of them that still runs.
     private func chain(of accessing: PromptEvent.Process) -> [PromptEvent.Program] {
-        guard let start = accessing.start else { return [] }
-        var claimed = [PromptEvent.Program(pid: accessing.pid, start: start)]
+        guard let pid = accessing.pid, let start = accessing.start else { return [] }
+        var claimed = [PromptEvent.Program(pid: pid, start: start)]
         for parent in (accessing.parents ?? []).prefix(64) {
             guard parent.pid > 1, parent.start <= claimed[claimed.count - 1].start else { break }
             claimed.append(parent)
@@ -80,12 +84,12 @@ struct PromptResolver: Sendable {
     private func terminal(of accessing: PromptEvent.Process?, chain: [PromptEvent.Program]) async -> String? {
         guard !chain.isEmpty else { return nil }
         for terminal in await terminals() where terminal.state == .running {
-            guard let pid = terminal.pid, let shell = facts(pid),
+            guard let shellPID = terminal.pid, let shell = facts(shellPID),
                   shell.startTime <= UInt64(max(0, terminal.createdAt.timeIntervalSince1970 + LocalTier.shellStartSlack) * 1_000_000)
             else { continue }
-            if chain.contains(.init(pid: pid, start: shell.startTime)) { return terminal.id }
-            if let accessing, let start = accessing.start,
-               ProcessAncestry.isPart(accessing.pid, startTime: start, ofShell: pid, facts: facts) { return terminal.id }
+            if chain.contains(.init(pid: shellPID, start: shell.startTime)) { return terminal.id }
+            if let pid = accessing?.pid, let start = accessing?.start,
+               ProcessAncestry.isPart(pid, startTime: start, ofShell: shellPID, facts: facts) { return terminal.id }
         }
         return nil
     }

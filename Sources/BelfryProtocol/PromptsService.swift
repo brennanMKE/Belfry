@@ -16,6 +16,11 @@ public enum PromptsService {
     public static let maxNameBytes = 128
     public static let maxIDBytes = 64
 
+    /// Whether `text` can be a `PromptPermission`: as an id, and with dots (`system.privilege.admin`).
+    public static func isValidPermission(_ text: String) -> Bool {
+        isValidID(text.replacing(".", with: "-"))
+    }
+
     public static func isValidID(_ id: String) -> Bool {
         (1...maxIDBytes).contains(id.utf8.count) && id.utf8.allSatisfy {
             switch $0 {
@@ -38,13 +43,18 @@ public struct PromptsSnapshot: Codable, Sendable, Equatable {
     /// Absent means true. False when the detector can't check everything, for example behind a
     /// locked screen.
     public var complete: Bool?
+    /// Why the list may be incomplete or the detector can't look, when it says so. Absent means
+    /// unknown, not that the screen is unlocked: on macOS 26 a lock alone isn't reported.
+    public var reason: PromptWatchReason?
 
-    public init(prompts: [PermissionPrompt], omitted: Int? = nil, asOf: Date, watcher: PromptWatcherState, complete: Bool? = nil) {
+    public init(prompts: [PermissionPrompt], omitted: Int? = nil, asOf: Date, watcher: PromptWatcherState, complete: Bool? = nil,
+                reason: PromptWatchReason? = nil) {
         self.prompts = prompts
         self.omitted = omitted
         self.asOf = asOf
         self.watcher = watcher
         self.complete = complete
+        self.reason = reason
     }
 
     /// Whether a prompt that isn't in `prompts` is gone. When false a client keeps the prompts it
@@ -57,6 +67,8 @@ public struct PermissionPrompt: Codable, Sendable, Equatable, Identifiable {
     /// and never used again (`PromptsService.isValidID`).
     public var id: String
     public var kind: PromptKind
+    /// Whether it is a permission prompt for sure. Absent means unknown.
+    public var confidence: PromptConfidence?
     /// macOS's name for it (`kTCCServiceCamera`), when known.
     public var permission: PromptPermission?
     public var firstSeenAt: Date
@@ -67,16 +79,18 @@ public struct PermissionPrompt: Codable, Sendable, Equatable, Identifiable {
     public var terminalID: String?
     /// The asking program. Another program's text: show it as plain text only.
     public var programName: String?
-    /// The responsible app, only with `PromptOrigin.otherApp`. Also another program's text.
+    /// The responsible app, with `PromptOrigin.otherApp`, or with `notKnown` when only its name is
+    /// known (local network). Also another program's text.
     public var appName: String?
     /// Absent means not verified.
     public var appNameVerified: Bool?
 
     public init(id: String, kind: PromptKind, permission: PromptPermission? = nil, firstSeenAt: Date, origin: PromptOrigin,
                 source: PromptSource? = nil, terminalID: String? = nil, programName: String? = nil, appName: String? = nil,
-                appNameVerified: Bool? = nil) {
+                appNameVerified: Bool? = nil, confidence: PromptConfidence? = nil) {
         self.id = id
         self.kind = kind
+        self.confidence = confidence
         self.permission = permission
         self.firstSeenAt = firstSeenAt
         self.origin = origin
@@ -106,6 +120,44 @@ public enum PromptWatcherState: BelfryOpenEnum {
         case .off: "off"
         case .notInstalled: "notInstalled"
         case .failed: "failed"
+        case .unknown(let value): value
+        }
+    }
+}
+
+public enum PromptConfidence: BelfryOpenEnum {
+    case certain
+    /// It can also be an ordinary alert, which macOS draws alike.
+    case possible
+    case unknown(String)
+
+    public static let allCases: [PromptConfidence] = [.certain, .possible]
+
+    public var rawValue: String {
+        switch self {
+        case .certain: "certain"
+        case .possible: "possible"
+        case .unknown(let value): value
+        }
+    }
+}
+
+/// Why the detector can't see everything, in `promptwatch`'s words.
+public enum PromptWatchReason: BelfryOpenEnum {
+    case screenLocked, cannotListWindows
+    /// The screen shows another user's session or the login window.
+    case sessionNotInFront
+    case loginWindow
+    case unknown(String)
+
+    public static let allCases: [PromptWatchReason] = [.screenLocked, .cannotListWindows, .sessionNotInFront, .loginWindow]
+
+    public var rawValue: String {
+        switch self {
+        case .screenLocked: "screen-locked"
+        case .cannotListWindows: "cannot-list-windows"
+        case .sessionNotInFront: "session-not-in-front"
+        case .loginWindow: "login-window"
         case .unknown(let value): value
         }
     }

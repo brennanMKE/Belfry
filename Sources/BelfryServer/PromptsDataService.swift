@@ -46,7 +46,7 @@ public final class PromptsDataService: DataService {
     }
 
     func snapshot(for caller: Caller, asOf: Date = Date()) async -> PromptsSnapshot {
-        var (prompts, watcher, complete) = await watch.current()
+        var (prompts, watcher, complete, reason) = await watch.current()
         let omitted = prompts.count - PromptsService.maxPrompts
         prompts = Array(prompts.prefix(PromptsService.maxPrompts))
         if prompts.contains(where: { $0.terminalID != nil }) {
@@ -54,6 +54,6 @@ public final class PromptsDataService: DataService {
             for index in prompts.indices where !(prompts[index].terminalID.map(visible.contains) ?? true) { prompts[index].terminalID = nil }
         }
         return PromptsSnapshot(prompts: prompts, omitted: omitted > 0 ? omitted : nil, asOf: asOf, watcher: watcher,
-                               complete: complete ? nil : false)
+                               complete: complete ? nil : false, reason: reason)
     }
 }

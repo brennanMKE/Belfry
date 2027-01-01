@@ -154,17 +154,17 @@ public actor PromptWatch {
     }
 
     /// Every prompt, the oldest first, once the detector's state is known.
-    func current() async -> (prompts: [PermissionPrompt], watcher: PromptWatcherState, complete: Bool) {
+    func current() async -> (prompts: [PermissionPrompt], watcher: PromptWatcherState, complete: Bool, reason: PromptWatchReason?) {
         if enabled, loop == nil { start() }
         if enabled, state == nil { await withCheckedContinuation { waiting.append($0) } }
-        guard enabled else { return ([], .off, true) }
+        guard enabled else { return ([], .off, true, nil) }
         let prompts = table.prompts.values.sorted { ($0.firstSeenAt, $0.id) < ($1.firstSeenAt, $1.id) }.map { prompt in
             let facts = prompt.facts ?? PromptFacts(origin: .notKnown)
             return PermissionPrompt(id: prompt.id, kind: prompt.kind, permission: prompt.permission, firstSeenAt: prompt.firstSeenAt,
                                     origin: facts.origin, source: facts.source, terminalID: facts.terminalID,
-                                    programName: facts.programName, appName: facts.appName)
+                                    programName: facts.programName, appName: facts.appName, confidence: prompt.confidence)
         }
-        return (prompts, state ?? .failed, table.watcher != .ready(complete: false))
+        return (prompts, state ?? .failed, table.watcher != .ready(complete: false), table.reason)
     }
 
     private func left(_ id: UUID) {
@@ -197,7 +197,7 @@ public actor PromptWatch {
             let started = clock.now
             await runOnce()
             guard !Task.isCancelled else { return }
-            table.watcher = .blind
+            table.end()
             set(.failed)
             failures = clock.now - started > Self.missingRetry ? 0 : failures + 1
             Self.logger.notice("the prompt detector ended; \(failures, privacy: .public) quick ends in a row")
