@@ -2722,6 +2722,11 @@ start and whenever it changes, at most once a second:
   `watcher` is `running`, `complete` isn't false and nothing is omitted. Otherwise keep it. New prompts
   count in every snapshot. `complete` is false when the detector can't check everything, for example
   behind a locked screen.
+- **`reason`** (`PromptWatchReason`), when the detector gives one: `screen-locked`,
+  `cannot-list-windows`, `session-not-in-front` (another user or the login window is on the screen) or
+  `login-window`. Absent means unknown: on macOS 26 a lock alone isn't reported.
+- **`confidence`** of a prompt (`PromptConfidence`): `certain`, or `possible` when it can also be an
+  ordinary alert. Absent means unknown.
 - **`watcher`:** `running`, `off` (the server's switch), `notInstalled` or `failed`. The first snapshot
   waits up to 5 s for the detector's first list.
 - **`origin`:** `thisServer`, `otherBelfry`, `batty`, `otherApp` or `unknown` (`PromptOrigin.notKnown`).
@@ -2729,7 +2734,8 @@ start and whenever it changes, at most once a second:
   from a name.
 - **`source`,** only with `thisServer`: `terminal`, `server` (its own work, such as `git`), or absent when
   it can't tell. **`terminalID`** only when proven and when this device may see the terminal.
-- **`programName`, `appName`** (the latter only with `otherApp`) are other programs' text: one line, at
+- **`programName`, `appName`** (the latter with `otherApp`, or with `unknown` when
+  only a name is known, as for local network) are other programs' text: one line, at
   most 128 bytes. Show them as plain text. `appNameVerified` isn't sent yet; absent means not verified.
 - **`kind`** is a `PromptKind`; **`permission`** is macOS's own name for it, when known. Accept new values.
 - **Not sent, and never logged:** paths, arguments, window titles, keychain item names.
@@ -4361,3 +4367,7 @@ could carry unchanged.
   `LocalPromptAlerts`; `belfry data prompts`, `belfry prompts [show|on|off]`, `test-server
   --prompt-events`. The capability list of a macOS server gains `prompts/1`. Wire: additive. **Batty
   changes:** the alert (Batty #1354).
+- 2027-01-01 (#0278): `prompts/1` gains `PermissionPrompt.confidence` and `PromptsSnapshot.reason`;
+  `appName` can come with `PromptOrigin.notKnown`. Prompts whose responsible app has no PID (local
+  network) are no longer missed, and a `permission` may have dots. Wire: additive. **Batty changes:**
+  the alert's wording (Batty #1354).
