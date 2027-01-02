@@ -11,6 +11,29 @@
         No items yet: Belfry 0.1.0 is unreleased.
     -->
     <item>
+      <title>0.5.0</title>
+      <pubDate>Sat, 02 Jan 2027 03:46:45 +0000</pubDate>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://belfry.sstools.co/changelog.html#v0-5-0</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <p>Terminals stay connected on slow networks, and a drive needs permission once instead of once per project.</p>
+        <ul>
+          <li>A terminal with a lot of earlier output no longer disconnects while a slow network is still receiving it.</li>
+          <li>After you allow Belfry to read one project on a drive, or in Desktop, Documents or Downloads, the other projects there open without asking again until the server stops. Apps need an update to use this for paths under <code>/Volumes</code>.</li>
+          <li>Apps can show a server's disks with their free space.</li>
+          <li>Apps can show that macOS on the server is waiting for someone to answer a permission prompt. This is off by default and needs the separate <code>promptwatch</code> tool.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://belfry.sstools.co/downloads/Belfry-0.5.0.dmg"
+        sparkle:version="202701020338"
+        sparkle:shortVersionString="0.5.0"
+        sparkle:edSignature="j/aXDNT9PyRAH+4AcamMetesUten0NRNxGLLb9Pvz6zqrY8KjfdurnLmAEn+KiyDM2Lakg++MEBEbJEfrd5aAg=="
+        length="41730293"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>0.4.5</title>
       <pubDate>Sat, 26 Dec 2026 11:43:28 +0000</pubDate>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>

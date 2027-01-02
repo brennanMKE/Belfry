@@ -1,7 +1,7 @@
 {
-  "version": "0.4.5",
-  "url": "https://belfry.sstools.co/downloads/belfry-cli-0.4.5.zip",
-  "sha256": "ff18db6919e949c25014f7150d9ce7c2969fdcd92107e74629079b1e62d8b3cc",
+  "version": "0.5.0",
+  "url": "https://belfry.sstools.co/downloads/belfry-cli-0.5.0.zip",
+  "sha256": "9a1f3e7e2ddbe545b17c49d25c02c97a1f25fe65063d9a9538b8d56b94afbf33",
   "minimumMacOS": "15.0",
   "teamID": "XV8BAAVZ6V",
   "binary": "belfry"
